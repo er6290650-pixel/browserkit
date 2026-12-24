@@ -317,3 +317,26 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - `staged` 注入只随 `goto/click/fill/type/...` 等交互动作应用，`snapshot/ax/extract/adapt/fetch` 等只读动作不消耗暂存注入。
 - `fetch` 走纯 HTTP：响应体由站点决定（若站点返回精简/JS 壳页面，提取可能 0 命中）；登录态/验证码/动态渲染请用 `open + goto + extract`。
 - 未接入：`StealthyFetcher`/`AsyncFetcher`（可导入）、spiders/Scrapy 集成、官方 MCP server。
+
+---
+
+## v1.7.2 增补：全量操作日志本地存储（复盘优化）
+
+> 设计见 `docs/INJECTION.md` 第 5 节。默认开启，`BK_JOURNAL=0` 关闭。
+
+- 自动落盘：`open` / 每个 `action`（含失败/被拦）/ `close` / `/v1/*` / `note` / daemon 事件 → `data/logs/journal/YYYY-MM-DD.jsonl`；CLI 本地命令 → `data/logs/cli/YYYY-MM-DD.jsonl`；保留 14 天（`BK_JOURNAL_RETENTION_DAYS`）。
+- 每条日志：`ts/time/kind/action/profile/run_id/step/duration_ms/ok/code/error/url/title/params/summary/receipt/truncated`；`open` 生成 `run_id` 并写入回执，`close` 写 `kind=session_end` 汇总（steps/成功失败/actions/codes/adaptive/captchas/blocked/时长）。
+- 脱敏：password/token/authorization/cookie/set-cookie/api_key 等键 → `***`；cookie 对象 value、密码框 fill/type 的值、fetch 表单/JSON 敏感字段、URL 敏感 query、proxy userinfo、CLI argv 中的 cookie/header 均脱敏；`env:VAR` 保留。
+- 体积：单字符串 4000 / 列表 80 / 单条回执 16000 字符，超限 `truncated:true` 并省略大字段（refs/text/items/ax），顶层 summary 保留。
+
+| 命令 | 做什么 |
+|---|---|
+| `logs [tail] [-p P] [--run ID] [--action A] [--kind K] [--errors] [--since 2h] [--until ...] [--limit 30] [--full] [--no-cli]` | 查看最近 N 条日志（oldest→newest）；`--full` 带截断后的完整回执 |
+| `logs stats [--since 24h] [-p P] [--run ID]` | 统计：actions/ok/fail/ok_rate、by_action 平均最慢耗时、失败码 codes、adaptive{high,low_blocked}、captchas、blocked、slowest、自动 `insights[]` |
+| `logs export [--format md\|jsonl\|json] [--out FILE] [--since ...] [-p P] [--run ID] [--limit N]` | 导出复盘：md 为 Markdown 时间线（汇总+洞察+按 run 的步骤表+关键回执+CLI 表），默认写 `data\exports\logs-时间.md` |
+| `logs note -p P "文字"` | 写备注到当前 run 时间线（无需 open 也能写；回执带 `noted:true`） |
+| `logs path` | 日志目录/文件/保留天数/开关 |
+| `logs clear --older-than N \| --all` | 清理旧日志文件或全清 |
+
+- 新错误码：`MISSING_TEXT`（note 空文字）、`MISSING_ARG`（clear 缺参数）、`BAD_TIME`（时间解析失败）。
+- 复盘闭环：`logs stats` 看 insights → `logs export --format md --run <id>` → 改选择器/profile/SKILL → 下一轮验证。

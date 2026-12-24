@@ -1,6 +1,7 @@
-# browserkit v1.7.1 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取
+# browserkit v1.7.2 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志
 
-v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控：
+v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控；
+v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSONL + 复盘查询/统计/Markdown 导出）：
 所有信息都塞进**每条回执**，所有约束都写进**返回体 + next_action**。
 
 ---
@@ -18,10 +19,13 @@ v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了�
 | Scrapling 自适应定位 | `bk adapt save/relocate/list/forget`、click/fill/type/hover 自动重定位 | `adaptive{}`、`score/margin/top_scores`、`ADAPTIVE_LOW_CONFIDENCE`、`ADAPTIVE_NO_MATCH`、`PROVIDER_MISSING` |
 | Scrapling 结构化提取（当前页） | `bk extract -p P --css/--xpath/--text/--regex/--similar` | `kind/hits/items[{tag,text,attrs,css,xpath}]`、`MISSING_QUERY` |
 | Scrapling Fetcher（HTTP 指纹抓取，无需浏览器） | `bk fetch URL [--method/--impersonate/--proxy/--header/--param/--data/--json/--out/--extract-*/--show-html]` | `status/url/title/headers(脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`、`MISSING_URL` |
+| 全量操作日志（本地 JSONL 落盘） | 自动（每条命令/动作/回执） | `run_id`（open/动作回执里）、`data/logs/journal/YYYY-MM-DD.jsonl`、`data/logs/cli/YYYY-MM-DD.jsonl` |
+| 日志查询 / 统计 / 复盘导出 | `bk logs [tail] / stats / export / note / path / clear` | `items[]`、`insights[]`、导出 md/jsonl/json、`MISSING_TEXT`/`MISSING_ARG`/`BAD_TIME` |
 
 模块位置：`browserkit/runtime.py`（时钟/变更/刹车/暂存注入）、`browserkit/axtree.py`（无障碍树）、
 `browserkit/adaptive.py` + `adaptive_helper.py`（Scrapling 子进程桥：save/relocate/extract/fetch/db_list/db_forget）、
-`daemon.py`（统一回合入口 `_prepare_action` 与回执装饰；`_handle_adapt/_handle_extract/_handle_fetch`）。
+`browserkit/journal.py`（v1.7.2 全量日志：脱敏/落盘/统计/导出）、
+`daemon.py`（统一回合入口 `_prepare_action` 与回执装饰；`_handle_adapt/_handle_extract/_handle_fetch`；所有入口包一层 journal 记录）。
 
 ### 1.1 回合生命周期（daemon 的 `_prepare_action`）
 
@@ -80,6 +84,7 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 6. **自动学习**：profile 设 `adaptive_autosave=true` 后，每次成功命中的 `#id` / `[data-testid=..]` / `[name=..]` 选择器首次会顺手存档（每个 URL+选择器只存一次），后续改版即自动重定位。
 7. **先提取后开浏览器**：公开/静态页用 `bk fetch`（curl_cffi 指纹 HTTP，无 JS），`--extract-css/--xpath/--text/--regex` 一步抓取+结构化；要登录态/JS 渲染/验证码再 `bk open + goto`，用 `bk extract -p P ...` 对当前页提取（支持 `--similar` 相似元素）。
 8. **组合拳**：`bk inject stage ... && bk click e3`（注入+动作原子完成）→ 看回执 `applied` 与 `adaptive` 字段同时出现即表示「按特征找到的新元素，且带着新状态完成了动作」。
+9. **任务收尾先复盘**：完成后跑 `bk logs stats --since 2h` 看 insights 与最慢动作，再 `bk logs export --format md --run <run_id>` 读时间线；把踩坑点（哪个选择器超时、哪次低置信被拦、哪次环境刹车）落回 `adapt save` / profile / SKILL，下一轮直接复用；过程中用 `bk logs note -p P "..."` 标注步骤意图，复盘时能看懂当时为什么这么做。
 
 ---
 
@@ -122,7 +127,30 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 ---
 
-## 5. 红线与安全边界
+## 5. 全量操作日志（v1.7.2，任务完成后复盘优化）
+
+- **自动全量记录**：`open` / 每个 `action`（含失败、异常、被刹车拦截、低置信拦截）/ `close` / `/v1/*` / `note` / daemon 启动停止与未捕获异常 / `fetch` 全部落盘；CLI 本地命令（`profile`/`proxy`/`status`/`stop`/...）另写一份 cli 日志。默认开启，日志失败绝不影响主流程。
+- **存储**（默认 `data/logs/`，可由 `BK_JOURNAL_DIR` 改根目录）：
+  - `journal/YYYY-MM-DD.jsonl`：一行一条 JSON，含 `ts/time/kind/action/profile/run_id/step/duration_ms/ok/code/error/url/title/params/summary/receipt/truncated`。
+  - `cli/YYYY-MM-DD.jsonl`：一行一次 CLI 调用，含 `argv(脱敏)/ok/code/error/duration_ms/result`。
+  - 默认保留 14 天（`BK_JOURNAL_RETENTION_DAYS`），写入时自动清理过期文件；`BK_JOURNAL=0` 可整体关闭。
+- **run_id 时间线**：`open` 成功时生成 `run_id`（形如 `r-20261224-203756-logtest-cffe`），写进 open/动作/note 回执与每条日志，最后 `close` 写一条 `kind=session_end`：`steps/ok_count/fail_count/actions/codes/adaptive{high,low}/captchas/blocked/duration_s`，一次任务一条时间线。
+- **复盘查询**：
+  ```powershell
+  bk logs                          # 最近 30 条（tail），可 --run/--profile/--action/--errors/--since 2h/--full
+  bk logs stats --since 24h        # 动作分布/成功率/错误码/最慢动作/自适应计数/自动 insights
+  bk logs export --format md --since today --out report.md   # Markdown 时间线复盘（默认存 data\exports\logs-时间.md）
+  bk logs export --format jsonl    # 原始条目导出
+  bk logs note -p acc1 "已登录，下一步填表"   # 写备注到当前 run 时间线
+  bk logs path / bk logs clear --older-than 30 / bk logs clear --all
+  ```
+- **脱敏（永不落明文）**：敏感键（password/passwd/pwd/secret/token/authorization/cookie/set-cookie/api_key/private_key/credential/session_id/sid/otp 等）→ `***`；cookie 对象 value → `***`；`fill/type` 目标像密码框 → 输入值 `***`（`params` 与 CLI `argv` 都处理）；`fetch` 表单/JSON 的敏感字段 → `***`；URL userinfo/敏感 query（token 等）→ `***`；proxy 的 `user:pass@` → `***`；`env:VAR` 原样保留；CLI `--cookie/--header Authorization/--proxy` 同样脱敏。
+- **体积控制**：单字符串 4000 字符、列表 80 项、单条回执 16000 字符（`BK_JOURNAL_MAX_STR/MAX_LIST/MAX_RECEIPT` 可调）；超限时 `truncated:true`，回执里的 `refs/text/items/ax/...` 大字段以 `_omitted` 摘要替代，顶层 `summary` 仍保留 `adaptive/changes/captcha/next_action` 等关键复盘字段。
+- **事后优化怎么用**：`bk logs stats --since 1d` 看 `insights`（失败码/低置信被拦/刹车/验证码/最慢动作）→ `bk logs export --format md --run <run_id>` 读时间线 → 针对性改选择器（`adapt save` 或把 target 换成回执里的 css）、调 profile（proxy/locale/headless/adaptive_min_score）、补 SKILL/提示词；用 `bk logs note` 把「为什么这么做/哪一步错了」写进时间线，方便下一轮自省。
+
+---
+
+## 6. 红线与安全边界
 
 - 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
 - 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。

@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, paths, runtime  # noqa: E402
+from browserkit import __version__, adaptive, journal, paths, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -143,6 +143,11 @@ async def _prepare_action(s, action, payload):
     return {"clock": clock, "extra": extra}, None
 
 
+def _run_id(s):
+    run = journal.get_run(s)
+    return run["id"] if run else None
+
+
 def _decorate(s, res, ctx):
     if not isinstance(res, dict) or not ctx:
         return res
@@ -157,15 +162,22 @@ def _decorate(s, res, ctx):
             res.setdefault("session_clock", s.rt.clock_view())
         except Exception:
             pass
+    rid = _run_id(s)
+    if rid:
+        res.setdefault("run_id", rid)
     return res
 
 
-async def handle_open(payload):
+async def _handle_open_inner(payload):
     profile = payload.get("profile") or "default"
     url = payload.get("url")
     async with CTRL_LOCK:
         s = SESSIONS.get(profile)
         if s is not None and not _alive(s):
+            try:
+                journal.record_session_end(s, "dead")
+            except Exception:
+                pass
             SESSIONS.pop(profile, None)
             try:
                 await s.close()
@@ -190,7 +202,12 @@ async def handle_open(payload):
             ch = s.rt.drain()
             if ch:
                 snap["changes"] = ch
-            return {"ok": True, "already_open": True, **s.info(), **snap}
+            if journal.get_run(s) is None:
+                try:
+                    journal.session_start(s, profile)
+                except Exception:
+                    pass
+            return {"ok": True, "already_open": True, "run_id": _run_id(s), **s.info(), **snap}
         try:
             s = await open_session(profile, url=url, engine=payload.get("engine"),
                                    headless=payload.get("headless"), proxy_override=payload.get("proxy"),
@@ -222,10 +239,31 @@ async def handle_open(payload):
         ch = s.rt.drain()
         if ch:
             snap["changes"] = ch
-        return {"ok": True, "already_open": False, **s.info(), **snap}
+        try:
+            journal.session_start(s, profile)
+        except Exception:
+            pass
+        return {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
 
 
-async def handle_close(payload):
+async def handle_open(payload):
+    """v1.7.2 包装：open 的入参与回执写入 journal（kind=open）。"""
+    t0 = time.time()
+    profile = payload.get("profile") or "default"
+    params = {k: v for k, v in payload.items() if k != "profile"}
+    res = None
+    try:
+        res = await _handle_open_inner(payload)
+        return res
+    finally:
+        try:
+            journal.record_action("open", "open", profile, params, res, (time.time() - t0) * 1000,
+                                  session=SESSIONS.get(profile))
+        except Exception:
+            pass
+
+
+async def _handle_close_inner(payload):
     profile = payload.get("profile") or "default"
     force = bool(payload.get("force"))
     async with CTRL_LOCK:
@@ -254,6 +292,29 @@ async def handle_close(payload):
             SESSIONS.pop(profile, None)
             errs = await s.close()
             return {"ok": True, "profile": profile, "closed": True, "warnings": errs or None}
+
+
+async def handle_close(payload):
+    """v1.7.2 包装：close 写 action 日志；真正关掉时额外写 kind=session_end 会话汇总。"""
+    t0 = time.time()
+    profile = payload.get("profile") or "default"
+    reason = str(payload.get("reason") or ("force" if payload.get("force") else "close"))
+    params = {k: v for k, v in payload.items() if k not in ("profile", "reason")}
+    s = SESSIONS.get(profile)
+    res = None
+    try:
+        res = await _handle_close_inner(payload)
+        if isinstance(res, dict) and s is not None and res.get("closed"):
+            res.setdefault("run_id", _run_id(s))
+        return res
+    finally:
+        dur = (time.time() - t0) * 1000
+        try:
+            if s is not None and isinstance(res, dict) and res.get("closed"):
+                journal.record_session_end(s, reason=reason, res=res, duration_ms=dur)
+            journal.record_action("close", "close", profile, params, res, dur, session=s)
+        except Exception:
+            pass
 
 
 async def _dispatch(s, action, p):
@@ -481,10 +542,18 @@ async def _handle_fetch(p):
     return r
 
 
-async def handle_action(payload):
+async def _handle_action_inner(payload):
     profile = payload.get("profile") or "default"
     action = payload.pop("action", None) or "snapshot"
     payload.pop("profile", None)
+    if action == "note":
+        # v1.7.2 任务备注：不需要 open 会话，写入日志时间线（复盘用）
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return enrich_failure({"ok": False, "code": "MISSING_TEXT", "profile": profile,
+                                   "error": "note 需要备注文字（bk logs note -p P \"...\"）",
+                                   "next_action": {"action": "logs", "params": {"logs_cmd": "tail"}}})
+        return {"ok": True, "profile": profile, "noted": True, "text": text[:1000], "run_id": _run_id(SESSIONS.get(profile))}
     if action == "fetch":
         # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
         return enrich_failure(await _handle_fetch(payload), context="/action")
@@ -502,6 +571,10 @@ async def handle_action(payload):
                     "error": "会话已被关闭或替换，请重新 open / browser_open 后再操作"})
         if not _alive(s):
             SESSIONS.pop(profile, None)
+            try:
+                journal.record_session_end(s, "dead")
+            except Exception:
+                pass
             try:
                 await s.close()
             except Exception:
@@ -556,7 +629,34 @@ async def handle_action(payload):
         return _decorate(s, res, ctx)
 
 
-async def handle_v1(kind, payload):
+async def handle_action(payload):
+    """v1.7.2 包装：每个动作的入参、回执、耗时、session_clock、adaptive/changes 等全量写入 journal。"""
+    t0 = time.time()
+    profile = payload.get("profile") or "default"
+    action = str(payload.get("action") or "snapshot")
+    params = {k: v for k, v in payload.items() if k not in ("profile", "action")}
+    res = None
+    err = None
+    try:
+        res = await _handle_action_inner(dict(payload))
+        return res
+    except Exception as e:  # noqa: BLE001
+        err = e
+        raise
+    finally:
+        if action != "close":
+            dur = (time.time() - t0) * 1000
+            try:
+                s = SESSIONS.get(profile)
+                fake_res = res if res is not None else {"ok": False, "error": f"{type(err).__name__}: {err}" if err else "unknown"}
+                extra = {"text": str(params.get("text") or "")[:1000]} if action == "note" else None
+                journal.record_action("note" if action == "note" else "action", action, profile, params,
+                                      fake_res, dur, session=s, extra=extra)
+            except Exception:
+                pass
+
+
+async def _handle_v1_inner(kind, payload):
     """Agent Protocol v1：/v1/observe /v1/candidates /v1/act /v1/state。"""
     profile = payload.get("profile") or "default"
     payload = dict(payload)
@@ -604,7 +704,27 @@ async def handle_v1(kind, payload):
             if ch:
                 res.setdefault("changes", ch)
             res.setdefault("session_clock", clock)
+            rid = _run_id(s)
+            if rid:
+                res.setdefault("run_id", rid)
         return res
+
+
+async def handle_v1(kind, payload):
+    """v1.7.2 包装：/v1/* 调用也全量写入 journal（kind=v1）。"""
+    t0 = time.time()
+    profile = payload.get("profile") or "default"
+    params = {k: v for k, v in payload.items() if k != "profile"}
+    res = None
+    try:
+        res = await _handle_v1_inner(kind, dict(payload))
+        return res
+    finally:
+        try:
+            journal.record_action("v1", "v1_" + str(kind), profile, params, res,
+                                  (time.time() - t0) * 1000, session=SESSIONS.get(profile))
+        except Exception:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -669,6 +789,10 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path.startswith("/v1/state"):
                 res = self._run(handle_v1("state", payload))
             elif self.path.startswith("/shutdown"):
+                try:
+                    journal.record_event("daemon", "shutdown", ok=True, pid=os.getpid())
+                except Exception:
+                    pass
                 self._send(200, {"ok": True, "stopping": True})
                 threading.Thread(target=lambda: LOOP.call_soon_threadsafe(STOP_EVENT.set), daemon=True).start()
                 return
@@ -681,6 +805,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             out = exception_guidance(e, context=self.path.split("?", 1)[0])
             out["trace"] = traceback.format_exc(limit=4)
+            try:
+                journal.record_event("error", action=self.path.split("?", 1)[0], ok=False,
+                                     code=out.get("code"), error=str(out.get("error") or e)[:1000],
+                                     trace=str(out.get("trace") or "")[:2000])
+            except Exception:
+                pass
             self._send(200, out)
 
 
@@ -709,6 +839,10 @@ async def _gc_loop(ttl):
                         continue
                     SESSIONS.pop(name, None)
                     await s.close()
+                    try:
+                        journal.record_session_end(s, "idle_gc")
+                    except Exception:
+                        pass
                     print(f"[gc] idle session closed: {name}", flush=True)
             except Exception:
                 pass
@@ -743,6 +877,11 @@ def main(argv=None):
     paths.PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"browserkit daemon listening on http://127.0.0.1:{args.port} (pid {os.getpid()}, idle_ttl={IDLE_TTL}s)", flush=True)
+    try:
+        journal.record_event("daemon_start", version=__version__, pid=os.getpid(), port=args.port,
+                             idle_ttl=IDLE_TTL, journal_enabled=journal.enabled())
+    except Exception:
+        pass
 
     async def _wait_stop():
         gc_task = asyncio.ensure_future(_gc_loop(IDLE_TTL)) if IDLE_TTL > 0 else None
@@ -751,13 +890,17 @@ def main(argv=None):
             gc_task.cancel()
         for name in list(SESSIONS.keys()):
             try:
-                await handle_close({"profile": name})
+                await handle_close({"profile": name, "reason": "shutdown"})
             except Exception:
                 pass
 
     try:
         loop.run_until_complete(_wait_stop())
     finally:
+        try:
+            journal.record_event("daemon_stop", version=__version__, pid=os.getpid(), port=args.port)
+        except Exception:
+            pass
         httpd.shutdown()
         httpd.server_close()
         try:

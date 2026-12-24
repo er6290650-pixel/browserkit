@@ -4,16 +4,35 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, journal, paths, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
+
+_CLI_LOG_CTX = None
+_CLI_LOGGED = False
+
+
+def _log_cli_result(obj):
+    """v1.7.2：CLI 本地命令写一行到 data/logs/cli/（日志失败绝不影响命令输出）。"""
+    global _CLI_LOGGED
+    ctx = _CLI_LOG_CTX
+    if not ctx or ctx.get("skip") or _CLI_LOGGED:
+        return
+    _CLI_LOGGED = True
+    try:
+        journal.record_cli(ctx.get("argv") or [], ctx.get("profile"), obj, (time.time() - ctx.get("t0", time.time())) * 1000,
+                           cmd=ctx.get("cmd"))
+    except Exception:
+        pass
 
 
 def out(obj, code=0):
+    _log_cli_result(obj)
     print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
     if code:
         sys.exit(code)
@@ -66,6 +85,103 @@ def _doctor():
     res["ok"] = bool(c["camoufox_pkg"] and c["patchright_pkg"] and c["camoufox_browser_installed"]
                      and fpgen_ok and (c["chrome_exe"] or c["edge_exe"]))
     return res
+
+
+def _tail_view(e, full=False):
+    out = {k: e.get(k) for k in ("v", "time", "ts", "source", "kind", "action", "profile", "run_id", "step",
+                                 "duration_ms", "ok", "code", "error", "url", "title") if e.get(k) is not None}
+    if e.get("kind") == "note":
+        out["text"] = e.get("text") or (e.get("params") or {}).get("text")
+    if e.get("argv"):
+        out["argv"] = e.get("argv")
+    if e.get("params"):
+        out["params"] = e.get("params")
+    if e.get("summary"):
+        out["summary"] = e.get("summary")
+    if e.get("result"):
+        out["result"] = e.get("result")
+    if e.get("kind") == "session_end":
+        for k in ("reason", "started_at", "duration_s", "steps", "ok_count", "fail_count", "actions", "codes",
+                  "adaptive", "captchas", "blocked"):
+            if k in e:
+                out[k] = e[k]
+    if full and "receipt" in e:
+        out["receipt"] = e.get("receipt")
+    return out
+
+
+def _cmd_logs(args):
+    sub = args.logs_cmd or "tail"
+    if sub == "path":
+        jf = sorted(str(f) for f in journal.journal_root().glob("*.jsonl")) if journal.journal_root().exists() else []
+        cf = sorted(str(f) for f in journal.cli_root().glob("*.jsonl")) if journal.cli_root().exists() else []
+        return {"ok": True, "enabled": journal.enabled(), "retention_days": journal.retention_days(),
+                "journal_dir": str(journal.journal_root()), "cli_dir": str(journal.cli_root()),
+                "journal_files": jf[-10:], "cli_files": cf[-10:],
+                "hint": "daemon 动作日志在 journal/，CLI 本地命令日志在 cli/；可用 BK_JOURNAL_RETENTION_DAYS 调保留天数，BK_JOURNAL=0 关闭"}
+    if sub == "clear":
+        if not args.all and args.older_than is None:
+            return {"ok": False, "code": "MISSING_ARG",
+                    "error": "logs clear 需要 --older-than N（删除 N 天前的日志文件）或 --all（清空全部）",
+                    "next_action": {"action": "logs", "params": {"logs_cmd": "path"}}}
+        res = journal.clear(older_than_days=args.older_than, all_=args.all)
+        res["hint"] = f"已删除 {res.get('removed', 0)} 个日志文件"
+        return res
+    if sub == "note":
+        text = " ".join(args.text or []).strip()
+        if not text:
+            return {"ok": False, "code": "MISSING_TEXT",
+                    "error": "bk logs note -p P \"备注文字\"（写入当前任务时间线，复盘用）"}
+        prof = args.profile or "default"
+        return client.api_action(prof, "note", text=text)
+    since = journal.parse_time(args.since) if args.since else None
+    until = journal.parse_time(args.until) if args.until else None
+    if args.since and since is None:
+        return {"ok": False, "code": "BAD_TIME", "error": f"无法解析 --since: {args.since}",
+                "hint": "支持 30m / 2h / 7d / today / yesterday / YYYY-MM-DD[ HH:MM] / ISO 时间"}
+    sources = None
+    if args.source == "daemon" or args.no_cli:
+        sources = ["daemon"]
+    elif args.source == "cli":
+        sources = ["cli"]
+    entries = journal.load_entries(since=since, until=until, include_cli=not args.no_cli, sources=sources)
+    entries = journal.filter_entries(entries, profile=args.profile, run_id=args.run_id, action=args.action,
+                                     kind=args.kind, errors=args.errors)
+    if sub == "stats":
+        st = journal.stats(entries)
+        st.update({"since": args.since, "until": args.until, "profile": args.profile, "run": args.run_id})
+        st["hint"] = "insights 是自动生成的复盘要点；完整时间线用 bk logs export --format md，或按 --run 查看单次会话"
+        return st
+    if sub == "tail":
+        total = len(entries)
+        lim = max(1, int(args.limit or 30))
+        sel = entries[-lim:]
+        return {"ok": True, "total": total, "returned": len(sel), "order": "oldest→newest",
+                "profile": args.profile, "run": args.run_id,
+                "hint": "items 为最近 N 条（默认 30）；加 --full 看截断后的完整回执；导出复盘用 bk logs export --format md",
+                "items": [_tail_view(e, full=bool(args.full)) for e in sel]}
+    if sub == "export":
+        lim = int(args.limit or 0)
+        sel = entries[-lim:] if lim and lim > 0 else entries
+        fmt = args.format or "md"
+        if fmt == "md":
+            content = journal.export_markdown(sel, meta={"since": args.since, "until": args.until,
+                                                         "profile": args.profile, "run_id": args.run_id})
+            suffix = ".md"
+        elif fmt == "jsonl":
+            content = journal.export_jsonl(sel)
+            suffix = ".jsonl"
+        else:
+            content = json.dumps({"ok": True, "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                  "count": len(sel), "entries": sel}, ensure_ascii=False, indent=1, default=str)
+            suffix = ".json"
+        out_path = Path(args.out) if args.out else (paths.EXPORTS_DIR / f"logs-{time.strftime('%Y%m%d-%H%M%S')}{suffix}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8")
+        return {"ok": True, "out": str(out_path), "format": fmt, "entries": len(sel),
+                "bytes": len(content.encode("utf-8")),
+                "hint": "复盘导出已生成：读该文件即可继续优化选择器 / profile / SKILL / 提示词；完整原始数据在 bk logs path 所示的 jsonl"}
+    return {"ok": False, "error": f"未知 logs 子命令: {sub}"}
 
 
 def build_parser():
@@ -309,6 +425,27 @@ def build_parser():
     p.add_argument("--show-html", action="store_true", help="回执里带 html 预览（默认不返回，避免刷屏）")
     p.add_argument("--max-chars", type=int, default=20000, help="--show-html 时最多返回字符数")
 
+    # --- v1.7.2 全量操作日志（本地 JSONL 落盘 + 复盘） ---
+    p = sub.add_parser("logs", help="全量操作日志（本地 JSONL）：tail 查看 / stats 统计 / export 导出复盘 / note 写备注 / path 路径 / clear 清理")
+    p.add_argument("logs_cmd", nargs="?", default="tail", choices=["tail", "stats", "export", "note", "path", "clear"],
+                   help="子命令，默认 tail")
+    p.add_argument("-p", "--profile", default=None, help="按 profile 过滤（note 时默认 default）")
+    p.add_argument("--run", dest="run_id", default=None, help="按会话 run_id 过滤（open 时生成，回执/日志里有）")
+    p.add_argument("--action", default=None, help="按 action 过滤（click/goto/fetch/adapt...）")
+    p.add_argument("--kind", default=None, help="按记录类型过滤（action/open/close/session_end/v1/note/cli/error/daemon）")
+    p.add_argument("--errors", action="store_true", help="只看失败/被拦截（ok=false）")
+    p.add_argument("--source", choices=["daemon", "cli", "all"], default="all", help="daemon=动作日志，cli=本地命令日志")
+    p.add_argument("--since", default=None, help="起始时间：30m / 2h / 7d / today / YYYY-MM-DD[ HH:MM] / ISO")
+    p.add_argument("--until", default=None, help="结束时间（同上格式）")
+    p.add_argument("--limit", type=int, default=None, help="tail 默认 30 条；export 默认全部，填 N 只导出最近 N 条")
+    p.add_argument("--format", choices=["md", "jsonl", "json"], default="md", help="export 格式（默认 md 复盘报告）")
+    p.add_argument("--out", default=None, help="export 输出文件（默认 data\\exports\\logs-时间.md）")
+    p.add_argument("--full", action="store_true", help="tail 时附带截断后的完整回执 receipt")
+    p.add_argument("--older-than", type=int, default=None, help="clear：删除 N 天前的日志文件")
+    p.add_argument("--all", action="store_true", help="clear：清空全部日志（配 --older-than 不用）")
+    p.add_argument("--no-cli", action="store_true", help="统计/查询时不包含 CLI 本地命令日志")
+    p.add_argument("text", nargs="*", help="note 的备注文字")
+
     # --- profile 管理 ---
     p = sub.add_parser("profile", help="指纹档案管理：list / show / create / delete / set")
     psub = p.add_subparsers(dest="action", required=True)
@@ -364,7 +501,18 @@ def main(argv=None):
     cmd = args.cmd
     p = _profile(args) if hasattr(args, "profile") else "default"
 
+    # v1.7.2：记录 CLI 本地命令（serve/mcp/logs 不记；动作命令由守护进程记全量日志）
+    global _CLI_LOG_CTX, _CLI_LOGGED
+    _CLI_LOGGED = False
+    _CLI_LOG_CTX = None
+    if cmd not in ("serve", "mcp", "logs"):
+        cli_profile = p if cmd not in ("profile", "proxy", "fetch") else (p if cmd == "fetch" else None)
+        _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
+                        "cmd": cmd, "t0": time.time(), "skip": False}
+
     try:
+        if cmd == "logs":
+            return out(_cmd_logs(args))
         if cmd == "serve":
             from . import daemon
             daemon.main(["--port", str(args.port)])
