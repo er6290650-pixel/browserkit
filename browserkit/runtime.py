@@ -16,7 +16,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from . import config, modes
+from . import config, modes, privacy_vault
 
 STAGED_TTL_S = 120
 MAX_STAGED_OPS = 20
@@ -277,10 +277,18 @@ class RuntimeState:
     @staticmethod
     def _op_view(op: dict) -> dict:
         out = dict(op)
-        if out.get("op") == "cookie":
-            out["value"] = "<from env>" if (out.get("value_env") or str(out.get("value", "")).startswith("env:")) else "***"
-        if out.get("op") == "storage":
-            out["value"] = "<from env>" if (out.get("value_env") or str(out.get("value", "")).startswith("env:")) else "***"
+        if out.get("op") in ("cookie", "storage"):
+            raw = str(out.get("value", "") or "")
+            if out.get("value_env") or raw.startswith("env:"):
+                out["value"] = "<from env>"
+            elif privacy_vault.has_token(raw):
+                out["value"] = raw
+            else:
+                try:
+                    shown = privacy_vault.tokenize_text(raw)
+                except Exception:
+                    shown = raw
+                out["value"] = shown if shown != raw else "***"
         if out.get("op") == "init_script" and isinstance(out.get("script"), str):
             out["script"] = out["script"][:80] + ("…" if len(out["script"]) > 80 else "")
         return out
@@ -300,16 +308,21 @@ class RuntimeState:
 
 
 def _resolve_value(op: dict):
-    """取值：value_env / value="env:NAME" 从环境变量取，真实值只在应用瞬间出现，不进回执。"""
+    """取值：value_env / value="env:NAME" 从环境变量取；字符串里的 <bk:...> 引用在注入瞬间由隐私库展开。"""
     if op.get("value_env"):
         name = str(op["value_env"])
     elif isinstance(op.get("value"), str) and op["value"].startswith("env:"):
         name = op["value"][4:]
     else:
-        return op.get("value")
+        val = op.get("value")
+        if isinstance(val, str) and privacy_vault.has_token(val):
+            return privacy_vault.expand(val, strict=True, context={"sink": "inject"})
+        return val
     val = os.environ.get(name)
     if val is None:
         raise KeyError(f"环境变量 {name} 未设置")
+    if isinstance(val, str) and privacy_vault.has_token(val):
+        return privacy_vault.expand(val, strict=True, context={"sink": "inject"})
     return val
 
 

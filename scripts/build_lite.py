@@ -1,4 +1,4 @@
-"""v1.10 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
+"""v1.11 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
 
 默认（--embed-python）：
   bundle/ 内嵌 Windows 嵌入式 Python 3.12 + patchright/greenlet/requests/puremagic/libmagic
@@ -123,6 +123,20 @@ bk.cmd trust off
 ## 自动注入（v1.10）
 
 `open` 与每个动作回执自带 `page_state`、`trust`、`blockers`、`media_sniff`（含 `place` 选择器/iframe 位置）、`net_digest`、`errors_digest`、`downloads_digest`，按 eco/lite/heavy 预算自动裁剪。
+
+## 隐私引用库（v1.11）
+
+不信任模式下，LLM 只看到 `<bk:类型:格式头:h=加盐哈希>` 引用，真值留在 `data/privacy_vault.json`（Windows 下 DPAPI 加密），只在 fill/type/cookies/fetch/download/inject 运行时注入：
+
+```bat
+set OPENAI_KEY=sk-...
+bk.cmd privacy add --type api_key --value-env OPENAI_KEY
+bk.cmd privacy list
+bk.cmd privacy inject "<bk:api_key:sk-***:h=...>" -p default --target "#api-key"
+bk.cmd privacy status
+```
+
+仅避免 LLM 看见明文，不是反渗透系统；origin 绑定/TTL/一次性引用等仅保留占位钩子。
 
 ## 指纹自检
 

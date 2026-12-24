@@ -5,7 +5,7 @@ description: 操控带指纹隔离的隐身浏览器（Camoufox/Patchright 双�
 
 # browserkit —— 指纹浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.10.0，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.11.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -95,6 +95,8 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 档案 | `profile list` / `profile show NAME` / `profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--headless] [--user-agent UA]` / `profile set NAME [...]` / `profile delete NAME [--purge]` | 指纹身份管理：一个账号/任务一个 profile |
 | 代理 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id] [--label] [--region]`、`proxy import FILE\|- [--label 渠道] [--prefix p]`、`proxy remove\|enable\|disable ID`、`proxy test [ID] [--concurrency 10] [--timeout 12] [--only-unhealthy]`、`proxy rotate [profile]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy pull [--limit 10]` | 走独立服务 proxyd（详见 `skills\proxyd\SKILL.md`） |
 | 验证码 | `captcha -p <p> scan\|solve\|image [--type auto\|recaptcha_v2\|…] [--provider auto\|chaojiying\|yescaptcha] [--kind 8\|6\|9] [--sitekey K] [--url U] [--target IMG] [--fill INPUT]` | 打码池（超级鹰免费优先）。**通常不用手动调**：返回体自带 `captcha_alert`，按「验证码铁律」走 |
+| 信任模式 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b` | v1.10 默认不信任，7 类隐私全隐藏；`on` 仅调试用、用完 `off`；MCP `browser_trust` |
+| 隐私引用库 | `privacy list [--type T]` / `privacy status` / `privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt 格式头] [--label L]` / `privacy inject REF -p <p> --target TARGET [--mode fill\|type]` / `privacy remove REF` / `privacy clear --yes` | v1.11：不信任模式下 LLM 只看 `<bk:类型:格式头:h=哈希>`，真值只在运行时注入（MCP `browser_privacy`）；反渗透策略仅占位 |
 
 ### 「我想……该用哪条？」意图速查
 
@@ -113,6 +115,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 处理 alert / confirm | 默认自动接受；要取消 `dialog -p <p> --mode dismiss`；查记录 `dialog -p <p>` |
 | 开新标签 / 切页 | `bk.cmd tabs -p <p> new --url ...` / `tabs -p <p> switch --index 1` |
 | 看 / 改 Cookie | `bk.cmd cookies -p <p>` / `cookies -p <p> set sid abc --url https://site/` |
+| 不想让 LLM 看到密码/密钥明文 | `bk privacy add --type api_key --value-env OPENAI_KEY` 拿 token → 后续 `fill`/`type` 直接传 token；调试需看明文才 `bk trust on` |
 | 复用登录态到新环境 | 旧 `export-state -p old` → 新 `open new` → `import-state -p new 文件` → `goto` |
 | 换 IP / 新账号身份 | `bk.cmd profile create acc2 --engine chromium --locale zh-CN --proxy p1` → `open acc2 --url ...` |
 | 遇验证码 | **别动手**：看返回体 `captcha_alert`（图片码已自动识别回填），按 `next_cmd` / 下方「验证码铁律」 |
@@ -396,3 +399,17 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **每回合自动注入扩展**：`open` 与所有动作回执自动带 `page_state{url,title,ready,loading,frames,nav,rev}`、`trust`、`blockers`（captcha/login_form/cookie_consent/modal/rate_limit/error_page/paywall，带 confidence/text/ref）、`media_sniff`（`top[].place{area,selector,playing/paused,duration_s,width/height,visible}`，iframe 按模式合并并标 `iframe[i]:url`）、`net_digest{requests,failed,apis[]}`、`errors_digest{count,new,items[]}`、`downloads_digest`、`auto_meta{ms,bytes}`。
 - **模式预算**：`eco` ≤1KB / iframe 0 / 无 API 与错误明细；`lite` ≤2.5KB / iframe 1 / API、错误各 2 条；`heavy` ≤6KB / iframe 3 / API、错误各 5 条。超预算自动裁剪明细，保留计数与核心候选；绝不注入完整 DOM/无障碍树/原始 netlog/Cookie/密码/带 token URL。
 - **错误捕获**：Chromium 经 CDP `Runtime.consoleAPICalled`/`Runtime.exceptionThrown` 捕获页面 `console.error` 与未捕获异常（补丁版 page.on 不透出），资源加载失败仍由 page.on('console') 记录；`errors_digest` 只报自上次注入以来新增项。
+
+---
+
+## v1.11.0 增补：隐私引用库（只防 LLM 看明文，不做反渗透）
+
+> 设计见 `docs/MODES.md` 第 8 节。定位：不信任模式下 LLM 只看到「正确格式头 + 加盐哈希」引用，真值留在本地隐私库，只有运行时注入才换回。
+
+- **引用格式**：`<bk:{类型}:{格式头}:h={12位哈希}>`，如 `<bk:api_key:sk-***:h=4ec2108d01db>`、`<bk:email:***@example.com:h=...>`；`h = sha256(salt + "\0" + type + "\0" + value)[:12]`，salt 存库内，同一 type+value 稳定生成同一引用。
+- **本地库**：`data/privacy_vault.json`（`BK_VAULT_PATH` 可覆盖）；Windows 下 payload 用 DPAPI 加密，失败回退明文；库文件不进入 Agent 上下文；不提供 `privacy get/reveal` 给 LLM。
+- **录入**：`bk privacy add --type api_key --value-env VAR`（也支持 `--value-file` / `--value-stdin`，不建议命令行直接明文）；`list` 只列引用与格式头，`status` 看库状态与反渗透占位。
+- **运行时注入**：`fill` / `type` 的值、`cookies set` 的值、`fetch` 的 url/headers/params/data/json_body、`download` 的 cookie_str/headers、以及 staged cookie/storage 里的 `<bk:...>` 引用由 daemon/运行时展开为真值；`privacy inject REF -p <p> --target TARGET [--mode fill|type]` 是显式调用入口（同样不回显原值）。未知/失效引用返回 `UNKNOWN_REF`。
+- **回执脱敏**：不信任模式下 `privacy.apply_action_result` 先把已知隐私值 token 化，再对 token 外文本跑正则；URL query 保留 token 原文；cookie/storage 字段级展示为 token；`eval` 访问 cookie/storage 时 `result` 隐藏为 `***`，但同回执其他字段（blockers/page_state 等）仍继续脱敏。
+- **入口**：CLI `bk privacy list|status|add|remove|inject|clear`；MCP `browser_privacy`（list/status/add/remove/clear/inject）；结果跳过二次隐私脱敏以防 token 被误替换。
+- **边界与占位**：仅避免 LLM 看见明文，不是反渗透系统；origin 绑定 / TTL / 一次性引用 / 会话密钥轮换 / 格式保留合成等钩子保留在 `privacy_vault.antileak_snapshot()` 与 `_antileak_allow()`（当前 `enabled=false`，待后续测试再启用）。

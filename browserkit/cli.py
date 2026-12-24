@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, modes, paths, privacy, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, modes, paths, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -261,6 +261,27 @@ def build_parser():
     tps.add_parser("off", help="关闭信任模式（恢复不信任：全部隐私类别隐藏）")
     tset = tps.add_parser("set", help="自定义仍要隐藏的类别（不改变开关状态）")
     tset.add_argument("--hide", required=True, help="要隐藏的类别，逗号分隔；传空字符串表示不隐藏任何类别")
+    # v1.11 隐私引用库：LLM 只见 <bk:类型:格式头:h=加盐哈希>，真值只在运行时注入
+    pp = sub.add_parser("privacy", help="隐私引用库：不信任时给 LLM 看「格式头+加盐哈希」，真值只在运行时注入")
+    pps = pp.add_subparsers(dest="privacy_cmd")
+    pps.add_parser("list", help="列出引用 token 与格式头（默认不显示原值）")
+    pps.add_parser("status", help="查看隐私库状态与反渗透占位钩子")
+    pa = pps.add_parser("add", help="把一个隐私值加入隐私库（建议用 --value-env / --value-file / --value-stdin）")
+    pa.add_argument("--type", default="secret", help="类型，如 api_key / password / email / cookie / personal（默认 secret）")
+    pa.add_argument("--value-env", default=None, help="从环境变量读取原值（推荐，命令行不留明文）")
+    pa.add_argument("--value-file", default=None, help="从 UTF-8 文件读取原值；'-' 表示 stdin")
+    pa.add_argument("--value-stdin", action="store_true", help="从 stdin 读取原值")
+    pa.add_argument("--fmt", default=None, help="LLM 可见格式头，如 sk-*** / ***@example.com（默认按类型推断）")
+    pa.add_argument("--label", default="", help="备注标签，如 openai")
+    pr = pps.add_parser("remove", help="按 token 或 hash 删除一个隐私项")
+    pr.add_argument("ref")
+    pi = pps.add_parser("inject", help="显式调用隐私库：把引用运行时注入到 fill/type 目标（不回显原值）")
+    pi.add_argument("ref", help="完整 <bk:...> 引用或 hash")
+    pi.add_argument("--target", required=True, help="目标元素 ref / CSS / text= / role=")
+    pi.add_argument("--mode", choices=["fill", "type"], default="fill", help="注入方式：fill（默认）/ type（拟人输入）")
+    _add_profile_opt(pi)
+    pc = pps.add_parser("clear", help="清空隐私库（需 --yes）")
+    pc.add_argument("--yes", action="store_true", help="确认清空")
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="指纹一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
     _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
@@ -658,6 +679,72 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "error": str(e),
                             "hint": f"类别可选: {', '.join(privacy.CATEGORY_ORDER)}；例：bk trust on --hide personal,payment"})
+        if cmd == "privacy":
+            pcmd = getattr(args, "privacy_cmd", None) or "list"
+            try:
+                if pcmd == "list":
+                    res = privacy_vault.list_entries()
+                    res["trust"] = privacy.compact()
+                    return out(res)
+                if pcmd == "status":
+                    res = privacy_vault.status()
+                    res["trust"] = privacy.compact()
+                    return out(res)
+                if pcmd == "add":
+                    raw = None
+                    src = None
+                    if args.value_env:
+                        raw = os.environ.get(args.value_env)
+                        src = f"env:{args.value_env}"
+                        if raw is None:
+                            return out({"ok": False, "code": "ENV_NOT_SET",
+                                        "error": f"环境变量 {args.value_env} 未设置"}, 1)
+                    elif args.value_file:
+                        if args.value_file == "-":
+                            raw = sys.stdin.read()
+                        else:
+                            try:
+                                raw = Path(args.value_file).read_text(encoding="utf-8-sig")
+                            except Exception as e:  # noqa: BLE001
+                                return out({"ok": False, "code": "FILE_READ_FAILED",
+                                            "error": f"读取 --value-file 失败: {e}"}, 1)
+                        raw = raw.rstrip("\r\n")
+                        src = args.value_file
+                    elif args.value_stdin:
+                        raw = sys.stdin.read().rstrip("\r\n")
+                        src = "stdin"
+                    else:
+                        return out({"ok": False, "code": "MISSING_VALUE",
+                                    "error": "privacy add 需要 --value-env / --value-file / --value-stdin 之一",
+                                    "hint": "例：bk privacy add --type api_key --value-env OPENAI_KEY --fmt sk-*** --label openai"}, 1)
+                    res = privacy_vault.add(type_=args.type, value=raw, fmt=args.fmt, label=args.label)
+                    res["value_source"] = src
+                    res["trust"] = privacy.compact()
+                    res["hint"] = f"已入库；把 {res['entry']['token']} 交给 Agent 使用，原值不会进入回执/日志。"
+                    return out(res)
+                if pcmd == "remove":
+                    res = privacy_vault.remove(args.ref)
+                    return out(res, 0 if res.get("ok") else 1)
+                if pcmd == "clear":
+                    if not args.yes:
+                        return out({"ok": False, "code": "CONFIRM_REQUIRED",
+                                    "error": "privacy clear 会删除全部隐私项；确认请加 --yes"}, 1)
+                    return out(privacy_vault.clear())
+                if pcmd == "inject":
+                    token = privacy_vault.token_for_ref(args.ref)
+                    prof = getattr(args, "profile", "default") or "default"
+                    if args.mode == "type":
+                        res = client.api_action(prof, "type", target=args.target, text=token)
+                    else:
+                        res = client.api_action(prof, "fill", target=args.target, value=token)
+                    res = privacy.apply_action_result(res, action=args.mode, params={"target": args.target}, profile=prof)
+                    return out(res, 0 if res.get("ok") else 1)
+                return out({"ok": False, "error": f"未知 privacy 子命令: {pcmd}"}, 1)
+            except privacy_vault.VaultError as e:
+                return out({"ok": False, "code": e.code, "error": e.message,
+                            "hint": "bk privacy list 查看可用引用；bk privacy status 查看库状态。"}, 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "error": f"{type(e).__name__}: {e}"}, 1)
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
             res = client.api_action(p, "fingerprint")

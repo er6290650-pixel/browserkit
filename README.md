@@ -22,6 +22,7 @@
 | Portable lite zip (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核） |
 | Trust mode (v1.10) | `bk trust show\|on [--hide a,b]\|off`；默认关闭=隐藏全部隐私；MCP `browser_trust` |
 | Auto-injection (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
+| Privacy vault (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
 
 ## Quick start
 
@@ -57,6 +58,20 @@ bk trust off                        # back to untrusted (recommended after debug
 bk open demo --url https://example.com # reply includes page_state/trust/blockers/media_sniff.place/net_digest/errors_digest
 ```
 
+### Privacy vault (v1.11)
+
+```bash
+# keep raw secrets out of LLM context: add once, pass only the token to the agent
+export OPENAI_KEY=sk-...
+bk privacy add --type api_key --value-env OPENAI_KEY   # -> <bk:api_key:sk-***:h=...>
+bk privacy list                                         # tokens + format heads only, no raw values
+bk privacy inject '<bk:api_key:sk-***:h=...>' -p demo --target '#api-key'
+# fill/type/cookies set/fetch headers/download cookies also expand tokens at runtime
+bk privacy status                                       # vault count, DPAPI encryption, anti-leak placeholders
+```
+
+The vault only prevents the LLM from seeing plaintext (`data/privacy_vault.json`, DPAPI-encrypted on Windows). Origin binding / TTL / one-time refs are reserved as no-op hooks for later testing.
+
 ### Runtime modes & portable lite zip (v1.9)
 
 ```bash
@@ -70,13 +85,16 @@ python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.c
 
 See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes.
 
-## The map (37 commands in 5 districts)
+## The map
 
 - **Session** `open / close / phase / sessions / status / doctor / stop / serve / mcp`
 - **Navigate** `goto / back / forward / reload / tabs`
-- **Observe** `snap / text / shot / eval / netlog / downloads / dialog / cookies / wait-clear`
-- **Act** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait`
-- **Identity & anti-bot** `export-state / import-state / export-cookies / profile / proxy / captcha`
+- **Observe** `snap / text / shot / eval / netlog / downloads / dialog / cookies / wait-clear / ax`
+- **Act** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait / inject / ack`
+- **Identity & anti-bot** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
+- **Trust & privacy (v1.10/v1.11)** `trust / privacy`
+- **Modes & tooling** `mode / fetch / extract / adapt / logs`
+- **Unified downloader (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.
 
@@ -110,6 +128,9 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the probe → fill → fallb
 | Var | Default | Meaning |
 |---|---|---|
 | `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session |
+| `BK_MODE` | `heavy` (portable default `lite`) | runtime mode override: `eco` / `lite` / `heavy` |
+| `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust mode override (debug only) |
+| `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows) |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter |
 

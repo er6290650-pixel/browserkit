@@ -20,9 +20,9 @@ import os
 import re
 import time
 from copy import deepcopy
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
-from . import config, journal
+from . import config, journal, privacy_vault
 
 CATEGORIES = {
     "secrets": {
@@ -178,9 +178,12 @@ def describe(policy: dict | None = None) -> dict:
              "hidden": c in hidden, "visible": c not in hidden}
             for c in CATEGORY_ORDER
         ],
-        "note": ("默认不信任：全部隐私类别隐藏。显式 `bk trust on` 后才放开；开启时可用 `--hide a,b` "
-                 "勾选仍要隐藏的类别。信任模式是 Agent 回执层护栏（不是系统沙箱），截图/下载文件内容/页面真实操作不在文本过滤范围；"
-                 "日志 journal 始终脱敏。"),
+        "note": ("默认不信任：全部隐私类别隐藏；已入库隐私（bk privacy add）以 <bk:类型:格式头:h=...> "
+                 "加盐哈希引用显示，真值只在 fill/type/fetch/inject 运行时由隐私库注入。显式 `bk trust on` 后才放开；"
+                 "开启时可用 `--hide a,b` 勾选仍要隐藏的类别。信任模式是 Agent 回执层护栏（不是系统沙箱），"
+                 "截图/下载文件内容/页面真实操作不在文本过滤范围；日志 journal 始终脱敏。"),
+        "vault": privacy_vault.status(),
+        "antileak": privacy_vault.antileak_snapshot(),
         "usage": {
             "show": "bk trust show",
             "on_all": "bk trust on",
@@ -188,6 +191,8 @@ def describe(policy: dict | None = None) -> dict:
             "off": "bk trust off",
             "set_hide": "bk trust set --hide secrets,cookies",
             "env": "BK_TRUST=1/0, BK_TRUST_HIDE=personal,payment",
+            "privacy_add": "bk privacy add --type api_key --value-env OPENAI_KEY --label openai",
+            "privacy_list": "bk privacy list",
         },
     }
 
@@ -224,6 +229,29 @@ def set_trust(enabled=None, hide=None) -> dict:
     return out
 
 
+def _mask_value_for_hide(value, hide, default="***"):
+    """已知隐私值 → 隐私库 token；已是 token 则保留；否则用默认掩码（***）。"""
+    if isinstance(value, str) and value:
+        if privacy_vault.is_token(value):
+            return value
+        try:
+            toks = privacy_vault.tokenize_text(value, hide=hide)
+            if toks != value:
+                return toks
+        except Exception:
+            pass
+    return default
+
+
+def _urlencode_pairs(pairs) -> str:
+    """urlencode 但把隐私库 token 原样保留，方便 LLM 看到 <bk:...> 而不是 %3Cbk%3A...。"""
+    q = urlencode(pairs)
+    for _, v in pairs:
+        if isinstance(v, str) and privacy_vault.has_token(v):
+            q = q.replace(quote_plus(v), v)
+    return q
+
+
 # ---------- URL / 文本脱敏 ----------
 def _mask_query(url: str, hide: set[str]) -> str:
     if not url or not isinstance(url, str):
@@ -240,24 +268,23 @@ def _mask_query(url: str, hide: set[str]) -> str:
             if not pairs:
                 return url
             if "url" in hide:
-                pairs = [(k, "***") for k, _ in pairs]
+                pairs = [(k, _mask_value_for_hide(v, hide)) for k, v in pairs]
             else:
-                pairs = [(k, "***" if journal._is_secret_key(k) else v) for k, v in pairs]
-            return prefix + "?" + urlencode(pairs)
+                pairs = [(k, _mask_value_for_hide(v, hide) if journal._is_secret_key(k) else v) for k, v in pairs]
+            return prefix + "?" + _urlencode_pairs(pairs)
         u = urlsplit(url)
         netloc = u.netloc
-        if "url" in hide and "@" in netloc:
-            netloc = "***@" + netloc.rsplit("@", 1)[1]
-        elif "secrets" in hide and "@" in netloc:
-            netloc = "***@" + netloc.rsplit("@", 1)[1]
+        if ("url" in hide or "secrets" in hide) and "@" in netloc:
+            userinfo, host = netloc.rsplit("@", 1)
+            netloc = _mask_value_for_hide(userinfo, hide) + "@" + host
         query = u.query
         if query:
             pairs = parse_qsl(query, keep_blank_values=True)
             if "url" in hide:
-                pairs = [(k, "***") for k, _ in pairs]
+                pairs = [(k, _mask_value_for_hide(v, hide)) for k, v in pairs]
             elif "secrets" in hide:
-                pairs = [(k, "***" if journal._is_secret_key(k) else v) for k, v in pairs]
-            query = urlencode(pairs)
+                pairs = [(k, _mask_value_for_hide(v, hide) if journal._is_secret_key(k) else v) for k, v in pairs]
+            query = _urlencode_pairs(pairs)
         return urlunsplit((u.scheme, netloc, u.path, query, "" if "url" in hide else u.fragment))
     except Exception:
         return url
@@ -294,12 +321,10 @@ def _mask_cards(text: str) -> str:
     return _CARD_RE.sub(repl, text)
 
 
-def sanitize_text(value: str, hide) -> str:
-    """对字符串做模式级脱敏（URL / 密钥格式 / 邮箱手机号身份证 / 银行卡）。"""
-    if not isinstance(value, str) or not value:
-        return value
-    h = set(hide)
-    s = value
+def _sanitize_segment(s: str, h: set[str]) -> str:
+    """对 token 之外的普通文本段做模式级脱敏。"""
+    if not s:
+        return s
     if ("url" in h or "secrets" in h) and "://" in s:
         s = _URL_RE.sub(lambda m: _mask_query(m.group(0), h), s)
     if "url" in h:
@@ -320,6 +345,19 @@ def sanitize_text(value: str, hide) -> str:
     return s
 
 
+def sanitize_text(value: str, hide) -> str:
+    """对字符串做模式级脱敏；已入库隐私优先替换成 <bk:...> token，且 token 不再被正则破坏。"""
+    if not isinstance(value, str) or not value:
+        return value
+    h = set(hide)
+    s = value
+    try:
+        s = privacy_vault.tokenize_text(s, hide=h)
+    except Exception:
+        pass
+    return privacy_vault.map_outside_tokens(s, lambda seg: _sanitize_segment(seg, h))
+
+
 def _is_form_item(obj: dict) -> bool:
     if not isinstance(obj, dict):
         return False
@@ -333,7 +371,7 @@ def _mask_cookie_container(v, hide: set[str]):
         for it in v:
             if isinstance(it, dict) and "name" in it and "value" in it:
                 n = dict(it)
-                n["value"] = "***"
+                n["value"] = _mask_value_for_hide(it.get("value"), hide)
                 out.append(n)
                 changed = True
             else:
@@ -345,12 +383,12 @@ def _mask_cookie_container(v, hide: set[str]):
         # 单个 cookie 对象
         if "name" in v and "value" in v and any(k.lower() in _COOKIE_NAME_HINT for k in v) or ("value" in v and len(v) <= 8):
             n = dict(v)
-            n["value"] = "***"
+            n["value"] = _mask_value_for_hide(v.get("value"), hide)
             return n, True
         out, changed = {}, False
         for k, val in v.items():
             if isinstance(val, str) and val:
-                out[k] = "***"
+                out[k] = _mask_value_for_hide(val, hide)
                 changed = True
             elif isinstance(val, (dict, list)):
                 nv, ch = _mask_cookie_container(val, hide)
@@ -360,7 +398,7 @@ def _mask_cookie_container(v, hide: set[str]):
                 out[k] = val
         return out, changed
     if isinstance(v, str) and v:
-        return "***", True
+        return _mask_value_for_hide(v, hide), True
     return v, False
 
 
@@ -387,7 +425,7 @@ def _redact_obj(obj, hide: set[str], action=None, params=None, _depth=0, _change
         out = {}
         for k, v in obj.items():
             if str(k) == "value":
-                out[k] = "***"
+                out[k] = _mask_value_for_hide(v, hide)
                 _changed[0] = True
             else:
                 out[k] = _redact_obj(v, hide, action, params, _depth + 1, _changed)
@@ -407,27 +445,27 @@ def _redact_obj(obj, hide: set[str], action=None, params=None, _depth=0, _change
                 _changed[0] = True
             continue
         if "secrets" in hide and journal._is_secret_key(ks) and not isinstance(v, (bool, int, float, type(None))):
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if "credentials" in hide and kl in _CRED_KEYS and not isinstance(v, (bool, int, float, type(None))):
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if "payment" in hide and kl in _PAYMENT_KEYS and not isinstance(v, (bool, int, float, type(None))):
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if "personal" in hide and kl in _PERSONAL_KEYS and not isinstance(v, (bool, int, float, type(None))):
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if "form" in hide and kl == "value" and _is_form_item(obj):
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if "credentials" in hide and _is_form_item(obj) and kl == "value":
-            out[ks] = "***"
+            out[ks] = _mask_value_for_hide(v, hide)
             _changed[0] = True
             continue
         if kl in _URL_KEYS and isinstance(v, str):
@@ -468,29 +506,31 @@ def apply_action_result(res, action: str | None = None, params: dict | None = No
     hide = set(p["hide"])
     if not hide or not isinstance(res, dict):
         return res
-    # eval 访问 Cookie/Storage 且对应类别隐藏：整段结果隐藏（不靠正则猜 Cookie 值）
+    # eval 访问 Cookie/Storage 且对应类别隐藏：结果隐藏，但同回执其余字段仍要脱敏
+    eval_hide = False
     if action == "eval" and res.get("ok") and isinstance((params or {}).get("script"), str):
         script = str((params or {}).get("script") or "")
-        if ("cookies" in hide and re.search(r"document\.cookie|localStorage|sessionStorage|indexedDB", script, re.I)):
-            out = dict(res)
-            out["result"] = "***"
-            out["privacy"] = {
-                "trusted": p["enabled"], "hidden": [c for c in CATEGORY_ORDER if c in hide],
-                "redacted": True,
-                "hint": "不信任模式：eval 访问 Cookie/Storage 的结果已隐藏；调试需 bk trust on。",
-            }
-            return out
+        eval_hide = bool("cookies" in hide and re.search(r"document\.cookie|localStorage|sessionStorage|indexedDB", script, re.I))
     # 导出登录态：即使调用方绕过 daemon 预检，也在回执层拦截
     if action in ("export_state", "export_cookies") and blocks_export(p):
         return trust_required(action, profile)
     _changed = [False]
     out = _redact_obj(deepcopy(res), hide, action=action, params=params, _changed=_changed)
+    if eval_hide and isinstance(out, dict):
+        out["result"] = "***"
+        _changed[0] = True
     if _changed[0] and isinstance(out, dict):
-        out.setdefault("privacy", {
+        meta = out.get("privacy") if isinstance(out.get("privacy"), dict) else {}
+        meta.update({
             "trusted": p["enabled"],
             "hidden": [c for c in CATEGORY_ORDER if c in hide],
             "redacted": True,
-            "hint": ("当前为不信任模式（默认），隐私字段已隐藏；调试需要可 bk trust on。"
-                     if not p["enabled"] else "信任模式下仍有自定义隐藏类别生效；bk trust show 查看。"),
+            "vault": privacy_vault.status().get("count", 0),
+            "hint": ("不信任模式：eval 访问 Cookie/Storage 的结果已隐藏；调试需 bk trust on。"
+                     if eval_hide else
+                     ("当前为不信任模式（默认），隐私内容已隐藏；已入库项以 <bk:类型:格式头:h=...> 引用显示，"
+                      "真值只在 fill/type/fetch/inject 运行时注入。" if not p["enabled"]
+                      else "信任模式下仍有自定义隐藏类别生效；bk trust show 查看。")),
         })
+        out["privacy"] = meta
     return out

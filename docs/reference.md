@@ -1,6 +1,6 @@
 # browserkit 参考手册（完整命令 / MCP 工具 / REST）
 
-工具根目录：`<repo>\`（当前版本 1.6.4）
+工具根目录：`<repo>\`（当前版本 1.11.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -14,7 +14,8 @@
 | 登录态 | `export-state [PATH]`、`import-state PATH`、`export-cookies [PATH] [--format netscape\|header]` |
 | 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
 | 代理池 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id p1] [--label 名称] [--region US]`、`proxy import FILE [--label 渠道] [--region US] [--prefix 前缀]`（`-` 读 stdin）、`proxy remove ID`、`proxy enable ID`、`proxy disable ID`、`proxy test [ID] [--concurrency 8] [--timeout 12] [--only-unhealthy]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy rotate [profile]`、`proxy pull [--source auto\|proxmint\|monosans\|goodips\|zdaye\|89ip\|geonode] [--limit N] [--timeout N] [--dry-run]` |
-| 其他 | `doctor`、`mcp`（stdio MCP 服务）、`--version` |
+| 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
+| 其他 | `doctor`、`mcp`（stdio MCP 服务）、`mode show\|set eco\|lite\|heavy`、`fp check`、`--version` |
 
 示例：
 
@@ -59,6 +60,8 @@ $bk = "bk"
 - `browser_cookies{profile?,action:get|set|clear,urls?[],cookies?[],name?,value?,url?,domain?,path?,http_only?,secure?,same_site?}` —— Cookie 读写清
 
 **登录态**：`browser_export_state{profile?,path?}`、`browser_import_state{path,profile?}`、`browser_export_cookies{profile?,path?,format?}`
+
+**信任 / 隐私引用库**：`browser_trust{action:show|list|on|off|set,hide?,reason?}`（v1.10）；`browser_privacy{action:list|status|add|remove|clear|inject,type?,value_env?,value?,fmt?,label?,ref?,target?,mode?,profile?}`（v1.11；`add` 建议传 `value_env` 而非明文 `value`；token 形如 `<bk:type:fmt:h=hash>`，真值只在 fill/type/cookies/fetch/download 运行时注入；反渗透策略仅占位；MCP 的 `clear` 直接清空，调用前需确认）。
 
 **验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
 
@@ -147,6 +150,8 @@ MCP 客户端配置（通用）：
 | `data\downloads\<profile>\` | v1.1 页面下载落盘目录（重名自动 `-1` 后缀） |
 | `data\exports\` | 导出的 storage_state JSON / cookies.txt |
 | `data\screenshots\` | 截图默认目录 |
+| `data\privacy_vault.json` | v1.11 隐私引用库（`BK_VAULT_PATH` 可覆盖；Windows 下 payload DPAPI 加密；不提供 reveal 给 LLM） |
+| `config\runtime.json` | v1.10 信任模式配置 `trust:{enabled,hide}`（默认不信任） |
 | `data\daemon.pid`、`data\logs\daemon.log` | 守护进程 pid 与日志 |
 
 ## 5. 新增动作的返回结构（v1.1）

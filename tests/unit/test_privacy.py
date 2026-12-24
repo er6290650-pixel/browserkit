@@ -134,6 +134,12 @@ def test_eval_cookie_storage_result_hidden(monkeypatch):
     out = privacy.apply_action_result({"ok": True, "result": "sid=abc; theme=dark"}, action="eval",
                                       params={"script": "() => document.cookie"})
     assert out["result"] == "***" and out["privacy"]["redacted"] is True
+    # 同回执其他字段仍需脱敏，不能因 result 被隐藏就跳过
+    out = privacy.apply_action_result(
+        {"ok": True, "result": "s", "blockers": [{"text": "go alice@example.com"}]},
+        action="eval", params={"script": "() => localStorage.getItem('s')"})
+    assert out["result"] == "***" and "alice@example.com" not in out["blockers"][0]["text"]
+    assert "***" in out["blockers"][0]["text"]
     # 普通 eval 不整段隐藏，但字符串里的密钥/邮箱仍按模式脱敏
     out = privacy.apply_action_result({"ok": True, "result": {"email": "a@b.com", "token": "sk-1234567890abcdef"}},
                                       action="eval", params={"script": "() => ({email: 1})"})

@@ -35,7 +35,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import config, paths
+from . import config, paths, privacy_vault
 
 VIDEO_EXT = {".mp4", ".mkv", ".flv", ".ts", ".webm", ".mov", ".m4v", ".avi", ".wmv", ".m3u8"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
@@ -1622,6 +1622,17 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
                 cookie_str = ex.get("cookie_header") or None
                 cookie_info = {"profile": profile, "count": ex.get("count"), "file": cookies_file}
             cookie_mode = "profile"
+
+    # 5.1) v1.11：--cookie / --header 里的 <bk:...> 引用在子进程启动前由隐私库展开（回执仍只显示引用）
+    try:
+        ctx = {"sink": "download", "profile": profile or ""}
+        if isinstance(cookie_str, str) and privacy_vault.has_token(cookie_str):
+            cookie_str = privacy_vault.expand(cookie_str, strict=True, context=ctx)
+        if headers:
+            headers = privacy_vault.expand_deep(list(headers), strict=True, context=ctx)
+    except privacy_vault.VaultError as e:
+        return fail(e.code, e.message, "用 bk privacy list 查看引用；privacy add 重新入库后再试。",
+                    {"action": "privacy", "params": {"privacy_cmd": "list"}})
 
     # 6) 输出目录
     has_out = "out" in spec

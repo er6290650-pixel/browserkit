@@ -1,4 +1,4 @@
-# browserkit v1.10 · 三档运行模式 + 信任模式 + 每回合自动注入
+# browserkit v1.11 · 三档运行模式 + 信任模式 + 每回合自动注入 + 隐私引用库
 
 同一套 browserkit 按机器能力和交付形态切换三档预设，不再二选一（轻量 vs 满配）。
 
@@ -35,14 +35,14 @@
 
 ## 3. 绿色免安装包
 
-构建：`python scripts/build_lite.py [--out D:/dist/browserkit-lite-1.10.0.zip] [--no-embed]`
+构建：`python scripts/build_lite.py [--out D:/dist/browserkit-lite-1.11.0.zip] [--no-embed]`
 
 默认内嵌 Windows 嵌入式 Python 3.12.9 + `patchright`、`greenlet`、`pyee`、`requests`、`urllib3`、`certifi`、`charset_normalizer`、`idna`、`puremagic`、`magic`（python-magic-bin / libmagic）+ 源码与启动器，**不含浏览器内核**：
 
 - 解压后运行 `bk.cmd --version` / `bk.cmd doctor`；无需安装 Python、无需 pip、不下载 Camoufox，直接驱动本机 Chrome/Edge。
 - 启动器设置 `BK_PORTABLE=1`：未设 `BK_MODE` 且无 `config/runtime.json` 时默认 `lite`；`bk.cmd mode set eco|lite|heavy` 可正常覆盖（不会因环境变量锁死）。
 - 体积约 50MB（zip，含 Node 版 Patchright 驱动 94MB 的压缩）；`--no-embed` 版本约 200KB，但要求目标机器有 Python 3.10+ 与依赖。
-- 包内 `LITE.md` 带快速开始、模式表、依赖说明。
+- 包内 `LITE.md` 带快速开始、模式表、信任模式/自动注入、隐私引用库与依赖说明。
 
 ## 4. 指纹一致性自检与标准 Chrome persona
 
@@ -112,3 +112,16 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 - 只注入摘要，绝不注入完整 DOM / 完整无障碍树 / 原始 netlog / Cookie / 密码 / 带 token 完整 URL / 截图；错误文本截断 200 字，`media_sniff` 候选 URL 截断 300 字。
 - 自动注入会经过隐私过滤（`page_state.url`、`net_digest` 等），`trust.enabled=false` 时 URL query 全打码。
 - 代码：`session.py`（`CONTEXT_JS`/`context_summary`/`net_digest`/`errors_digest`/`downloads_digest`/`_fit_auto_context`）、`daemon.py`（`_attach_auto`）、`downloader.py`（`SNIFF_JS` 的 `place` + `summarize_resources`）、`modes.py`（`inject`/`max_frames`）。
+
+## 8. v1.11 隐私引用库（只防 LLM 看明文）
+
+**目标**：不信任模式下，LLM 只接触「正确格式头 + 加盐哈希」引用，不接触明文；真值保存在本地隐私库，只由运行时注入（fill/type/fetch/inject/download）替换。**不是反渗透系统**，origin 绑定/TTL/一次性引用等仅留占位钩子。
+
+- **引用 token**：`<bk:{type}:{fmt}:h={hash}>`；`hash = sha256(salt + "\0" + type + "\0" + value).hexdigest()[:12]`；salt 存在库内，同一 `type+value` 稳定。默认格式头按类型推断：API Key 保留 `sk-***` / `ghp_***` / `AKIA***` 等前缀，邮箱保留域名 `***@example.com`，密码/Cookie 为 `***`。
+- **存储**：`data/privacy_vault.json`（`BK_VAULT_PATH` 覆盖）；Windows 下 payload 用 stdlib ctypes 调 DPAPI 加密，失败回退 plain；不存明文以外的日志。库文件只由 `privacy_vault` 读写，不进 Agent 上下文；没有 `privacy get/reveal`。
+- **CLI**：`bk privacy list [--type T]`、`status`、`add --type T --value-env VAR|--value-file F|--value-stdin [--fmt F] [--label L]`、`inject REF -p <p> --target TARGET [--mode fill|type]`、`remove REF`、`clear --yes`。`inject` 走 fill/type，由 daemon 展开，不回显原值。
+- **MCP**：`browser_privacy{action:list|status|add|remove|clear|inject,...}`；结果跳过 `privacy.apply_action_result`，避免 token 被二次脱敏。
+- **运行时注入点**：`runtime._resolve_value` 展开 token；`daemon` 在 `fill`/`type`/`cookies set` 与 `_handle_fetch`（url/headers/params/data/json_body）展开；`downloader.run` 展开 `cookie_str`/`headers`；staged cookie/storage 在 goto 应用前展开；无效引用抛 `VaultError`，回执 `UNKNOWN_REF`。
+- **展示过滤**：`privacy.apply_action_result` 先把已知隐私值映射为 token，再只对 token 之外的文本跑正则；URL query 用 `_urlencode_pairs` 保留 token 原文；cookie 容器与字段级脱敏输出 token；`eval` 访问 cookie/storage 时只隐藏 `result`，其余字段继续脱敏。自动注入（page_state/blockers/media_sniff）同样经过该层。
+- **反渗透占位**：`privacy_vault.antileak_snapshot()` 返回 `{enabled:false, hooks:["origin_binding","ttl","max_uses","one_time","session_key_rotation","fpe_synthetic"]}`；`_antileak_allow()` 当前 no-op，后续测试再实现。
+- **边界**：只避免 LLM 看见明文，不是系统沙箱；截图、下载文件内容与页面真实操作不在文本过滤内；信任模式开启时仍可看明文（调试完记得 `bk trust off`）。代码：`browserkit/privacy_vault.py`、`privacy.py`、`runtime.py`、`daemon.py`、`downloader.py`、`cli.py`、`mcp_server.py`。

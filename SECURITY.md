@@ -17,3 +17,7 @@ Not allowed: using the project to bypass access controls of third-party services
 ## Credentials
 
 The repository never contains API keys. Captcha provider keys live in each provider's own `config/` directory; browser profiles, cookies, exported login state, and proxy credentials live under `data/` and `config/profiles.json`, both git-ignored.
+
+## Privacy vault (v1.11)
+
+`data/privacy_vault.json` is git-ignored and encrypted with Windows DPAPI when available. Under the default untrusted mode, agent-visible replies only expose salted-hash references such as `<bk:api_key:sk-***:h=...>`; raw values are expanded only at runtime by `fill/type/cookies/fetch/download/inject` and are never returned by a `get/reveal` command. This is a plaintext-visibility guardrail, not an anti-exfiltration or sandbox system: screenshots, downloaded file contents, and real page actions are outside text filtering. Origin binding, TTL, one-time references, and related anti-leak policies are reserved as no-op hooks until separately tested.

@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, journal, modes, paths, privacy, runtime  # noqa: E402
+from browserkit import __version__, adaptive, journal, modes, paths, privacy, privacy_vault, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -391,10 +391,18 @@ async def _dispatch(s, action, p):
         )
     if action == "phase":
         return {"ok": True, **await s.phase_probe()}
-    if action == "fill":
-        return await s.fill(p["target"], p["value"], timeout=p.get("timeout", 15000))
-    if action == "type":
-        return await s.type(p["target"], p["text"], timeout=p.get("timeout", 15000))
+    if action in ("fill", "type"):
+        key = "value" if action == "fill" else "text"
+        raw = p.get(key)
+        try:
+            expanded = privacy_vault.expand(raw, strict=True, context={"sink": action, "target": str(p.get("target") or "")[:120]})
+        except privacy_vault.VaultError as e:
+            return enrich_failure({"ok": False, "code": e.code, "error": e.message,
+                                   "profile": s.profile, "action": action,
+                                   "hint": "用 bk privacy list 查看可用引用；privacy add 重新入库后再试。"})
+        if action == "fill":
+            return await s.fill(p["target"], expanded, timeout=p.get("timeout", 15000))
+        return await s.type(p["target"], expanded, timeout=p.get("timeout", 15000))
     if action == "select":
         values = p.get("values")
         if values is None and p.get("value") is not None:
@@ -414,8 +422,13 @@ async def _dispatch(s, action, p):
         return s.netlog(limit=p.get("limit", 100), filter=p.get("filter"), resource_type=p.get("resource_type"),
                         clear=bool(p.get("clear")))
     if action == "cookies":
+        ck_val = p.get("value")
+        try:
+            ck_val = privacy_vault.expand(ck_val, strict=True, context={"sink": "cookies", "domain": str(p.get("domain") or p.get("url") or "")[:160]})
+        except privacy_vault.VaultError as e:
+            return enrich_failure({"ok": False, "code": e.code, "error": e.message, "profile": s.profile})
         return await s.cookies(cookie_action=p.get("cookie_action", "get"), urls=p.get("urls"), cookies=p.get("cookies"),
-                               name=p.get("name"), value=p.get("value"), url=p.get("url"), domain=p.get("domain"),
+                               name=p.get("name"), value=ck_val, url=p.get("url"), domain=p.get("domain"),
                                path=p.get("path"), http_only=p.get("http_only"), secure=p.get("secure"),
                                same_site=p.get("same_site"))
     if action == "press":
@@ -560,10 +573,21 @@ async def _handle_fetch(p):
                                "next_action": {"action": "fetch", "params": {"url": "https://example.com"}}})
     queries = [q for q in (p.get("queries") or []) if isinstance(q, dict) and q]
     try:
+        # v1.11：fetch 的 URL/headers/params/body 里的 <bk:...> 引用在请求前由隐私库展开，回执不回显真值
+        ctx = {"sink": "fetch", "origin": str(url)[:160]}
+        url = privacy_vault.expand_deep(url, strict=True, context=ctx)
+        headers = privacy_vault.expand_deep(p.get("headers"), strict=True, context=ctx)
+        params = privacy_vault.expand_deep(p.get("params"), strict=True, context=ctx)
+        data = privacy_vault.expand_deep(p.get("data"), strict=True, context=ctx)
+        json_body = privacy_vault.expand_deep(p.get("json_body"), strict=True, context=ctx)
+    except privacy_vault.VaultError as e:
+        return enrich_failure({"ok": False, "code": e.code, "error": e.message,
+                               "hint": "用 bk privacy list 查看可用引用；privacy add 重新入库后再试。"})
+    try:
         r = adaptive.fetch(
             url, method=p.get("method", "GET"), impersonate=p.get("impersonate", "chrome"),
-            proxy=p.get("proxy"), timeout=p.get("timeout"), headers=p.get("headers"), params=p.get("params"),
-            data=p.get("data"), json_body=p.get("json_body"), out=p.get("out"), queries=queries,
+            proxy=p.get("proxy"), timeout=p.get("timeout"), headers=headers, params=params,
+            data=data, json_body=json_body, out=p.get("out"), queries=queries,
             limit=p.get("limit", 30), show_html=bool(p.get("show_html")), max_chars=p.get("max_chars", 0),
         )
     except Exception as e:  # noqa: BLE001

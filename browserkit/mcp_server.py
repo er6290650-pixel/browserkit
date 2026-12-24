@@ -2,12 +2,13 @@
 Agent 客户端（Claude Code / Cursor / OpenCode / Codex 等）配置启动本模块即可获得全部浏览器工具。
 """
 import json
+import os
 import sys
 import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, modes, paths, privacy, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, modes, paths, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -179,6 +180,12 @@ TOOLS = [
                                                        "hide": {"type": "array", "items": {"type": "string",
                                                                                            "enum": list(privacy.CATEGORY_ORDER)}},
                                                        "reason": S}}},
+    {"name": "browser_privacy",
+     "description": "隐私引用库（v1.11）：不信任时 LLM 只看到 <bk:类型:格式头:h=加盐哈希> 引用（如 <bk:api_key:sk-***:h=9f2c1a7b3e02>），原值留在本地隐私库，只在 fill/type/fetch/inject 运行时注入。action=list(默认)/status/add/remove/clear/inject；add 建议给 value_env（环境变量名），也可给 value；inject 需要 ref（完整引用或 hash）+ target。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["list", "status", "add", "remove", "clear", "inject"]},
+         "type": S, "value_env": S, "value": S, "fmt": S, "label": S,
+         "ref": S, "target": S, "mode": {"type": "string", "enum": ["fill", "type"]}, "profile": S}}},
     {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -351,6 +358,51 @@ def call_tool(name, args):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e),
                     "hint": f"类别可选: {', '.join(privacy.CATEGORY_ORDER)}；例：browser_trust action=on hide=[\"personal\",\"payment\"]"}
+    if name == "browser_privacy":
+        act = args.get("action") or "list"
+        try:
+            if act == "list":
+                return privacy_vault.list_entries()
+            if act == "status":
+                return privacy_vault.status()
+            if act == "add":
+                val = args.get("value")
+                src = "arg:value"
+                if args.get("value_env"):
+                    val = os.environ.get(str(args["value_env"]))
+                    src = "env:" + str(args["value_env"])
+                    if val is None:
+                        return {"ok": False, "code": "ENV_NOT_SET", "error": f"环境变量 {args['value_env']} 未设置"}
+                if val is None or val == "":
+                    return {"ok": False, "code": "MISSING_VALUE",
+                            "error": "browser_privacy add 需要 value_env 或 value",
+                            "hint": "推荐给 value_env（环境变量名），避免模型上下文出现明文"}
+                res = privacy_vault.add(type_=args.get("type") or "secret", value=val,
+                                        fmt=args.get("fmt"), label=args.get("label") or "")
+                res["value_source"] = src
+                return res
+            if act == "remove":
+                ref = args.get("ref") or args.get("h") or args.get("token")
+                if not ref:
+                    return {"ok": False, "code": "BAD_REF", "error": "remove 需要 ref"}
+                return privacy_vault.remove(ref)
+            if act == "clear":
+                return privacy_vault.clear()
+            if act == "inject":
+                ref = args.get("ref") or args.get("h") or args.get("token")
+                target = args.get("target")
+                if not ref or not target:
+                    return {"ok": False, "code": "MISSING_ARG", "error": "inject 需要 ref 和 target"}
+                token = privacy_vault.token_for_ref(ref)
+                mode = args.get("mode") or "fill"
+                if mode == "type":
+                    return client.api_action(prof, "type", target=target, text=token)
+                return client.api_action(prof, "fill", target=target, value=token)
+            return {"ok": False, "error": f"未知 browser_privacy action: {act}"}
+        except privacy_vault.VaultError as e:
+            return {"ok": False, "code": e.code, "error": e.message}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
     if name == "doctor":
         from .cli import _doctor
         return _doctor()
@@ -398,7 +450,7 @@ def serve():
                 targs = params.get("arguments") or {}
                 try:
                     data = call_tool(tname, targs)
-                    if isinstance(data, dict) and tname != "browser_trust":
+                    if isinstance(data, dict) and tname not in ("browser_trust", "browser_privacy"):
                         data = privacy.apply_action_result(data, action=str(tname), params=targs)
                     is_err = isinstance(data, dict) and data.get("ok") is False
                 except Exception as e:  # noqa: BLE001
