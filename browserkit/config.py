@@ -27,6 +27,10 @@ DEFAULT_PROFILE = {
     "user_agent": None,       # chromium 引擎可选手动 UA
     # v1.7：把会话时钟冻结写进页面 window.__bkClock（不篡改 Date.now；false=不注入）
     "clock_inject": True,
+    # v1.7.1：Scrapling 自适应定位
+    "adaptive_autosave": False,   # true=易碎选择器(#id/[data-testid]/[name=])首次命中自动存特征
+    "adaptive_min_score": 45,     # 自动重定位最低相似度百分比（低于则只给候选，不自动操作）
+    "adaptive_min_margin": 10,    # 领先第二名的最小分差（避免多个相似按钮误点）
     "notes": "",
 }
 

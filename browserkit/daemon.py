@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, paths, runtime  # noqa: E402
+from browserkit import __version__, adaptive, paths, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -46,7 +46,12 @@ START_TIME = time.time()
 _CLOCK_ACTIONS = {
     "goto", "snapshot", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "eval", "text", "screenshot", "tabs", "back", "forward", "reload", "wait", "wait_clear",
-    "challenge", "phase", "info", "captcha", "cookies", "downloads", "netlog", "dialog", "ax", "adapt",
+    "challenge", "phase", "info", "captcha", "cookies", "downloads", "netlog", "dialog", "ax", "adapt", "extract",
+}
+# 暂存注入（staged）只随「会改变页面/发请求」的动作应用；只读查询（snap/ax/extract/adapt）不会触发它
+_STAGED_ACTIONS = {
+    "goto", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
+    "press", "scroll", "back", "forward", "reload", "wait", "wait_clear", "tabs",
 }
 _PAUSE_ALLOW = {"ack", "close", "inject", "info"}
 
@@ -127,7 +132,7 @@ async def _prepare_action(s, action, payload):
                      "已自动暂停：本次动作未执行、未发出任何请求。确认按当前环境继续：bk ack -p " + str(s.profile) +
                      "；要恢复原身份/出口：bk close -p " + str(s.profile) + " 后重新 open。"),
         }
-    if rt.staged and action in _CLOCK_ACTIONS and action not in ("ack",):
+    if rt.staged and action in _STAGED_ACTIONS and action not in ("ack",):
         applied = await runtime.apply_staged(s)
         if applied:
             extra["applied"] = applied
@@ -269,6 +274,8 @@ async def _dispatch(s, action, p):
         return await s.ax(max_nodes=p.get("max_nodes", 200))
     if action == "adapt":
         return await _handle_adapt(s, p)
+    if action == "extract":
+        return await _handle_extract(s, p)
     if action == "click":
         return await s.click(p["target"], button=p.get("button", "left"), click_count=p.get("click_count", 1), timeout=p.get("timeout", 15000))
     if action == "hover":
@@ -356,32 +363,67 @@ async def _dispatch(s, action, p):
 
 
 async def _handle_adapt(s, p):
-    """v1.7 Scrapling 自适应定位：save（存元素特征）/ relocate（按特征找回元素）。"""
+    """v1.7.1 Scrapling：save / relocate（带相似度评分与置信度）/ list / forget。"""
     sub = p.get("adapt_action") or "relocate"
+    ident = p.get("identifier")
+    if sub == "list":
+        r = adaptive.db_list(limit=p.get("limit", 50))
+        r["profile"] = s.profile
+        if r.get("ok"):
+            r.setdefault("hint", "data/adaptive.db 里的元素特征（按域名隔离）；bk adapt relocate/自动重定位会用它们。"
+                                 "注意：localhost/IP 站点无 eTLD，特征会归到域名 \"default\"（用 --domain default 或 --all 删除）。")
+        return r
+    if sub == "forget":
+        selector = p.get("selector")
+        if not selector and not p.get("all") and not p.get("domain"):
+            return enrich_failure({"ok": False, "code": "MISSING_SELECTOR",
+                                   "error": "adapt forget 需要 selector，或 --all（清空）/ --domain 域名",
+                                   "next_action": {"action": "adapt", "params": {"profile": s.profile, "adapt_action": "list"}}})
+        r = adaptive.db_forget(domain=p.get("domain"), identifier=selector, all_=bool(p.get("all")))
+        r["profile"] = s.profile
+        if r.get("ok"):
+            r["hint"] = f"已删除 {r.get('deleted', 0)} 条元素特征"
+            if not r.get("deleted") and p.get("domain"):
+                r["hint"] += ("；没删到：localhost/IP 站点的特征域名是 \"default\"，"
+                              "可改用 --domain default，或用 bk adapt list 看实际 domain")
+        return r
     selector = p.get("selector")
     if not selector:
-        return enrich_failure({"ok": False, "code": "MISSING_SELECTOR", "error": "adapt 需要 selector（如 '#login-btn' 或 'css=#login-btn'）",
-                               "hint": "例：bk adapt save -p P '#login-btn'；bk adapt relocate -p P '#login-btn'",
-                               "next_action": {"action": "adapt", "params": {"profile": s.profile, "adapt_action": "save", "selector": "#old"}}})
-    ident = p.get("identifier")
+        return enrich_failure({"ok": False, "code": "MISSING_SELECTOR", "error": "adapt 需要 selector（如 '#login-btn' 或 'xpath=//button'）",
+                               "hint": "例：bk adapt save -p P '#login-btn'；bk adapt relocate -p P '#login-btn'；bk adapt list -p P",
+                               "next_action": {"action": "adapt", "params": {"profile": s.profile, "adapt_action": "list"}}})
+    kind = p.get("kind")
     if sub == "save":
-        r = await s.adaptive_save(selector, identifier=ident)
+        r = await s.adaptive_save(selector, identifier=ident, kind=kind)
         if r.get("ok"):
             r.update({"saved": True, "identifier": ident or selector, "profile": s.profile,
-                      "hint": f"已保存 {selector} 的元素特征到 data/adaptive.db；页面改版导致旧选择器 0 命中时，click/fill/type 会自动按特征重定位，回执带 adaptive 字段。"})
+                      "hint": f"已保存 {selector} 的元素特征到 data/adaptive.db；页面改版导致旧选择器 0 命中时，click/fill/type 会按特征重定位（高置信度才自动执行），回执带 adaptive 字段。"})
         return r
-    r = await s.adaptive_relocate(selector, identifier=ident, percentage=p.get("percentage", 30))
+    r = await s.adaptive_relocate(selector, identifier=ident, percentage=p.get("percentage", 30), kind=kind,
+                                  refresh=bool(p.get("refresh")))
     if r.get("ok"):
         items = r.get("items") or []
         top = items[0] if items else None
         r["ok"] = bool(top)
         if top:
-            r["css"] = top.get("css")
-            r["xpath"] = top.get("xpath")
-            r["confidence"] = "high" if len(items) == 1 else "medium"
-            r["hint"] = (f"按元素特征重定位到 <{top.get('tag')}>（css={top.get('css')}）；"
-                         + ("唯一候选可直接用。" if len(items) == 1 else f"有 {len(items)} 个候选，先用 bk snap 核对再操作（低把握时不要自动点）。"))
-            r["next_action"] = {"action": "click", "params": {"profile": s.profile, "target": "css=" + str(top.get("css"))}}
+            score, margin = r.get("score"), r.get("margin")
+            conf, ms, mm = s._adaptive_conf(score, margin, len(items))
+            r.update({
+                "from": selector, "css": top.get("css"), "xpath": top.get("xpath"),
+                "tag": top.get("tag"), "text": top.get("text"),
+                "confidence": conf, "candidates": len(items),
+                "candidate_list": [{"css": it.get("css"), "xpath": it.get("xpath"), "tag": it.get("tag"), "text": it.get("text")}
+                                   for it in items[:5]],
+                "thresholds": {"min_score": ms, "min_margin": mm},
+            })
+            if conf == "high":
+                r["hint"] = (f"高置信度重定位到 <{top.get('tag')}>（score={score}%，margin={margin}）；"
+                             "css 可直接当 target（高置信下的 click/fill/type 会自动重定位）")
+                r["next_action"] = {"action": "click", "params": {"profile": s.profile, "target": "css=" + str(top.get("css"))}}
+            else:
+                r["hint"] = (f"相似度 {score}%（门槛 {ms}%）/ 领先第二名 {margin} 分（门槛 {mm} 分）/ 候选 {len(items)} 个，"
+                             "置信不足：先 bk snap 核对，再用 candidate_list[].css 当 target；确认后可 bk adapt save 更新存档（低置信不刷新特征库）")
+                r["next_action"] = {"action": "snapshot", "params": {"profile": s.profile}}
         else:
             r["code"] = "ADAPTIVE_NO_MATCH"
             r["hint"] = "自适应也未找到相似元素：页面可能大改版，或该选择器从未 bk adapt save 过。"
@@ -391,10 +433,61 @@ async def _handle_adapt(s, p):
     return r
 
 
+async def _handle_extract(s, p):
+    """v1.7.1 Scrapling 结构化提取（对当前打开页面）：css / xpath / text / regex / similar。"""
+    query = {}
+    for k in ("css", "xpath", "text", "regex", "similar"):
+        if p.get(k):
+            query[k] = p[k]
+    if not query:
+        return enrich_failure({"ok": False, "code": "MISSING_QUERY",
+                               "error": "extract 需要 --css / --xpath / --text / --regex / --similar 之一",
+                               "hint": "例：bk extract -p P --css '#list li'；bk extract -p P --similar '.card' --threshold 0.4",
+                               "next_action": {"action": "snapshot", "params": {"profile": s.profile}}})
+    if p.get("threshold") is not None:
+        query["threshold"] = p["threshold"]
+    if p.get("match_text"):
+        query["match_text"] = True
+    r = await s.adaptive_extract(query, limit=p.get("limit", 50), include_html=bool(p.get("include_html")))
+    if r.get("ok") and not r.get("items"):
+        r["hint"] = "没有匹配元素：检查选择器或用 bk ax / snap 看页面结构"
+    return r
+
+
+async def _handle_fetch(p):
+    """v1.7.1 Scrapling Fetcher（curl_cffi 指纹 HTTP 抓取，不启动浏览器，无需 open 会话）。"""
+    url = p.get("url")
+    if not url:
+        return enrich_failure({"ok": False, "code": "MISSING_URL", "error": "fetch 需要 URL",
+                               "hint": "例：bk fetch https://example.com --extract-css 'h1'",
+                               "next_action": {"action": "fetch", "params": {"url": "https://example.com"}}})
+    queries = [q for q in (p.get("queries") or []) if isinstance(q, dict) and q]
+    try:
+        r = adaptive.fetch(
+            url, method=p.get("method", "GET"), impersonate=p.get("impersonate", "chrome"),
+            proxy=p.get("proxy"), timeout=p.get("timeout"), headers=p.get("headers"), params=p.get("params"),
+            data=p.get("data"), json_body=p.get("json_body"), out=p.get("out"), queries=queries,
+            limit=p.get("limit", 30), show_html=bool(p.get("show_html")), max_chars=p.get("max_chars", 0),
+        )
+    except Exception as e:  # noqa: BLE001
+        r = {"ok": False, "code": "ADAPTIVE_FAILED", "error": f"{type(e).__name__}: {e}"[:200]}
+    if r.get("ok"):
+        r["engine"] = "scrapling-fetcher(curl_cffi)"
+        r["hint"] = ("纯 HTTP 指纹抓取（不启动浏览器、无 JS 渲染）；需要登录态/JS/验证码请用 bk open + goto。"
+                     + ("" if r.get("out") else " 要看 HTML 加 --out 文件路径 或 --show-html。"))
+    elif r.get("code") in ("PROVIDER_MISSING", "ADAPTIVE_TIMEOUT", "ADAPTIVE_FAILED", "ADAPTIVE_BAD_OUTPUT"):
+        r.setdefault("hint", "Scrapling Fetcher 不可用或抓取失败；可退回浏览器：bk open -p P --url URL")
+        r.setdefault("next_action", {"action": "open", "params": {"profile": "default", "url": url}})
+    return r
+
+
 async def handle_action(payload):
     profile = payload.get("profile") or "default"
     action = payload.pop("action", None) or "snapshot"
     payload.pop("profile", None)
+    if action == "fetch":
+        # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
+        return enrich_failure(await _handle_fetch(payload), context="/action")
     s = SESSIONS.get(profile)
     if s is None:
         return enrich_failure({"ok": False, "code": "NOT_OPEN", "profile": profile,

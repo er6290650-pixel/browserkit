@@ -293,8 +293,27 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | `inject stage -p P --cookie N=V --storage K=V --init-script JS|@file [--url U]` | 暂存注入（不立即写浏览器）；下一动作前原子应用（cookie→localStorage→init_script），回执带 `applied`；120s 过期 `STAGED_EXPIRED`；值写 `env:变量名` 脱敏 |
 | `inject list|drop [--index N]|clear -p P` | 管理暂存注入 |
 | `ax -p P [--max-nodes 200]` / `snap --ax [--max-ax-nodes 80]` | 无障碍树：Chromium 走 CDP `Accessibility.getFullAXTree`（source=cdp），其余回退 DOM/ARIA（source=dom，带 ref） |
-| `adapt save -p P SELECTOR [--id ID]` | 用 Scrapling 0.5.4 保存元素特征到 `data/adaptive.db` |
-| `adapt relocate -p P SELECTOR [--id ID] [--percentage 30]` | 改版后按特征找回元素（`css/xpath/confidence/candidates`；0 命中 `ADAPTIVE_NO_MATCH`） |
+| `adapt save -p P SELECTOR [--id ID] [--kind css|xpath]` | 用 Scrapling 0.5.4 保存元素特征到 `data/adaptive.db`（`xpath=//...` 自动识别为 XPath） |
+| `adapt relocate -p P SELECTOR [--id ID] [--percentage 30] [--refresh] [--kind css|xpath]` | 改版后按特征找回元素（`css/xpath/score/margin/top_scores/confidence/candidates/candidate_list/thresholds`；0 命中 `ADAPTIVE_NO_MATCH`） |
 
 - 自适应自动重定位：click/fill/type/hover 的 CSS/text 选择器 0 命中时自动重定位并继续，回执带 `adaptive{relocated,from,css,xpath,tag,candidates,confidence}`；多候选先 `snap` 核对，危险按钮不要闭眼点。Scrapling 为可选 provider（`BK_SCRAPLING_PY` 或同级 `tools/scrapling/.venv`），缺失不影响其他功能。
 - `/v1/act|observe|candidates` 在刹车期间返回 `status:"blocked", code:"HALTED_ENV_CHANGED"`；成功回执同样带 `session_clock` 与 `changes`。
+
+---
+
+## v1.7.1 增补：Scrapling 能力最大化（评分门控 / XPath / 库管理 / 提取 / 指纹抓取）
+
+> 完整设计与最大化利用见 `docs/INJECTION.md`。
+
+| 命令 | 做什么 |
+|---|---|
+| （自动）`adaptive` 评分门控 | 重定位时 helper 解析 Scrapling 评分日志得 `score/margin/top_scores`；`candidates==1 && score≥adaptive_min_score(45) && margin≥adaptive_min_margin(10)` 才 `confidence:"high"` 自动执行并刷新特征库；否则返回 `ADAPTIVE_LOW_CONFIDENCE`（`blocked:true`、`candidate_list`、`thresholds`、`next_action:snapshot`）——不点、不发请求、不改库 |
+| `adapt list -p P [--limit 50]` | 特征库条目 `{domain,identifier,tag,text}`；localhost/IP 归到 domain `default` |
+| `adapt forget -p P [SELECTOR] [--domain D] [--all]` | 删除单个/按域/全清；删 0 条 hint 提示 IP 站点域名为 `default` |
+| `extract -p P [--css\|--xpath\|--text\|--regex\|--similar] [--threshold 0.3] [--match-text] [--limit 50] [--include-html]` | 对当前页做 Scrapling 结构化提取，返回 `kind/hits/items[{tag,text,attrs,css,xpath}]`；缺条件 `MISSING_QUERY` |
+| `fetch URL [--method GET] [--impersonate chrome] [--proxy P] [--timeout 25] [--header K:V]... [--param K=V]... [--data S\|--json S] [--out FILE] [--extract-css\|--extract-xpath\|--extract-text\|--extract-regex]... [--limit 30] [--show-html] [--max-chars 20000]` | Scrapling `Fetcher`（curl_cffi 指纹 HTTP）：无需 `open` 会话、不启动浏览器、无 JS；回执 `status/url/title/headers(set-cookie 脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`；缺 URL `MISSING_URL`；要登录态/JS 用浏览器 |
+
+- profile 新增：`adaptive_autosave`（默认 false；命中即存 `#id/[data-testid]/[name=]` 首次，每 URL+选择器一次）、`adaptive_min_score`(45)、`adaptive_min_margin`(10)。
+- `staged` 注入只随 `goto/click/fill/type/...` 等交互动作应用，`snapshot/ax/extract/adapt/fetch` 等只读动作不消耗暂存注入。
+- `fetch` 走纯 HTTP：响应体由站点决定（若站点返回精简/JS 壳页面，提取可能 0 命中）；登录态/验证码/动态渲染请用 `open + goto + extract`。
+- 未接入：`StealthyFetcher`/`AsyncFetcher`（可导入）、spiders/Scrapy 集成、官方 MCP server。

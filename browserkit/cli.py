@@ -268,11 +268,46 @@ def build_parser():
     p = _add_profile_opt(sub.add_parser("ax", help="读取无障碍树（Chromium 走 CDP Accessibility.getFullAXTree；其他引擎回退 DOM/ARIA 语义树）"))
     p.add_argument("--max-nodes", type=int, default=200)
 
-    p = _add_profile_opt(sub.add_parser("adapt", help="Scrapling 自适应定位：save 保存元素特征 / relocate 在改版后按特征找回元素"))
-    p.add_argument("adapt_action", choices=["save", "relocate"])
-    p.add_argument("selector", help="原始 CSS/text 选择器，如 '#login-btn'")
+    p = _add_profile_opt(sub.add_parser("adapt", help="Scrapling 自适应定位：save 存元素特征 / relocate 按特征找回（带评分与置信度）/ list / forget 管理特征库"))
+    p.add_argument("adapt_action", choices=["save", "relocate", "list", "forget"])
+    p.add_argument("selector", nargs="?", default=None, help="CSS（'#login-btn'）或 XPath（'xpath=//button'）；可省略：list 不需要，forget 可用 --all/--domain")
     p.add_argument("--id", dest="identifier", default=None, help="特征存档 ID（默认同 selector）")
-    p.add_argument("--percentage", type=int, default=30, help="relocate 特征匹配阈值百分比（默认 30）")
+    p.add_argument("--kind", choices=["css", "xpath"], default=None, help="选择器类型（默认按 selector 前缀自动判断）")
+    p.add_argument("--percentage", type=int, default=30, help="relocate 匹配阈值百分比（默认 30）")
+    p.add_argument("--refresh", action="store_true", help="relocate 成功后顺便刷新特征库（存回新元素特征）")
+    p.add_argument("--limit", type=int, default=50, help="list 最多返回条数")
+    p.add_argument("--all", action="store_true", help="forget 时清空整个特征库")
+    p.add_argument("--domain", default=None, help="forget 时按域名（如 127.0.0.1 或 example.com）删除")
+
+    p = _add_profile_opt(sub.add_parser("extract", help="Scrapling 结构化提取（当前打开页面）：--css / --xpath / --text / --regex / --similar"))
+    p.add_argument("--css", default=None, help="CSS 选择器，如 '#list li'")
+    p.add_argument("--xpath", default=None, help="XPath 选择器")
+    p.add_argument("--text", default=None, help="按可见文本找元素（partial 包含匹配）")
+    p.add_argument("--regex", default=None, help="按文本正则找元素，如 '¥\\d+'")
+    p.add_argument("--similar", default=None, help="以首个匹配该 CSS 的元素为样本，找结构相似的元素（适合列表/卡片）")
+    p.add_argument("--threshold", type=float, default=0.3, help="--similar 的相似度阈值（0~1，默认 0.3）")
+    p.add_argument("--match-text", action="store_true", help="--similar 时同时比较文本")
+    p.add_argument("--limit", type=int, default=50, help="最多返回条数（上限 200）")
+    p.add_argument("--include-html", action="store_true", help="每项附带 html 片段（默认只给 tag/text/attrs/css/xpath）")
+
+    p = sub.add_parser("fetch", help="Scrapling Fetcher：纯 HTTP 指纹抓取（curl_cffi 模拟 Chrome，不启动浏览器，无需 open）")
+    p.add_argument("url")
+    p.add_argument("--method", default="GET", choices=["GET", "POST", "PUT", "DELETE"], help="默认 GET")
+    p.add_argument("--impersonate", default="chrome", help="TLS/UA 指纹（默认 chrome；可 chrome124 / safari 等）")
+    p.add_argument("--proxy", default=None, help="单个代理 URL，如 http://user:pass@host:port")
+    p.add_argument("--timeout", type=float, default=25, help="请求超时秒数")
+    p.add_argument("--header", action="append", default=[], metavar="K: V", help="附加请求头，可多次")
+    p.add_argument("--param", action="append", default=[], metavar="K=V", help="URL 查询参数，可多次")
+    p.add_argument("--data", default=None, help="POST/PUT 表单 body（字符串，如 a=1&b=2）")
+    p.add_argument("--json", dest="json_body", default=None, help="POST/PUT JSON body（JSON 字符串）")
+    p.add_argument("--out", default=None, help="把 HTML 存到该文件")
+    p.add_argument("--extract-css", action="append", default=[], help="抓完顺手提取（可多次）")
+    p.add_argument("--extract-xpath", action="append", default=[], help="抓完顺手按 XPath 提取（可多次）")
+    p.add_argument("--extract-text", action="append", default=[], help="抓完顺手按文本提取（可多次）")
+    p.add_argument("--extract-regex", action="append", default=[], help="抓完顺手按正则提取（可多次）")
+    p.add_argument("--limit", type=int, default=30, help="每项提取最多返回条数")
+    p.add_argument("--show-html", action="store_true", help="回执里带 html 预览（默认不返回，避免刷屏）")
+    p.add_argument("--max-chars", type=int, default=20000, help="--show-html 时最多返回字符数")
 
     # --- profile 管理 ---
     p = sub.add_parser("profile", help="指纹档案管理：list / show / create / delete / set")
@@ -405,7 +440,43 @@ def main(argv=None):
             return out(client.api_action(p, "ax", max_nodes=args.max_nodes))
         if cmd == "adapt":
             return out(client.api_action(p, "adapt", adapt_action=args.adapt_action, selector=args.selector,
-                                         identifier=args.identifier, percentage=args.percentage))
+                                         identifier=args.identifier, kind=args.kind, percentage=args.percentage,
+                                         refresh=args.refresh, limit=args.limit, all=args.all, domain=args.domain))
+        if cmd == "extract":
+            return out(client.api_action(p, "extract", css=args.css, xpath=args.xpath, text=args.text,
+                                         regex=args.regex, similar=args.similar, threshold=args.threshold,
+                                         match_text=args.match_text, limit=args.limit, include_html=args.include_html))
+        if cmd == "fetch":
+            headers = {}
+            for item in args.header or []:
+                if ":" in item:
+                    k, v = item.split(":", 1)
+                    headers[k.strip()] = v.strip()
+            params = {}
+            for item in args.param or []:
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    params[k.strip()] = v
+            queries = []
+            for sel in args.extract_css or []:
+                queries.append({"css": sel})
+            for sel in args.extract_xpath or []:
+                queries.append({"xpath": sel})
+            for txt in args.extract_text or []:
+                queries.append({"text": txt})
+            for rx in args.extract_regex or []:
+                queries.append({"regex": rx})
+            json_body = None
+            if args.json_body:
+                try:
+                    json_body = json.loads(args.json_body)
+                except Exception as e:  # noqa: BLE001
+                    return out({"ok": False, "error": f"--json 不是合法 JSON: {e}"}, 1)
+            return out(client.api_action(
+                p, "fetch", url=args.url, method=args.method, impersonate=args.impersonate, proxy=args.proxy,
+                timeout=args.timeout, headers=headers or None, params=params or None, data=args.data,
+                json_body=json_body, out=args.out, queries=queries, limit=args.limit,
+                show_html=args.show_html, max_chars=args.max_chars))
         if cmd == "click":
             return out(client.api_action(p, "click", target=args.target, button=args.button, click_count=args.count))
         if cmd == "hover":

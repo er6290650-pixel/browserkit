@@ -1,6 +1,6 @@
-# browserkit v1.7.0 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / 自适应定位
+# browserkit v1.7.1 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取
 
-这一版把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力，而不是靠模型自觉：
+v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控：
 所有信息都塞进**每条回执**，所有约束都写进**返回体 + next_action**。
 
 ---
@@ -15,10 +15,13 @@
 | 解除刹车 | `bk ack -p P` | `acknowledged/true`、`was_paused` |
 | 暂存注入（下一动作原子应用） | `bk inject stage/list/drop/clear -p P` | `staged{}` / `applied{}` / `STAGED_EXPIRED` |
 | 无障碍树 | `bk ax -p P [--max-nodes N]`、`bk snap --ax` | `source:"cdp"\|"dom"`、`nodes[{role,name,depth,level?,ref?}]` |
-| Scrapling 自适应定位 | `bk adapt save/relocate`、click/fill/type 自动重定位 | `adaptive{}`、`ADAPTIVE_NO_MATCH`、`PROVIDER_MISSING` |
+| Scrapling 自适应定位 | `bk adapt save/relocate/list/forget`、click/fill/type/hover 自动重定位 | `adaptive{}`、`score/margin/top_scores`、`ADAPTIVE_LOW_CONFIDENCE`、`ADAPTIVE_NO_MATCH`、`PROVIDER_MISSING` |
+| Scrapling 结构化提取（当前页） | `bk extract -p P --css/--xpath/--text/--regex/--similar` | `kind/hits/items[{tag,text,attrs,css,xpath}]`、`MISSING_QUERY` |
+| Scrapling Fetcher（HTTP 指纹抓取，无需浏览器） | `bk fetch URL [--method/--impersonate/--proxy/--header/--param/--data/--json/--out/--extract-*/--show-html]` | `status/url/title/headers(脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`、`MISSING_URL` |
 
 模块位置：`browserkit/runtime.py`（时钟/变更/刹车/暂存注入）、`browserkit/axtree.py`（无障碍树）、
-`browserkit/adaptive.py` + `adaptive_helper.py`（Scrapling 子进程桥）、`daemon.py`（统一回合入口 `_prepare_action` 与回执装饰）。
+`browserkit/adaptive.py` + `adaptive_helper.py`（Scrapling 子进程桥：save/relocate/extract/fetch/db_list/db_forget）、
+`daemon.py`（统一回合入口 `_prepare_action` 与回执装饰；`_handle_adapt/_handle_extract/_handle_fetch`）。
 
 ### 1.1 回合生命周期（daemon 的 `_prepare_action`）
 
@@ -27,11 +30,13 @@
   ├─ rt.tick()              → 推进 turn、计算 since_last_turn_ms / page_age_ms / idle_ms
   ├─ rt.check_env()         → 对比环境指纹；critical 变更 → 置 paused + sticky + pending
   ├─ paused?                → 非 ack/close/inject/info：直接返回 HALTED_ENV_CHANGED（不执行、不发请求）
-  ├─ rt.staged?             → apply_staged()：cookie → localStorage → init_script，原子应用，一次性
+  ├─ rt.staged?             → apply_staged()：仅随交互动作（goto/click/fill/type/...）原子应用，一次性
   ├─ runtime.inject_clock() → 把 session_clock 冻结写进 window.__bkClock（不篡改 Date.now）
   ├─ _dispatch(action)      → 真正的页面动作
   └─ note_action / note_nav → 写回 session_clock；整页动作后再写一次 __bkClock
 ```
+
+> staged 注入只随会「发请求/改状态」的交互动作应用；`snapshot/ax/extract/adapt/fetch` 等只读动作不会消耗暂存注入。
 
 ### 1.2 环境指纹与刹车（只拦「中途变了」的环境）
 
@@ -71,8 +76,10 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 2. **`changes` 一出现就停手**：看到 critical 的 `paused` 不要「再试一次」，先判断要 `ack`（接受新环境）还是 `close`（回原身份）。同一账号跨出口/换指纹是风控最高风险点，刹车就是把「错误请求」挡在发出去之前。
 3. **登录/令牌更新用 staged 注入，不直接 `eval localStorage.setItem`**：staged 有回执、有 TTL、有密钥脱敏、有一次性语义，还能被 AI 在 `staged` 里先审（drop 掉不需要的 op）。
 4. **`ax` 当「页面地图」用**：`snap` 找可操作 ref，`ax` 看语义结构（landmark/heading/form/button）；让 AI 先读 `ax` 决定走哪条路，再 `snap` 拿 ref，可显著省 token。
-5. **改版韧性**：对关键按钮/输入框跑一次 `adapt save`（把元素特征落库）；站点改版后旧选择器 0 命中会自动重定位，回执 `adaptive.candidates==1` 才可放心继续，多候选先 `snap` 核对。`data/adaptive.db` 按域名自动隔离，可随 profile 一起备份。
-6. **组合拳**：`bk inject stage ... && bk click e3`（注入+动作原子完成）→ 看回执 `applied` 与 `adaptive` 字段同时出现即表示「按特征找到的新元素，且带着新状态完成了动作」。
+5. **改版韧性**：对关键按钮/输入框跑一次 `adapt save`（支持 `css=` 与 `xpath=`；把元素特征落库）；站点改版后旧选择器 0 命中会自动重定位，**只有高置信度（候选唯一 + score≥45% + 领先第二名≥10 分，可用 profile 的 `adaptive_min_score/adaptive_min_margin` 调）才会自动执行**；否则返回 `ADAPTIVE_LOW_CONFIDENCE` 拦截（不点击、不发请求、**不刷新特征库**），附 `candidate_list` 让你先 `snap` 核对。高置信度执行后自动刷新特征库（`refreshed:true`）。
+6. **自动学习**：profile 设 `adaptive_autosave=true` 后，每次成功命中的 `#id` / `[data-testid=..]` / `[name=..]` 选择器首次会顺手存档（每个 URL+选择器只存一次），后续改版即自动重定位。
+7. **先提取后开浏览器**：公开/静态页用 `bk fetch`（curl_cffi 指纹 HTTP，无 JS），`--extract-css/--xpath/--text/--regex` 一步抓取+结构化；要登录态/JS 渲染/验证码再 `bk open + goto`，用 `bk extract -p P ...` 对当前页提取（支持 `--similar` 相似元素）。
+8. **组合拳**：`bk inject stage ... && bk click e3`（注入+动作原子完成）→ 看回执 `applied` 与 `adaptive` 字段同时出现即表示「按特征找到的新元素，且带着新状态完成了动作」。
 
 ---
 
@@ -85,17 +92,33 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 ---
 
-## 4. Scrapling 自适应定位（集成与边界）
+## 4. Scrapling 集成（自适应 + 原生解析/抓取）
 
 - **零侵入依赖**：Scrapling 0.5.4 单独装在 `tools/scrapling/.venv`，browserkit venv 不装它；运行时通过 `adaptive.py` 子进程 stdin/stdout JSON 调用（与验证码 provider 同一模式）。发现顺序：`BK_SCRAPLING_PY` → 同级 `tools/scrapling/.venv/{Scripts/python.exe|bin/python}`。数据库 `data/adaptive.db`。
-- **保存**：`Selector(html, url=url, adaptive=True, storage_args={"storage_file": db}).css(selector, identifier=id, auto_save=True)`。
-- **重定位**：`page.css(selector, identifier=id, adaptive=True, percentage=30)`；结果用 `generate_css_selector` 转成浏览器可用 CSS 路径，再交 Playwright 定位。
-- **自动触发**：`click/fill/type/hover` 的 target 不是 ref 且 `locator.count()==0` 时自动 relocate；0 候选保持原错误行为；多候选在 `adaptive.candidates` 里如实给出，调用方自行决定是否继续。
+  - 已装 `scrapling[fetchers]==0.5.4`（含 curl_cffi、playwright/patchright、browserforge 等），未下载额外浏览器二进制；Fetcher 不需要。
+- **保存**：`Selector(html, url=url, adaptive=True, storage_args={"storage_file": db}).css(selector, identifier=id, auto_save=True)`；XPath 用 `xpath=` 前缀，`page.xpath(..., adaptive=True)`。
+- **重定位**：`page.css/xpath(selector, identifier=id, adaptive=True, auto_save=False, percentage=30)`；`auto_save` 固定 False，helper 先解析 Scrapling DEBUG 日志得出 `score`（最高相似度%）与 `margin`（领先第二名分），**只有高置信度且调用方要求刷新时才 `page.save(element, id)`**，避免低置信拦截却污染特征库。结果用 `generate_css_selector` / `generate_full_xpath_selector` 转成浏览器可用路径。
+- **评分门控**：`confidence = high` 条件：`candidates == 1` 且 `score ≥ adaptive_min_score(默认45)` 且 `margin ≥ adaptive_min_margin(默认10)`；`score` 拿不到时退回 `candidates == 1`。`low` → 动作不执行，返回 `ADAPTIVE_LOW_CONFIDENCE`（`blocked:true`、`candidate_list`、`thresholds`、`next_action:snapshot`）。
+- **自动触发**：`click/fill/type/hover` 的 target 不是 ref 且 `locator.count()==0` 时自动 relocate；高置信才执行并回执 `adaptive{relocated:true,score,margin,refreshed:true,...}`；低置信直接拦截。
+- **库管理**：`bk adapt list -p P [--limit N]` 列出 `data/adaptive.db` 里的 `{domain, identifier, tag, text}`；`bk adapt forget -p P [selector] [--domain D] [--all]` 删除。注意：**localhost/IP 站点没有 eTLD，Scrapling 会把 domain 记为 `"default"`**，删这类站点用 `--domain default` 或 `--all`（`forget` 删 0 条时回执 hint 会提示）。
+- **结构化提取 `bk extract`**（对当前页）：
+  - `--css SEL` / `--xpath XP`：返回命中元素的 `tag/text/attrs/css/xpath`；
+  - `--text "关键词"`（Scrapling `find_by_text`）、`--regex "正则"`（`find_by_regex`）；
+  - `--similar SEL [--threshold 0.3] [--match-text]`：在当前页找与 `SEL` 相似的元素（`find_similar`），适合改版后批量找同类卡片；
+  - `--limit N`、`--include-html`；`MISSING_QUERY` 当没给查询条件。
+- **HTTP 指纹抓取 `bk fetch URL`**（不需要 open 会话，不启动浏览器、无 JS）：
+  - 走 Scrapling `Fetcher.get/post/put/delete`（curl_cffi 指纹伪装，`--impersonate chrome` 默认）；
+  - 参数：`--method`、`--proxy`、`--timeout`、`--header K:V`（可多次）、`--param K=V`（可多次）、`--data`、`--json`、`--out FILE`（保存完整 HTML）、`--show-html`（回执内截断展示，`--max-chars` 默认 20000）、`--limit`；
+  - 可同时带多个 `--extract-css/--extract-xpath/--extract-text/--extract-regex`，一次完成「抓取 + 结构化提取」；
+  - 回执：`status/url/title/headers(set-cookie 显示 ***)/cookies_count/elapsed_ms/html_len/out/extracts`，`engine:"scrapling-fetcher(curl_cffi)"`；缺少 URL 返回 `MISSING_URL`，子进程缺失/超时返回失败并 `next_action` 提示改用 `bk open + goto`。
+- **未接入**（Scrapling 上游仍有、browserkit 暂未封装）：`StealthyFetcher`/`AsyncFetcher`（可导入，依赖已装）、spiders 框架（`scrapling/spiders/`）、Scrapy 集成、官方 MCP server（需 `mcp` 包）、shell。
 - **已知边界**（Scrapling 上游特性，不是 bug）：
-  - 列表类选择器只恢复第一个匹配；
+  - 列表类选择器只恢复第一个匹配（批量找同类用 `extract --similar`）；
   - 页面加包装层/大改结构时相似度可能低于阈值（`--percentage` 可调低，但越低误中越高）；
-  - 旧类名残留的相似卡片可能被误中，所以多候选/低把握必须人工或 `snap` 确认；
-  - 原选择器有命中时不会走 adaptive。
+  - 旧类名残留的相似卡片可能被误中，所以低置信/多候选必须人工或 `snap` 确认；
+  - 原选择器有命中时不会走 adaptive；
+  - `fetch` 拿到的 body 取决于站点返回（有的站点对非浏览器 UA/curl 指纹返回精简或 JS 壳页面，表现为提取 0 命中），需登录/JS 时用浏览器；
+  - `data/adaptive.db` 里 IP/localhost 归到 `default` 域。
 
 ---
 
@@ -103,6 +126,6 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 - 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
 - 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。
-- 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`；危险按钮（支付/删除/提交）不闭眼点。
+- 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`，**低置信度绝不自动点击**；危险按钮（支付/删除/提交）不闭眼点。
 - 全为真实时间戳与真实环境值，不伪造 `Date.now`/IP。
 - 仅用于合法合规场景（自有账号、授权自动化测试、授权采集）。

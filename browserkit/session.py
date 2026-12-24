@@ -540,49 +540,140 @@ class Session:
             return self.page.locator(t).first
         return self.page.locator(t).first
 
-    # ---------- v1.7：自适应定位 / 无障碍树 ----------
-    async def adaptive_save(self, selector, identifier=None):
-        try:
-            html = await self.page.content()
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
-        return adaptive.save(html, self.page.url, selector, identifier)
+    # ---------- v1.7：自适应定位 / 无障碍树 / Scrapling 提取 ----------
+    @staticmethod
+    def _split_kind(target):
+        t = str(target).strip().lstrip("@")
+        if t.startswith("xpath="):
+            return "xpath", t[6:].strip()
+        if t.startswith("css="):
+            return "css", t[4:].strip()
+        return "css", t
 
-    async def adaptive_relocate(self, selector, identifier=None, percentage=30):
+    async def adaptive_save(self, selector, identifier=None, kind=None):
+        if kind is None:
+            kind, selector = self._split_kind(selector)
         try:
             html = await self.page.content()
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
-        return adaptive.relocate(html, self.page.url, selector, identifier, percentage)
+        return adaptive.save(html, self.page.url, selector, identifier, kind=kind)
+
+    async def adaptive_relocate(self, selector, identifier=None, percentage=30, kind=None, refresh=False,
+                                min_score=None, min_margin=None):
+        if kind is None:
+            kind, selector = self._split_kind(selector)
+        if min_score is None or min_margin is None:
+            ds, dm = self._adaptive_thresholds()
+            min_score = ds if min_score is None else min_score
+            min_margin = dm if min_margin is None else min_margin
+        try:
+            html = await self.page.content()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
+        return adaptive.relocate(html, self.page.url, selector, identifier, percentage, kind=kind, refresh=refresh,
+                                 min_score=min_score, min_margin=min_margin)
+
+    async def adaptive_extract(self, query, limit=50, include_html=False):
+        try:
+            html = await self.page.content()
+            url = self.page.url
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
+        out = adaptive.extract(html, url, query, limit=limit, include_html=include_html)
+        if out.get("ok"):
+            out["url"] = url
+            out["hint"] = "items 每项带 tag/text/attrs/css/xpath；css/xpath 可直接当 target 用（ref 另需 snap）"
+        return out
 
     async def ax(self, max_nodes=200):
         return await axtree.ax_tree(self, max_nodes)
 
+    def _adaptive_thresholds(self):
+        try:
+            cfg = get_profile(self.profile)
+        except Exception:
+            cfg = {}
+        return (float(cfg.get("adaptive_min_score", 45) or 45),
+                float(cfg.get("adaptive_min_margin", 10) or 10))
+
+    def _adaptive_conf(self, score, margin, count):
+        """评分→置信度：high 才允许自动执行；其余只给候选。阈值可用 profile 的 adaptive_min_score / adaptive_min_margin 覆盖。"""
+        min_score, min_margin = self._adaptive_thresholds()
+        if score is None:
+            return ("high" if count == 1 else "low"), min_score, min_margin
+        if count == 1 and score >= min_score and (margin is None or margin >= min_margin):
+            return "high", min_score, min_margin
+        return "low", min_score, min_margin
+
+    async def _maybe_autosave(self, target):
+        """profile.adaptive_autosave=true 时，对易碎选择器（#id / data-testid / [name=]）首次命中自动存档。"""
+        try:
+            cfg = get_profile(self.profile)
+            if not cfg.get("adaptive_autosave", False) or not adaptive.available():
+                return
+        except Exception:
+            return
+        if not (target.startswith("#") or "data-testid" in target or target.startswith("[id=") or target.startswith("[name=")):
+            return
+        cache = getattr(self, "_adapt_saved", None)
+        if cache is None:
+            cache = self._adapt_saved = set()
+        key = (self.page.url, target)
+        if key in cache:
+            return
+        cache.add(key)
+        try:
+            html = await self.page.content()
+            adaptive.save(html, self.page.url, target, None, kind="css", timeout=20)
+        except Exception:
+            pass
+
     async def _loc_or_relocate(self, target):
-        """解析 target；若为 CSS/text 选择器且当前 0 命中，尝试用 Scrapling 按元素特征重定位。"""
+        """解析 target；CSS/XPath 选择器 0 命中时用 Scrapling 自适应重定位。
+        返回 (loc, adapt)：低置信度时 loc=None、adapt 为可直接返回给调用方的 ADAPTIVE_LOW_CONFIDENCE 载荷。"""
         loc = self._resolve(target)
         t = str(target).strip().lstrip("@")
         is_ref = bool(re.fullmatch(r"e\d+", t)) or t.startswith("ref=") or bool(re.match(r"^f\d+:", t))
-        if not is_ref:
-            try:
-                cnt = await loc.count()
-            except Exception:
-                cnt = 1
-            if cnt == 0:
-                info = await self.adaptive_relocate(t)
-                if info.get("ok") and info.get("items"):
-                    first = info["items"][0]
-                    css = first.get("css")
-                    if css:
-                        loc = self._resolve("css=" + css)
-                        adapt = {
-                            "relocated": True, "from": t, "css": css,
-                            "xpath": first.get("xpath"), "tag": first.get("tag"),
-                            "text": first.get("text"), "candidates": len(info["items"]),
-                            "confidence": "adaptive",
-                            "hint": "旧选择器 0 命中，已按元素特征自适应重定位；核对后可 bk adapt save 更新存档，低把握时人工确认",
-                        }
-                        return loc, adapt
+        if is_ref:
+            return loc, None
+        try:
+            cnt = await loc.count()
+        except Exception:
+            cnt = 1
+        if cnt > 0:
+            await self._maybe_autosave(t)
+            return loc, None
+        kind, sel = self._split_kind(t)
+        info = await self.adaptive_relocate(sel, percentage=30, kind=kind, refresh=True)
+        if info.get("ok") and info.get("items"):
+            items = info["items"]
+            score, margin = info.get("score"), info.get("margin")
+            conf, min_score, min_margin = self._adaptive_conf(score, margin, len(items))
+            cand_list = [{"css": it.get("css"), "xpath": it.get("xpath"), "tag": it.get("tag"), "text": it.get("text")}
+                         for it in items[:5]]
+            first = items[0]
+            css = first.get("css")
+            adapt = {
+                "relocated": conf == "high", "from": t, "kind": kind,
+                "css": css, "xpath": first.get("xpath"), "tag": first.get("tag"), "text": first.get("text"),
+                "score": score, "margin": margin, "top_scores": info.get("top_scores"),
+                "candidates": len(items), "candidate_list": cand_list,
+                "confidence": conf, "refreshed": info.get("refreshed"),
+                "thresholds": {"min_score": min_score, "min_margin": min_margin},
+            }
+            if conf == "high" and css:
+                adapt["hint"] = "旧选择器 0 命中，已按元素特征高置信度重定位并执行；特征库已自动刷新"
+                return self._resolve("css=" + css), adapt
+            adapt.update({
+                "ok": False, "blocked": True, "code": "ADAPTIVE_LOW_CONFIDENCE",
+                "error": (f"旧选择器 0 命中；自适应最高相似度 {score}%（门槛 {min_score}%）、"
+                          f"领先第二名 {margin} 分（门槛 {min_margin} 分）、候选 {len(items)} 个，置信不足，未自动操作"),
+                "next_action": {"action": "snapshot", "params": {"profile": self.profile}},
+                "hint": ("请先 bk snap 核对页面，再用 candidate_list[].css 当 target（如 bk click -p P 'css=...'），"
+                         "或 bk adapt relocate 手动确认；确认无误后可 bk adapt save 更新存档（低置信被拦截时特征库不会被改动）。"),
+            })
+            return None, adapt
         return loc, None
 
     # ---------- 页面动作 ----------
@@ -782,6 +873,8 @@ class Session:
 
     async def click(self, target, button="left", click_count=1, timeout=15000):
         loc, adapt = await self._loc_or_relocate(target)
+        if loc is None:
+            return await self._attach_captcha_alert(adapt)
         await loc.wait_for(state="visible", timeout=int(timeout))
         if self.engine_kind == "chromium" and button == "left" and int(click_count) == 1:
             await humanize.human_click(self.page, loc)
@@ -795,6 +888,8 @@ class Session:
 
     async def hover(self, target, timeout=15000):
         loc, adapt = await self._loc_or_relocate(target)
+        if loc is None:
+            return adapt
         await loc.wait_for(state="visible", timeout=int(timeout))
         if self.engine_kind == "chromium":
             done = False
@@ -821,6 +916,8 @@ class Session:
     async def fill(self, target, value, timeout=15000):
         await runtime.inject_clock(self)
         loc, adapt = await self._loc_or_relocate(target)
+        if loc is None:
+            return adapt
         await loc.wait_for(state="visible", timeout=int(timeout))
         await loc.fill(str(value), timeout=int(timeout))
         res = {"ok": True, "filled": str(target), "chars": len(str(value))}
@@ -831,6 +928,8 @@ class Session:
     async def type(self, target, text, timeout=15000):
         await runtime.inject_clock(self)
         loc, adapt = await self._loc_or_relocate(target)
+        if loc is None:
+            return adapt
         await loc.wait_for(state="visible", timeout=int(timeout))
         # 聚焦优先走 DOM focus：页面偶发浮层/轮播覆盖输入框时，真实点击会被阻断；
         # focus 之后的键盘事件仍是真实按键事件（能正确触发 React/Vue 输入状态）。
