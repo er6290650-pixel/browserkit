@@ -277,3 +277,24 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - 工具详细说明与更新记录：`..\..\README.md`、`..\..\docs\2026-12-21-browserkit-1.1改进记录.md`、`..\..\docs\2026-12-21-browserkit-1.2代理增强记录.md`
 - 重装或迁移环境：`..\..\install.ps1`（幂等）
 - 工具包总管理规范：`..\..\README.md`、`..\..\registry.json`
+
+---
+
+## v1.7.0 增补：体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / 自适应定位
+
+> 完整设计与最大化利用见 `docs/INJECTION.md`。以下命令在 v1.7.0 起可用。
+
+| 命令 | 做什么 |
+|---|---|
+| （自动）`session_clock` | 每条回执自带 `turn/now/since_last_turn_ms/page_age_ms/idle_ms/nav_count/last_action/url`；页面内 `window.__bkClock`（只读冻结，不篡改 Date.now；profile `clock_inject=false` 可关） |
+| （自动）`changes` | 环境变更事件流；critical（engine/headless/humanize/locale/timezone/代理节点/fallback）自动刹车 |
+| （自动）`HALTED_ENV_CHANGED` | 刹车中：动作不执行、不发请求，返回 `paused{reason,from,to,at,hint}` 与 `next_action:{action:"ack"}`；直到 `ack` 或 `close` 重开 |
+| `ack -p P` | 确认环境变更、解除刹车、刷新基线（被拦动作不自动补发） |
+| `inject stage -p P --cookie N=V --storage K=V --init-script JS|@file [--url U]` | 暂存注入（不立即写浏览器）；下一动作前原子应用（cookie→localStorage→init_script），回执带 `applied`；120s 过期 `STAGED_EXPIRED`；值写 `env:变量名` 脱敏 |
+| `inject list|drop [--index N]|clear -p P` | 管理暂存注入 |
+| `ax -p P [--max-nodes 200]` / `snap --ax [--max-ax-nodes 80]` | 无障碍树：Chromium 走 CDP `Accessibility.getFullAXTree`（source=cdp），其余回退 DOM/ARIA（source=dom，带 ref） |
+| `adapt save -p P SELECTOR [--id ID]` | 用 Scrapling 0.5.4 保存元素特征到 `data/adaptive.db` |
+| `adapt relocate -p P SELECTOR [--id ID] [--percentage 30]` | 改版后按特征找回元素（`css/xpath/confidence/candidates`；0 命中 `ADAPTIVE_NO_MATCH`） |
+
+- 自适应自动重定位：click/fill/type/hover 的 CSS/text 选择器 0 命中时自动重定位并继续，回执带 `adaptive{relocated,from,css,xpath,tag,candidates,confidence}`；多候选先 `snap` 核对，危险按钮不要闭眼点。Scrapling 为可选 provider（`BK_SCRAPLING_PY` 或同级 `tools/scrapling/.venv`），缺失不影响其他功能。
+- `/v1/act|observe|candidates` 在刹车期间返回 `status:"blocked", code:"HALTED_ENV_CHANGED"`；成功回执同样带 `session_clock` 与 `changes`。

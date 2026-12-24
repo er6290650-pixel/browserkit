@@ -1,0 +1,108 @@
+# browserkit v1.7.0 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / 自适应定位
+
+这一版把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力，而不是靠模型自觉：
+所有信息都塞进**每条回执**，所有约束都写进**返回体 + next_action**。
+
+---
+
+## 1. 一键集成方式（已经内置，无需额外配置）
+
+| 能力 | 入口 | 返回字段 / 错误码 |
+|---|---|---|
+| 会话时钟（体感） | 任意命令自动带；页面 `window.__bkClock` | `session_clock` |
+| 环境变更提醒 | 任意命令自动对比 | `changes[]` |
+| 变更自动刹车（防错误请求） | 自动（critical 变更时） | `HALTED_ENV_CHANGED`、`paused{}`、`next_action:{action:"ack"}` |
+| 解除刹车 | `bk ack -p P` | `acknowledged/true`、`was_paused` |
+| 暂存注入（下一动作原子应用） | `bk inject stage/list/drop/clear -p P` | `staged{}` / `applied{}` / `STAGED_EXPIRED` |
+| 无障碍树 | `bk ax -p P [--max-nodes N]`、`bk snap --ax` | `source:"cdp"\|"dom"`、`nodes[{role,name,depth,level?,ref?}]` |
+| Scrapling 自适应定位 | `bk adapt save/relocate`、click/fill/type 自动重定位 | `adaptive{}`、`ADAPTIVE_NO_MATCH`、`PROVIDER_MISSING` |
+
+模块位置：`browserkit/runtime.py`（时钟/变更/刹车/暂存注入）、`browserkit/axtree.py`（无障碍树）、
+`browserkit/adaptive.py` + `adaptive_helper.py`（Scrapling 子进程桥）、`daemon.py`（统一回合入口 `_prepare_action` 与回执装饰）。
+
+### 1.1 回合生命周期（daemon 的 `_prepare_action`）
+
+```
+收到动作请求
+  ├─ rt.tick()              → 推进 turn、计算 since_last_turn_ms / page_age_ms / idle_ms
+  ├─ rt.check_env()         → 对比环境指纹；critical 变更 → 置 paused + sticky + pending
+  ├─ paused?                → 非 ack/close/inject/info：直接返回 HALTED_ENV_CHANGED（不执行、不发请求）
+  ├─ rt.staged?             → apply_staged()：cookie → localStorage → init_script，原子应用，一次性
+  ├─ runtime.inject_clock() → 把 session_clock 冻结写进 window.__bkClock（不篡改 Date.now）
+  ├─ _dispatch(action)      → 真正的页面动作
+  └─ note_action / note_nav → 写回 session_clock；整页动作后再写一次 __bkClock
+```
+
+### 1.2 环境指纹与刹车（只拦「中途变了」的环境）
+
+- 采集来源：`session.engine_kind/headless/proxy/fallback_active` + `config.get_profile(profile)`（每次现读磁盘，profile set 立即反映）。
+- critical（触发暂停）：`engine / headless / humanize / locale / timezone / proxy / proxy_url_hash / fallback_active`。
+- info：`nav.domain_changed`（同会话跳到别的域名，提示登录态/cookie 域可能不同）。
+- 输出永远脱敏：代理 URL 只出 id 或哈希前 6 位。
+- `ack`：清 paused、刷基线，**被拦的动作不会自动补发**；要恢复原身份：改回 profile 配置 → `close` → `open`。
+- `/v1/act|observe|candidates` 同样受刹车保护，返回 `status:"blocked", code:"HALTED_ENV_CHANGED"`。
+
+### 1.3 暂存注入（AI 审 → 下一动作原子生效）
+
+```powershell
+# 密钥不进命令行明文：值写 env:变量名
+$env:MY_SID = "..."
+bk.cmd inject stage -p acc1 --cookie sid=env:MY_SID --storage theme=dark --init-script "window.__x=1"
+# 回执里 staged 只显示 <from env> / ***；可 list / drop --index 0 / clear
+bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,ok,applied[]}
+```
+
+- TTL 120s，过期返回 `applied:{ok:false, code:"STAGED_EXPIRED"}`（不阻断动作），需重新 stage。
+- 一次性：应用后即清空，避免「不知道写过什么」的隐式状态。
+- init_script 同时 `ctx.add_init_script`（后续导航也生效）并立即在页面执行一次。
+- 支持 op：`cookie`（url 或 domain+path）、`storage`（localStorage）、`init_script`。上限 20 条。
+
+### 1.4 页面侧 `window.__bkClock`
+
+只读冻结对象：`{turn, now, last_action_at, since_last_action_ms, page_age_ms, nav_count}`。
+用途：给页面内脚本/前端风控的节奏线索（例如你写 init_script 时按 `window.__bkClock.page_age_ms` 决定行为），
+**不伪造 `Date.now` / `performance.now`**；`profile.clock_inject=false` 可关。
+
+---
+
+## 2. 怎么最大化利用
+
+1. **把 `session_clock` 当节奏依据**：`since_last_turn_ms` 很大（比如 >60s）说明账号闲置了一阵，先 `scroll`/`hover` 再提交；`page_age_ms` 很小就点击容易被识别为脚本，可加一个短暂停留；`idle_ms` 大说明离开页面很久，先 `snap` 再行动（ref 很可能过期）。
+2. **`changes` 一出现就停手**：看到 critical 的 `paused` 不要「再试一次」，先判断要 `ack`（接受新环境）还是 `close`（回原身份）。同一账号跨出口/换指纹是风控最高风险点，刹车就是把「错误请求」挡在发出去之前。
+3. **登录/令牌更新用 staged 注入，不直接 `eval localStorage.setItem`**：staged 有回执、有 TTL、有密钥脱敏、有一次性语义，还能被 AI 在 `staged` 里先审（drop 掉不需要的 op）。
+4. **`ax` 当「页面地图」用**：`snap` 找可操作 ref，`ax` 看语义结构（landmark/heading/form/button）；让 AI 先读 `ax` 决定走哪条路，再 `snap` 拿 ref，可显著省 token。
+5. **改版韧性**：对关键按钮/输入框跑一次 `adapt save`（把元素特征落库）；站点改版后旧选择器 0 命中会自动重定位，回执 `adaptive.candidates==1` 才可放心继续，多候选先 `snap` 核对。`data/adaptive.db` 按域名自动隔离，可随 profile 一起备份。
+6. **组合拳**：`bk inject stage ... && bk click e3`（注入+动作原子完成）→ 看回执 `applied` 与 `adaptive` 字段同时出现即表示「按特征找到的新元素，且带着新状态完成了动作」。
+
+---
+
+## 3. 无障碍树怎么搞（实现细节）
+
+- **Chromium**：`ctx.new_cdp_session(page)` → `Accessibility.enable` → `Accessibility.getFullAXTree({depth:-1})` → 按 `childIds` 递归展平（带真实 `depth`），过滤 `none/generic/InlineTextBox/StaticText/LabelText/LineBreak/ListMarker` 噪声节点；输出 `role/name/depth`，heading 附 `level`，modal/disabled 也保留。
+- **Camoufox / CDP 失败回退**：页面内 `AX_JS` 遍历可见元素，映射 ARIA `role` 或隐式语义（banner/navigation/main/contentinfo/complementary/heading(level)/img/list/listitem/table/link/button/textbox/checkbox/radio/combobox/searchbox/file/dialog），名字取 `aria-label / aria-labelledby / labels / alt / placeholder / title / name / innerText`；带 `data-bk-ref` 的元素附 `ref`。
+- 输出统一 `{ok, source:"cdp"|"dom", generator, count, nodes, hint}`；`bk snap --ax` 把前 80 个节点附在快照 `ax` 字段里，一次调用同时拿 refs + 语义树。
+- **边界**：CDP 树不保证有 ref；要点击请用 `snap` 的 ref。AX 树是「语义骨架」，不包含坐标；需要坐标/可见性判断用 snapshot 的 bbox 或截图。
+
+---
+
+## 4. Scrapling 自适应定位（集成与边界）
+
+- **零侵入依赖**：Scrapling 0.5.4 单独装在 `tools/scrapling/.venv`，browserkit venv 不装它；运行时通过 `adaptive.py` 子进程 stdin/stdout JSON 调用（与验证码 provider 同一模式）。发现顺序：`BK_SCRAPLING_PY` → 同级 `tools/scrapling/.venv/{Scripts/python.exe|bin/python}`。数据库 `data/adaptive.db`。
+- **保存**：`Selector(html, url=url, adaptive=True, storage_args={"storage_file": db}).css(selector, identifier=id, auto_save=True)`。
+- **重定位**：`page.css(selector, identifier=id, adaptive=True, percentage=30)`；结果用 `generate_css_selector` 转成浏览器可用 CSS 路径，再交 Playwright 定位。
+- **自动触发**：`click/fill/type/hover` 的 target 不是 ref 且 `locator.count()==0` 时自动 relocate；0 候选保持原错误行为；多候选在 `adaptive.candidates` 里如实给出，调用方自行决定是否继续。
+- **已知边界**（Scrapling 上游特性，不是 bug）：
+  - 列表类选择器只恢复第一个匹配；
+  - 页面加包装层/大改结构时相似度可能低于阈值（`--percentage` 可调低，但越低误中越高）；
+  - 旧类名残留的相似卡片可能被误中，所以多候选/低把握必须人工或 `snap` 确认；
+  - 原选择器有命中时不会走 adaptive。
+
+---
+
+## 5. 红线与安全边界
+
+- 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
+- 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。
+- 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`；危险按钮（支付/删除/提交）不闭眼点。
+- 全为真实时间戳与真实环境值，不伪造 `Date.now`/IP。
+- 仅用于合法合规场景（自有账号、授权自动化测试、授权采集）。
