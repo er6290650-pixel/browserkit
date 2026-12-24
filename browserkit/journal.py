@@ -568,9 +568,18 @@ def record_cli(argv, profile: str | None, res, duration_ms: float, cmd: str | No
             entry["error"] = e[:1000]
         # 只保留轻量结果摘要
         entry["result"] = {k: res[k] for k in ("ok", "error", "deleted", "created", "count", "total", "version",
-                                               "closed", "stopping", "running", "purged", "name")
+                                               "closed", "stopping", "running", "purged", "name", "capability",
+                                               "engine", "backend", "run_id", "out_dir", "files", "total_bytes",
+                                               "artifacts", "attempts", "proxy_mode", "dry_run")
                            if k in res and res[k] is not None}
+        arts = entry["result"].get("artifacts")
+        if isinstance(arts, list) and len(arts) > 20:
+            entry["result"]["artifacts"] = arts[:20] + [{"_truncated_items": len(arts) - 20}]
         entry["result"] = sanitize(entry["result"])
+        if res.get("url"):
+            entry["url"] = mask_url(str(res["url"]))
+        if res.get("capability"):
+            entry["capability"] = res["capability"]
     else:
         entry["ok"] = None
     _append(cli_root(), entry)

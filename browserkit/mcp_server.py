@@ -7,7 +7,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, paths, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -126,6 +126,14 @@ TOOLS = [
     {"name": "browser_export_cookies",
      "description": "导出 Cookie：format=netscape 生成 cookies.txt（curl/yt-dlp 可用）；format=header 生成 Cookie 请求头字符串。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "path": S, "format": {"type": "string", "enum": ["netscape", "header"]}}}},
+    {"name": "browser_download",
+     "description": "下载工具统一入口（包装 agent gjb 下载引擎：yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/aria2）。mode=auto 按 URL 路由；video/media 视频；info 只看元信息；gallery 图库；xhs 小红书；stream m3u8/mpd；record 直播录制（阻塞）；file 直链/磁力。传 profile 会从已打开的浏览器会话导出 cookies 复用登录态；proxy 支持 auto/direct/label:渠道/id:节点/URL。",
+     "inputSchema": {"type": "object", "properties": {
+         "mode": S, "url": S, "urls": {"type": "array", "items": S}, "profile": S,
+         "cookies": S, "cookie": S, "no_cookies": B, "proxy": S, "out": S, "format": S,
+         "name": S, "quality": S, "headers": {"type": "array", "items": S}, "insecure": B,
+         "engine": S, "backend": {"type": "string", "enum": ["tbx", "native"]},
+         "dry_run": B, "timeout": {"type": "number"}}}},
     {"name": "profile_list", "description": "列出所有指纹档案（profile）及其配置。", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "profile_create",
      "description": "新建指纹档案：每个 profile 拥有独立的浏览器数据目录、指纹、代理绑定与登录态。",
@@ -227,6 +235,22 @@ def call_tool(name, args):
         return client.api_action(prof, act, **{k: v for k, v in params.items() if v is not None})
     if name == "browser_back":
         return client.api_action(prof, args.get("action") or "back")
+    if name == "browser_download":
+        urls = list(args.get("urls") or [])
+        if args.get("url"):
+            urls.insert(0, args["url"])
+        mode = args.get("mode") or "auto"
+        if mode == "caps":
+            return downloader.caps()
+        if mode == "doctor":
+            return downloader.doctor()
+        return downloader.run(mode, urls, profile=args.get("profile"), cookies=args.get("cookies"),
+                              cookie=args.get("cookie"), proxy=args.get("proxy"), out=args.get("out"),
+                              format=args.get("format"), name=args.get("name"), quality=args.get("quality"),
+                              headers=args.get("headers"), insecure=bool(args.get("insecure")),
+                              engine=args.get("engine"), dry_run=bool(args.get("dry_run")),
+                              timeout=args.get("timeout"), no_cookies=bool(args.get("no_cookies")),
+                              backend=args.get("backend"))
     if name == "profile_list":
         doc = config.load_profiles_doc()
         return {"ok": True, "default_profile": doc["default_profile"], "profiles": doc["profiles"]}

@@ -340,3 +340,19 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 - 新错误码：`MISSING_TEXT`（note 空文字）、`MISSING_ARG`（clear 缺参数）、`BAD_TIME`（时间解析失败）。
 - 复盘闭环：`logs stats` 看 insights → `logs export --format md --run <id>` → 改选择器/profile/SKILL → 下一轮验证。
+
+---
+
+## v1.8.0 增补：下载工具统一包装（`bk download` / MCP `browser_download`）
+
+> 设计见 `docs/INJECTION.md` 第 6 节。把 agent gjb 的下载引擎统一包装：yt-dlp / BBDown / lux / gallery-dl / xhs-downloader / N_m3u8DL-RE / streamlink / DouyinLiveRecorder / aria2。
+
+- 入口：`bk download [mode] <url>`（别名 `bk dl`）；MCP 工具 `browser_download`；`bk download caps` 看能力清单，`bk download doctor` 体检，`--dry-run` 打印将执行的 argv。
+- 模式 → 能力：`auto`（默认，按 URL 路由）/ `video`(media) / `info` / `gallery` / `xhs` / `stream` / `record` / `watch` / `file`。
+- 双后端：`tbx`（优先，找到 `<agent gjb>/tbx/cli.py` 或 `BK_TBX_CLI`，复用 agent gjb 引擎/代理/日志）→ `native`（找不到 tbx 或 `--backend native`：按同模板直调 `tools/<engine>/...` 或 PATH，可用 `BK_DL_TOOLS_DIR` 指定 tools 目录）。
+- 浏览器联动：`-p <profile>` 从已打开的会话自动 `export_cookies`（Netscape 文件 + Cookie 头）喂给引擎：yt-dlp/gallery-dl `--cookies`、BBDown/xhs `--cookie`、stream `-H "Cookie: ..."`、aria2 `--header "Cookie: ..."`；未打开返回 `PROFILE_NOT_OPEN`（`next_action` 指 `open`）；`--no-cookies` 只保留 profile 的代理/日志标记；显式 `--cookies/--cookie` 优先；`--dry-run` 用占位不导出。
+- 代理：`--proxy direct|auto|label:渠道|id:节点|URL`（走共用 proxyd `/v1/select`，consumer=`bk:download:<profile>`）；只带 `-p profile` 且该 profile 配置了代理时按 profile 选路，否则直连。
+- 产物：默认 `data/downloads/tool/<时间戳>/`（`--out DIR` 覆盖）；回执 `artifacts[{path,bytes,kind,sha256}]`、`files`、`total_bytes`、`backend`、`engine`、`attempts`、`cookies_from`、`proxy_mode`、`elapsed_ms`、`route_reason`；只收集本次新增/变化的文件。
+- 日志：每次调用写入 `data/logs/cli/`（`bk logs tail --action download` 可筛），`result` 含 `capability/engine/backend/run_id/out_dir/files/total_bytes/artifacts`，`url` 单独记录；`--cookie/--header Cookie|Authorization` 脱敏；`-p` 导出的 cookies 文件在 `data/downloads/tool/_cookies/<profile>.txt`（敏感文件，不落日志内容）。
+- 错误码：`UNKNOWN_MODE`、`MISSING_URL`、`MULTI_URL_UNSUPPORTED`、`BAD_PROXY`/`PROXY_ERROR`、`PROFILE_NOT_FOUND`/`PROFILE_NOT_OPEN`、`TBX_NOT_FOUND`/`TBX_FAILED`/`TBX_BAD_OUTPUT`、`NO_ENGINE`、`DOWNLOAD_TIMEOUT`、`ALL_FAILED`（带 `attempts[{engine,ok,ms,error}]` 与分级 `hint`）。
+- 注意：`record` / `watch` 是阻塞命令（直到流结束/停进程），可用 `--timeout` 限制；`xhs` 是唯一支持多 URL 的模式（空格分隔拼成一个 `--url`）；`file` 支持多个 `--header` 与 `--insecure`。

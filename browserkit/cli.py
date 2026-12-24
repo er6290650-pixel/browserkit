@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, journal, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, paths, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -82,6 +82,16 @@ def _doctor():
         c["proxies"] = {"count": len(pdoc["proxies"]), "rotation": pdoc.get("rotation")}
     except Exception as e:  # noqa: BLE001
         c["proxies"] = f"ERROR: {e}"
+    try:
+        tbx = downloader.tbx_cli()
+        c["download"] = {
+            "backend": "tbx" if tbx else "native",
+            "tbx_cli": str(tbx) if tbx else None,
+            "tools_dir": str(downloader.tools_dir()) if downloader.tools_dir() else None,
+            "engines_available": [e for e in downloader.ENGINE_LAYOUT if downloader.find_engine(e)],
+        }
+    except Exception as e:  # noqa: BLE001
+        c["download"] = f"ERROR: {e}"
     res["ok"] = bool(c["camoufox_pkg"] and c["patchright_pkg"] and c["camoufox_browser_installed"]
                      and fpgen_ok and (c["chrome_exe"] or c["edge_exe"]))
     return res
@@ -425,6 +435,28 @@ def build_parser():
     p.add_argument("--show-html", action="store_true", help="回执里带 html 预览（默认不返回，避免刷屏）")
     p.add_argument("--max-chars", type=int, default=20000, help="--show-html 时最多返回字符数")
 
+    # --- v1.8.0 下载工具（包装 agent gjb 的 yt-dlp/bbdown/lux/gallery-dl/xhs/N_m3u8DL-RE/streamlink/aria2） ---
+    p = sub.add_parser("download", aliases=["dl"],
+                       help="下载：视频/图库/小红书/流/直播/直链磁力（agent gjb 下载工具统一包装；auto 按 URL 路由）")
+    p.add_argument("mode", nargs="?", default="auto",
+                   help="auto（默认，按 URL 路由）/ video(media) / info / gallery / xhs / stream / record / watch / file / caps / doctor")
+    p.add_argument("urls", nargs="*", help="下载链接（xhs 可多个；其余一次一个；也可省略 url 直接 bk download <url>）")
+    p.add_argument("-p", "--profile", default=None, help="从该 profile 已打开的浏览器会话导出 cookies 喂给下载引擎（需先 bk open -p P）")
+    p.add_argument("--cookies", default=None, help="Netscape cookies.txt 路径（优先于 -p 自动导出）")
+    p.add_argument("--cookie", default=None, help="Cookie 字符串（BBDown / 小红书用），如 SESSDATA=...; bili_jct=...")
+    p.add_argument("--no-cookies", action="store_true", help="配合 -p：只用该 profile 的代理/日志标记，不导出 cookies")
+    p.add_argument("--proxy", default=None, help="代理：direct / auto / label:渠道 / id:节点 / 显式 URL（默认：带 -p 且 profile 配了代理则按 profile，否则直连）")
+    p.add_argument("--out", default=None, help="输出目录（默认 data\\downloads\\tool\\<时间戳>）")
+    p.add_argument("--format", default=None, help="视频格式选择器（media/stream，默认 bv*+ba/b）")
+    p.add_argument("--name", default=None, help="保存文件名（stream/record 不含扩展名；file 含扩展名）")
+    p.add_argument("--quality", default=None, help="直播录制画质（record，默认 best）")
+    p.add_argument("--header", action="append", default=[], metavar="Key: Value", help="附加请求头，可重复（file 支持多个；stream 只用第一个）")
+    p.add_argument("--insecure", action="store_true", help="file：跳过 TLS 证书校验")
+    p.add_argument("--engine", default=None, help="强制引擎：ytdlp / bbdown / lux / gallery-dl / xhs / n-m3u8dl-re / streamlink / aria2")
+    p.add_argument("--backend", choices=["tbx", "native"], default=None, help="后端：tbx（默认优先）/ native（直调本地引擎）")
+    p.add_argument("--dry-run", action="store_true", help="只返回将要执行的引擎与参数，不实际下载")
+    p.add_argument("--timeout", type=float, default=None, help="超时秒数（默认不限；record/watch 阻塞到流结束或停进程）")
+
     # --- v1.7.2 全量操作日志（本地 JSONL 落盘 + 复盘） ---
     p = sub.add_parser("logs", help="全量操作日志（本地 JSONL）：tail 查看 / stats 统计 / export 导出复盘 / note 写备注 / path 路径 / clear 清理")
     p.add_argument("logs_cmd", nargs="?", default="tail", choices=["tail", "stats", "export", "note", "path", "clear"],
@@ -506,11 +538,30 @@ def main(argv=None):
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
     if cmd not in ("serve", "mcp", "logs"):
-        cli_profile = p if cmd not in ("profile", "proxy", "fetch") else (p if cmd == "fetch" else None)
+        if cmd in ("download", "dl"):
+            cli_profile = getattr(args, "profile", None)
+        else:
+            cli_profile = p if cmd not in ("profile", "proxy", "fetch") else (p if cmd == "fetch" else None)
         _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
                         "cmd": cmd, "t0": time.time(), "skip": False}
 
     try:
+        if cmd in ("download", "dl"):
+            mode = args.mode or "auto"
+            urls = list(args.urls or [])
+            if mode in ("caps", "list"):
+                return out(downloader.caps())
+            if mode == "doctor":
+                return out(downloader.doctor())
+            if "://" in mode or mode.lower().startswith("magnet:"):
+                urls.insert(0, mode)
+                mode = "auto"
+            res = downloader.run(mode, urls, profile=args.profile, cookies=args.cookies, cookie=args.cookie,
+                                 proxy=args.proxy, out=args.out, format=args.format, name=args.name,
+                                 quality=args.quality, headers=args.header or None, insecure=args.insecure,
+                                 engine=args.engine, dry_run=args.dry_run, timeout=args.timeout,
+                                 no_cookies=args.no_cookies, backend=args.backend)
+            return out(res, 0 if res.get("ok") else 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":

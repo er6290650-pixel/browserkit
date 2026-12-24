@@ -1,7 +1,8 @@
-# browserkit v1.7.2 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志
+# browserkit v1.8.0 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志 / 下载工具统一包装
 
 v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控；
-v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSONL + 复盘查询/统计/Markdown 导出）：
+v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSONL + 复盘查询/统计/Markdown 导出）；
+v1.8.0 把 agent gjb 的**下载工具**（yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/DouyinLiveRecorder/aria2）统一包装进 `bk download`：
 所有信息都塞进**每条回执**，所有约束都写进**返回体 + next_action**。
 
 ---
@@ -21,10 +22,12 @@ v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSON
 | Scrapling Fetcher（HTTP 指纹抓取，无需浏览器） | `bk fetch URL [--method/--impersonate/--proxy/--header/--param/--data/--json/--out/--extract-*/--show-html]` | `status/url/title/headers(脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`、`MISSING_URL` |
 | 全量操作日志（本地 JSONL 落盘） | 自动（每条命令/动作/回执） | `run_id`（open/动作回执里）、`data/logs/journal/YYYY-MM-DD.jsonl`、`data/logs/cli/YYYY-MM-DD.jsonl` |
 | 日志查询 / 统计 / 复盘导出 | `bk logs [tail] / stats / export / note / path / clear` | `items[]`、`insights[]`、导出 md/jsonl/json、`MISSING_TEXT`/`MISSING_ARG`/`BAD_TIME` |
+| 下载工具（视频/图库/小红书/流/直播/直链磁力） | `bk download [mode] <url>`（别名 `bk dl`）；`caps` / `doctor` / `--dry-run` | `capability/engine/backend/artifacts[{path,bytes,kind,sha256}]/cookies_from/proxy_mode`、`ALL_FAILED`、`PROFILE_NOT_OPEN`、`TBX_NOT_FOUND` |
 
 模块位置：`browserkit/runtime.py`（时钟/变更/刹车/暂存注入）、`browserkit/axtree.py`（无障碍树）、
 `browserkit/adaptive.py` + `adaptive_helper.py`（Scrapling 子进程桥：save/relocate/extract/fetch/db_list/db_forget）、
 `browserkit/journal.py`（v1.7.2 全量日志：脱敏/落盘/统计/导出）、
+`browserkit/downloader.py`（v1.8.0 下载工具包装：能力路由/tbx 桥/本地引擎直调/浏览器 cookies 复用/代理池选路/产物校验）、
 `daemon.py`（统一回合入口 `_prepare_action` 与回执装饰；`_handle_adapt/_handle_extract/_handle_fetch`；所有入口包一层 journal 记录）。
 
 ### 1.1 回合生命周期（daemon 的 `_prepare_action`）
@@ -150,9 +153,48 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 ---
 
-## 6. 红线与安全边界
+## 6. 下载工具统一包装（v1.8.0）
+
+把 agent gjb 里的下载工具一次性收进 `bk download`（别名 `bk dl`），CLI 与 MCP 工具 `browser_download` 同源。无需 `open` 浏览器也能用；需要登录态时用 `-p <profile>` 复用浏览器 cookies。
+
+- **模式 → 能力 → 引擎顺序**（`mode` 可省略，默认 `auto` 按 URL 路由；直接 `bk download <url>` 等同于 auto）：
+
+| mode | capability | 引擎顺序 | 用途 |
+|---|---|---|---|
+| `video` / `media` | `media.download` | yt-dlp → BBDown（仅 B 站）→ lux | 视频/音频站点，默认 `-f bv*+ba/b` |
+| `info` | `media.info` | yt-dlp -J | 只看标题/作者/时长/简介，不下载 |
+| `gallery` | `media.gallery` | gallery-dl | Pixiv/X/Reddit/微博等图库批量 |
+| `xhs` | `media.xhs` | xhs-downloader | 小红书无水印图文/视频（多个 URL 空格拼成一个 `--url`） |
+| `stream` | `stream.download` | N_m3u8DL-RE → yt-dlp | HLS(m3u8)/DASH(mpd)/MSS 分片流 |
+| `record` | `stream.record` | streamlink → N_m3u8DL-RE | 直播录制（**阻塞**到流结束/停进程；可 `--timeout`） |
+| `watch` | `stream.watch` | DouyinLiveRecorder | 多平台值守录制（先编辑 `tools/douyinliverecorder/src/config/URL_config.ini`，**阻塞**） |
+| `file` | `file.download` | aria2（16 线程/分片/断点续传） | 直链大文件/模型/镜像/BT 磁力；`--header` 可重复、`--insecure` |
+
+- **auto 路由规则**：`magnet:` → `file.download`；路径以 `.m3u8/.mpd/.ism` 结尾 → `stream.download`；xiaohongshu/xhslink → `media.xhs`；pixiv/x/twitter/reddit/weibo/instagram/pinterest/tumblr/danbooru/gelbooru/deviantart/flickr/bsky/threads → `media.gallery`；其余 → `media.download`。回执 `route_reason` 写明理由；想录直播请显式 `record`。
+- **两个后端（自动选）**：`tbx`（优先：找到 `<agent gjb>/tbx/cli.py` 或 `BK_TBX_CLI`，复用 agent gjb 的引擎/代理/日志，实际命令在 `tbx_run_dir`）；`native`（找不到 tbx，或显式 `--backend native`：按同一份模板直接调用 `tools/<引擎>/...` 或 PATH 中的可执行文件，可用 `BK_DL_TOOLS_DIR` 指定 tools 目录）。两者返回同一套 JSON：`ok/capability/engine/backend/attempts/data/artifacts/out_dir/elapsed_ms/route_reason/proxy_mode`。
+- **复用已登录浏览器 cookies（核心联动）**：`bk download video <url> -p <profile>` → 先调守护进程 `export_cookies` 导出 Netscape 文件（`data/downloads/tool/_cookies/<profile>.txt`）+ 拼 Cookie 头，然后按能力喂给引擎：yt-dlp/gallery-dl `--cookies`、BBDown/xhs `--cookie`、stream `-H "Cookie: ..."`、aria2 `--header "Cookie: ..."`。会话未打开返回 `PROFILE_NOT_OPEN`（带 `next_action:{action:"open"}`）；`--no-cookies` 只保留 profile 的代理/日志标记；显式 `--cookies FILE` / `--cookie "k=v"` 优先。`--dry-run` 不真的导 cookies（用占位路径与 `<cookies-from-profile:...>`）。
+- **代理（与浏览器同一套代理池）**：`--proxy direct|auto|label:渠道|id:节点|URL`；只传 `-p profile` 且该 profile 配置了代理时，按 proxyd `/v1/select`（consumer=`bk:download:<profile>`）选出口；否则直连。失败返回 `PROXY_ERROR/BAD_PROXY` 并提示改 `--proxy direct`。
+- **产物与校验**：默认落 `data/downloads/tool/<时间戳>/`（`--out DIR` 覆盖）；回执 `artifacts[{path,bytes,kind,sha256}]`、`files/total_bytes`；已存在且未变化的旧文件不会混进 artifacts（运行前做目录快照）。落盘后可 `bk download caps` 看能力清单、`bk download doctor` 看 tbx/引擎是否就绪（`--dry-run` 打印实际 argv）。
+- **日志与复盘**：每次 `bk download` 都进 `data/logs/cli/`（`--action download` 可筛），`result` 带 `capability/engine/backend/run_id/out_dir/files/total_bytes/artifacts`，`url` 单独记录；`--cookie/--header Cookie/Authorization` 等 argv 脱敏；`-p` 自动导出的 cookies 不进入命令行与日志，但导出文件本身是敏感文件（`_cookies/<profile>.txt`，用完可删）。`bk logs tail --action download` 可直接看下载历史。
+- **常用示例**：
+  ```powershell
+  bk download "https://www.bilibili.com/video/BV1xx" -p bili          # auto + 复用 bili profile 的 cookies
+  bk download info "https://www.bilibili.com/video/BV1xx"             # 先看元信息
+  bk download file "https://example.com/model.bin" --name model.bin --proxy auto
+  bk download file "magnet:?xt=urn:btih:..." --out D:\dl
+  bk download xhs "https://www.xiaohongshu.com/explore/1 https://www.xiaohongshu.com/explore/2"
+  bk download stream "https://example.com/index.m3u8" --name demo --header "Referer: https://example.com"
+  bk download video "https://youtu.be/xxx" --dry-run                   # 只看命令，不下载
+  bk download caps ; bk download doctor                               # 能力清单 / 引擎体检
+  ```
+- **错误码与提示**：`UNKNOWN_MODE`（列出可用模式）、`MISSING_URL`、`MULTI_URL_UNSUPPORTED`（仅 xhs 支持多 URL）、`BAD_PROXY/PROXY_ERROR`、`PROFILE_NOT_FOUND/PROFILE_NOT_OPEN`（提示 `bk open -p P` 或 `--cookies/--no-cookies`）、`TBX_NOT_FOUND/TBX_FAILED/TBX_BAD_OUTPUT`、`NO_ENGINE`、`DOWNLOAD_TIMEOUT`、`ALL_FAILED`（带 `attempts[{engine,ok,ms,error}]` 与 `hint` 分级建议）。失败也带 `next_action`。
+
+---
+
+## 7. 红线与安全边界
 
 - 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
+- 下载导出的 cookies 文件（`data/downloads/tool/_cookies/<profile>.txt`）等同登录态，属于敏感文件：不要提交/外发，任务结束可删；回执与日志只记路径，不落内容。
 - 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。
 - 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`，**低置信度绝不自动点击**；危险按钮（支付/删除/提交）不闭眼点。
 - 全为真实时间戳与真实环境值，不伪造 `Date.now`/IP。
