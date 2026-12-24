@@ -1,0 +1,565 @@
+"""browserkit 命令行（bk）。所有动作命令输出 JSON，方便 Agent 直接解析。"""
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import warnings
+from pathlib import Path
+
+warnings.filterwarnings("ignore")
+
+from . import __version__, client, config, paths, proxy_pool, proxy_sources  # noqa: E402
+from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
+
+
+def out(obj, code=0):
+    print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
+    if code:
+        sys.exit(code)
+
+
+def _pkg_ver(name):
+    try:
+        from importlib.metadata import version
+        return version(name)
+    except Exception:
+        return None
+
+
+def _profile(args):
+    return getattr(args, "profile", None) or "default"
+
+
+def _add_profile_opt(p):
+    p.add_argument("-p", "--profile", default="default", help="profile 名称，默认 default")
+    return p
+
+
+def _doctor():
+    res = {"ok": False, "version": __version__, "root": str(paths.ROOT),
+           "python": sys.version.split()[0], "python_exe": sys.executable, "checks": {}}
+    c = res["checks"]
+    c["camoufox_pkg"] = _pkg_ver("camoufox") or _pkg_ver("camoucat")
+    c["patchright_pkg"] = _pkg_ver("patchright")
+    c["playwright_pkg"] = _pkg_ver("playwright")
+    c["chrome_exe"] = next((p for p in CHROME_CANDIDATES if Path(p).exists()), None)
+    c["edge_exe"] = next((p for p in EDGE_CANDIDATES if Path(p).exists()), None)
+    camou_root = Path(os.environ.get("LOCALAPPDATA", "")) / "camoucat" / "camoucat" / "Cache" / "browsers" / "official"
+    c["camoufox_browser_installed"] = camou_root.exists() and any(camou_root.iterdir())
+    spec = importlib.util.find_spec("fpgen")
+    fpgen_ok = bool(spec and spec.origin and (Path(spec.origin).parent / "data" / "values.dat").exists())
+    c["fpgen_model_ok"] = fpgen_ok
+    h = client.health()
+    c["daemon"] = {"running": bool(h and h.get("ok")), "pid": (h or {}).get("pid"), "sessions": (h or {}).get("sessions", [])}
+    try:
+        pdoc = config.load_profiles_doc()
+        c["profiles"] = list(pdoc["profiles"].keys())
+        c["profiles_file"] = str(paths.CONFIG_FILE)
+    except Exception as e:  # noqa: BLE001
+        c["profiles"] = f"ERROR: {e}"
+    try:
+        pdoc = proxy_pool.load_doc()
+        c["proxies"] = {"count": len(pdoc["proxies"]), "rotation": pdoc.get("rotation")}
+    except Exception as e:  # noqa: BLE001
+        c["proxies"] = f"ERROR: {e}"
+    res["ok"] = bool(c["camoufox_pkg"] and c["patchright_pkg"] and c["camoufox_browser_installed"]
+                     and fpgen_ok and (c["chrome_exe"] or c["edge_exe"]))
+    return res
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog="bk",
+        description="browserkit —— 指纹浏览器 Agent 工具包：Camoufox(指纹伪装+拟人) + Patchright(Chromium) + 代理池轮换 + 登录态导出导入 + CLI/REST/MCP",
+    )
+    ap.add_argument("--version", action="version", version=f"browserkit {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    # --- 会话生命周期 ---
+    p = sub.add_parser("open", help="打开浏览器会话（自动拉起守护进程）")
+    p.add_argument("profile_pos", nargs="?", help="profile 名称（默认 default）")
+    p.add_argument("--url", help="打开后立即访问的地址")
+    p.add_argument("--engine", choices=["camoufox", "chromium"], help="临时覆盖引擎")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--headless", dest="headless", action="store_true", default=None, help="无头模式")
+    g.add_argument("--headed", dest="headless", action="store_false", help="有头模式（默认）")
+    p.add_argument("--proxy", help="代理池 id / 代理 URL；direct 表示本次直连")
+    p.add_argument("--fallback", choices=["off", "dallas"], help="已全局自动关闭 IP 回退；兼容保留该参数，传入 dallas 也会被规范化成 off")
+    p.add_argument("--no-snapshot", action="store_true", help="不返回首屏快照，只返回会话信息")
+    p.add_argument("-p", "--profile", default=None, help=argparse.SUPPRESS)
+
+    p = _add_profile_opt(sub.add_parser("close", help="关闭会话（浏览器进程退出，profile 数据保留）"))
+    p.add_argument("--force", action="store_true", help="忽略验证/提交/跳转阶段保护，强制关闭会话")
+
+    sub.add_parser("sessions", help="列出守护进程里的活动会话")
+    sub.add_parser("status", help="查看守护进程状态")
+    p = sub.add_parser("serve", help="前台运行守护进程（通常不需要手动执行）")
+    p.add_argument("--port", type=int, default=int(os.environ.get("BK_PORT", "8765")))
+    sub.add_parser("stop", help="停止守护进程并关闭所有浏览器")
+
+    # --- 页面动作 ---
+    p = _add_profile_opt(sub.add_parser("goto", help="打开网址（命中反爬/人机挑战页时自动等待其通过，默认最多 12 秒）"))
+    p.add_argument("url")
+    p.add_argument("--wait-until", default="domcontentloaded", choices=["commit", "domcontentloaded", "load", "networkidle"])
+    p.add_argument("--timeout", type=int, default=45000)
+    p.add_argument("--challenge-wait", dest="challenge_wait", type=float, default=12.0,
+                   help="命中反爬挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
+
+    p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
+    p.add_argument("--max-refs", type=int, default=150)
+    p.add_argument("--max-text", type=int, default=4000)
+    p.add_argument("--no-text", action="store_true")
+    p.add_argument("--ax", action="store_true", help="同时附带无障碍树（role/name 语义骨架，给 AI 省 token）")
+    p.add_argument("--max-ax-nodes", type=int, default=80, help="--ax 时最多返回的无障碍节点数")
+
+    p = _add_profile_opt(sub.add_parser("click", help="点击元素（target 支持 e1 / CSS / text= / role= / xpath=）"))
+    p.add_argument("target")
+    p.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    p.add_argument("--count", type=int, default=1)
+
+    p = _add_profile_opt(sub.add_parser("hover", help="悬停元素（触发 hover 菜单/提示）"))
+    p.add_argument("target")
+
+    p = _add_profile_opt(sub.add_parser("hold", help="长按元素指定毫秒（Press and Hold 验证/长按按钮，通用动作）"))
+    p.add_argument("target")
+    p.add_argument("--ms", type=int, default=5000, help="按住毫秒数（默认 5000）")
+    p.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    p.add_argument("--no-jitter", action="store_true", help="按住期间不做微抖动")
+
+    p = _add_profile_opt(sub.add_parser("drag", help="通用拖拽：源元素/坐标拖到目标元素/坐标/偏移"))
+    p.add_argument("source", nargs="?", help="源元素 ref/CSS/text=/role=，或配合 --from-x/--from-y 省略")
+    p.add_argument("dest", nargs="?", help="目标元素 ref/CSS/text=/role=（可选）")
+    p.add_argument("--to-target", dest="to_target", help="目标元素（未给位置参数 dest 时使用）")
+    p.add_argument("--to-x", type=float, help="目标页面 x 坐标（与 --to-y 配对）")
+    p.add_argument("--to-y", type=float, help="目标页面 y 坐标（与 --to-x 配对）")
+    p.add_argument("--from-x", type=float, help="源页面 x 坐标（与 --from-y 配对，可替代 source）")
+    p.add_argument("--from-y", type=float, help="源页面 y 坐标")
+    p.add_argument("--dx", type=float, help="相对源点水平偏移")
+    p.add_argument("--dy", type=float, help="相对源点垂直偏移")
+    p.add_argument("--steps", type=int, help="移动步数（越多越平滑）")
+    p.add_argument("--duration-ms", type=int, help="移动轨迹总耗时毫秒（可选）")
+    p.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    p.add_argument("--no-jitter", action="store_true", help="关闭轻微弧线/抖动")
+
+    p = _add_profile_opt(sub.add_parser("phase", help="探测当前会话阶段（challenge / submitting / navigating / downloading / idle）"))
+
+    p = _add_profile_opt(sub.add_parser("select", help="下拉框选择：按 value / --label 可见文字 / --index 下标"))
+    p.add_argument("target")
+    p.add_argument("values", nargs="+")
+    p.add_argument("--label", action="store_true", help="按选项可见文字选择")
+    p.add_argument("--index", action="store_true", help="按选项下标选择")
+
+    p = _add_profile_opt(sub.add_parser("upload", help="给 file input 设置上传文件（可多个；target 可用 ref 或 CSS）"))
+    p.add_argument("target")
+    p.add_argument("files", nargs="+")
+
+    p = _add_profile_opt(sub.add_parser("fill", help="直接填充输入框（快）"))
+    p.add_argument("target")
+    p.add_argument("value")
+
+    p = _add_profile_opt(sub.add_parser("type", help="拟人逐字输入（慢但像真人）"))
+    p.add_argument("target")
+    p.add_argument("text")
+
+    p = _add_profile_opt(sub.add_parser("press", help="按键，如 Enter / Control+A"))
+    p.add_argument("key")
+
+    p = _add_profile_opt(sub.add_parser("scroll", help="拟人滚动"))
+    p.add_argument("--direction", default="down", choices=["down", "up"])
+    p.add_argument("--amount", type=int, default=600)
+
+    p = _add_profile_opt(sub.add_parser("text", help="读取页面正文文本"))
+    p.add_argument("--max-chars", type=int, default=8000)
+
+    p = _add_profile_opt(sub.add_parser("eval", help="执行 JS 表达式；脚本含括号/竖线等特殊字符时用 --file 或 - 从 stdin 读，绕开 Windows 命令行转义"))
+    p.add_argument("script", nargs="?", help="JS 表达式（与 --file 二选一）")
+    p.add_argument("--file", "-f", dest="script_file", help="从 UTF-8 文件读取 JS 脚本；'-' 表示从标准输入读")
+
+    p = _add_profile_opt(sub.add_parser("wait-clear", help="等待反爬/人机挑战页（Cloudflare 盾等）自动通过；超时会建议换新 profile"))
+    p.add_argument("--timeout", type=float, default=25, help="最长等待秒数（默认 25，上限 120）")
+    p.add_argument("--interval", type=float, default=2.0, help="轮询间隔秒数（默认 2）")
+
+    p = _add_profile_opt(sub.add_parser("shot", help="截图"))
+    p.add_argument("path", nargs="?")
+    p.add_argument("--full", action="store_true", help="整页截图")
+
+    p = _add_profile_opt(sub.add_parser("tabs", help="标签页管理：list / new / switch / close"))
+    p.add_argument("action", nargs="?", default="list", choices=["list", "new", "switch", "close"])
+    p.add_argument("--index", type=int, default=0)
+    p.add_argument("--url")
+
+    p = _add_profile_opt(sub.add_parser("back", help="后退"))
+    p = _add_profile_opt(sub.add_parser("forward", help="前进"))
+    p = _add_profile_opt(sub.add_parser("reload", help="刷新"))
+
+    p = _add_profile_opt(sub.add_parser("wait", help="等待：秒数 / 选择器 / 文本"))
+    p.add_argument("--seconds", type=float)
+    p.add_argument("--selector")
+    p.add_argument("--text")
+    p.add_argument("--timeout", type=int, default=30000)
+
+    p = _add_profile_opt(sub.add_parser("dialog", help="弹窗策略与记录：--mode accept|dismiss、--prompt-text、--clear"))
+    p.add_argument("--mode", choices=["accept", "dismiss"])
+    p.add_argument("--prompt-text")
+    p.add_argument("--clear", action="store_true")
+
+    p = _add_profile_opt(sub.add_parser("downloads", help="查看下载记录（落盘在 data\\downloads\\<profile>\\）"))
+    p.add_argument("--wait", type=float, default=0, help="等待进行中的下载完成的最长秒数")
+
+    p = _add_profile_opt(sub.add_parser("netlog", help="查看本会话的网络请求记录"))
+    p.add_argument("--limit", type=int, default=100)
+    p.add_argument("--filter", help="URL 子串过滤")
+    p.add_argument("--resource-type", dest="resource_type", help="资源类型过滤：document/script/xhr/fetch/image/stylesheet...")
+    p.add_argument("--clear", action="store_true", help="读取后清空记录")
+
+    p = _add_profile_opt(sub.add_parser("cookies", help="Cookie：get（默认）/ set NAME VALUE --url URL / clear"))
+    p.add_argument("cookie_action", nargs="?", default="get", choices=["get", "set", "clear"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("value", nargs="?")
+    p.add_argument("--url", action="append", dest="urls", help="URL（get 可多次过滤；set 用 --url 指定归属，如 https://example.com）")
+    p.add_argument("--domain", help="set 时按 domain 设置（path 默认 /）")
+    p.add_argument("--path", dest="cookie_path")
+    p.add_argument("--http-only", action="store_true", default=None)
+    p.add_argument("--secure", action="store_true", default=None)
+
+    # --- 验证码（打码池：超级鹰免费 + YesCaptcha） ---
+    p = _add_profile_opt(sub.add_parser("captcha", help="验证码打码池：scan 检测（不扣点）/ solve 出 token 并注入（YesCaptcha）/ image 图片识别并可选填入（默认先试超级鹰免费接口，失败回退 YesCaptcha）"))
+    p.add_argument("action", nargs="?", default="scan", choices=["scan", "solve", "image"])
+    p.add_argument("--type", dest="captcha_type", default="auto",
+                   choices=["auto", "recaptcha_v2", "recaptcha_v2_enterprise", "recaptcha_v3", "recaptcha_v3_enterprise", "hcaptcha", "turnstile", "cloudflare"])
+    p.add_argument("--provider", default="auto", choices=["auto", "chaojiying", "yescaptcha"],
+                   help="打码池选择：auto（默认，image 先试超级鹰免费再回退 YesCaptcha）/ chaojiying（只用超级鹰免费）/ yescaptcha（只用 YesCaptcha）")
+    p.add_argument("--kind", default="8", choices=["8", "6", "9"],
+                   help="超级鹰免费接口类型：8 中英数（默认）/ 6 计算题 / 9 字块图形块定位")
+    p.add_argument("--sitekey")
+    p.add_argument("--url", help="覆盖 websiteURL（默认当前页面 URL）")
+    p.add_argument("--page-action", dest="page_action", help="reCAPTCHA v3 的 action")
+    p.add_argument("--invisible", action="store_true", default=None)
+    p.add_argument("--proxy", help="Cloudflare 5 秒盾任务用的公网代理 URL（不填则尝试会话代理）")
+    p.add_argument("--task-type", dest="task_type", help="直接指定 YesCaptcha 原始任务类型，如 TurnstileTaskProxylessLite")
+    p.add_argument("--timeout", type=float, default=170, help="识别/轮询超时秒数（YesCaptcha 上限 210）")
+    p.add_argument("--no-inject", dest="no_inject", action="store_true", help="只返回结果不注入页面")
+    p.add_argument("--target", help="image 动作：图片元素的 ref 或 CSS 选择器")
+    p.add_argument("--fill", dest="fill_target", help="image 动作：识别后填入的输入框 ref 或选择器")
+
+    # --- 登录态 ---
+    p = _add_profile_opt(sub.add_parser("export-state", help="导出登录态（cookies + localStorage）为 JSON"))
+    p.add_argument("path", nargs="?")
+    p = _add_profile_opt(sub.add_parser("import-state", help="导入登录态 JSON 到当前 profile"))
+    p.add_argument("path")
+    p = _add_profile_opt(sub.add_parser("export-cookies", help="导出 cookies：netscape(cookies.txt) 或 header"))
+    p.add_argument("path", nargs="?")
+    p.add_argument("--format", default="netscape", choices=["netscape", "header"])
+
+    # --- v1.7：体感 / 注入 / 无障碍树 / 自适应定位 ---
+    _add_profile_opt(sub.add_parser("ack", help="确认环境关键变更并解除自动刹车（恢复会话，刷新环境基线）"))
+
+    p = _add_profile_opt(sub.add_parser("inject", help="暂存注入：stage 暂存 cookie/localStorage/init_script → 下一动作自动应用；list/drop/clear 管理"))
+    p.add_argument("inject_action", nargs="?", default="stage", choices=["stage", "list", "drop", "clear"])
+    p.add_argument("--cookie", action="append", default=[], metavar="NAME=VALUE", help="可多次；值写 env:变量名 表示运行时从环境变量取（密钥不落回执）")
+    p.add_argument("--storage", action="append", default=[], metavar="KEY=VALUE", help="localStorage 键值，可多次")
+    p.add_argument("--init-script", action="append", default=[], metavar="JS|@文件", help="文档启动即执行的脚本；@路径 从文件读")
+    p.add_argument("--url", default=None, help="cookie 绑定 URL（默认当前页面 URL）")
+    p.add_argument("--domain", default=None, help="cookie 绑定域名（替代 --url）")
+    p.add_argument("--cookie-url", default=None, help="仅 cookie 用 URL")
+    p.add_argument("--index", type=int, default=None, help="drop 时删除第几条（0 起，负数从后数）")
+
+    p = _add_profile_opt(sub.add_parser("ax", help="读取无障碍树（Chromium 走 CDP Accessibility.getFullAXTree；其他引擎回退 DOM/ARIA 语义树）"))
+    p.add_argument("--max-nodes", type=int, default=200)
+
+    p = _add_profile_opt(sub.add_parser("adapt", help="Scrapling 自适应定位：save 保存元素特征 / relocate 在改版后按特征找回元素"))
+    p.add_argument("adapt_action", choices=["save", "relocate"])
+    p.add_argument("selector", help="原始 CSS/text 选择器，如 '#login-btn'")
+    p.add_argument("--id", dest="identifier", default=None, help="特征存档 ID（默认同 selector）")
+    p.add_argument("--percentage", type=int, default=30, help="relocate 特征匹配阈值百分比（默认 30）")
+
+    # --- profile 管理 ---
+    p = sub.add_parser("profile", help="指纹档案管理：list / show / create / delete / set")
+    psub = p.add_subparsers(dest="action", required=True)
+    psub.add_parser("list")
+    q = psub.add_parser("show"); q.add_argument("name")
+    q = psub.add_parser("create"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"], default=None); q.add_argument("--os", default=None); q.add_argument("--locale", default=None); q.add_argument("--timezone", default=None); q.add_argument("--proxy", default=None); q.add_argument("--fallback", choices=["off", "dallas"], default=None); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--user-agent", default=None)
+    q = psub.add_parser("delete"); q.add_argument("name"); q.add_argument("--purge", action="store_true", help="同时删除该 profile 的浏览器数据目录")
+    q = psub.add_parser("set"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"]); q.add_argument("--os"); q.add_argument("--locale"); q.add_argument("--timezone"); q.add_argument("--proxy"); q.add_argument("--fallback", choices=["off", "dallas"]); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--headed", dest="headless", action="store_false"); q.add_argument("--block-webrtc", dest="block_webrtc", action="store_true", default=None); q.add_argument("--user-agent"); q.add_argument("--notes")
+
+    # --- 代理池 ---
+    p = sub.add_parser("proxy", help="代理池：list / add / import / remove / enable / disable / test / rotate / mode / pull")
+    psub = p.add_subparsers(dest="action", required=True)
+    q = psub.add_parser("list", help="列出代理与健康统计")
+    q.add_argument("--healthy", action="store_true", help="只列健康节点")
+    q.add_argument("--unhealthy", action="store_true", help="只列不健康/停用节点")
+    q.add_argument("--label", help="按 label 子串过滤（如渠道名）")
+    q = psub.add_parser("add"); q.add_argument("url"); q.add_argument("--id"); q.add_argument("--label", default=""); q.add_argument("--region", default="")
+    q = psub.add_parser("import", help="批量导入代理：文件路径（- 表示从标准输入读）；每行 [scheme://][user:pass@]host:port [标签]")
+    q.add_argument("file")
+    q.add_argument("--label", default="", help="该批代理的默认标签（如渠道名 UDeal / cliproxy）")
+    q.add_argument("--region", default="", help="默认地区标记，如 US")
+    q.add_argument("--prefix", default="p", help="id 前缀（默认 p → p1,p2…）")
+    q = psub.add_parser("remove"); q.add_argument("id")
+    q = psub.add_parser("enable"); q.add_argument("id")
+    q = psub.add_parser("disable"); q.add_argument("id")
+    q = psub.add_parser("test"); q.add_argument("id", nargs="?")
+    q.add_argument("--concurrency", type=int, default=8, help="并发数（默认 8）")
+    q.add_argument("--timeout", type=int, default=12, help="单条超时秒数（默认 12）")
+    q.add_argument("--only-unhealthy", dest="only_unhealthy", action="store_true", help="只复测未通过/未测的")
+    q = psub.add_parser("rotate"); q.add_argument("profile", nargs="?")
+    q = psub.add_parser("mode"); q.add_argument("mode", choices=list(proxy_pool.MODES))
+    q = psub.add_parser("pull", help="从免登录免费代理源抓取、验活并加入代理池（直连优先，不通自动走达拉斯中转）")
+    q.add_argument("--source", choices=["auto"] + list(proxy_sources.SOURCES), default="auto")
+    q.add_argument("--limit", type=int, default=10, help="目标可用代理数（默认 10）")
+    q.add_argument("--timeout", type=int, default=8, help="单个代理验活超时秒数（默认 8）")
+    q.add_argument("--dry-run", dest="dry_run", action="store_true", help="只验活不写入代理池")
+
+    # --- 其他 ---
+    sub.add_parser("doctor", help="环境自检")
+    sub.add_parser("mcp", help="以 MCP stdio 服务器运行（给 Agent 客户端接入）")
+    return ap
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cmd = args.cmd
+    p = _profile(args) if hasattr(args, "profile") else "default"
+
+    try:
+        if cmd == "serve":
+            from . import daemon
+            daemon.main(["--port", str(args.port)])
+            return
+        if cmd == "mcp":
+            from .mcp_server import serve
+            serve()
+            return
+        if cmd == "doctor":
+            return out(_doctor())
+        if cmd == "status":
+            h = client.health()
+            return out(h or {"ok": False, "running": False, "hint": "守护进程未运行；执行任意动作命令会自动拉起"})
+        if cmd == "stop":
+            try:
+                return out(client.api_shutdown())
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "error": str(e)})
+        if cmd == "sessions":
+            client.ensure_daemon()
+            return out(client.api_sessions())
+
+        # --- 会话 ---
+        if cmd == "open":
+            prof = args.profile_pos or args.profile or "default"
+            res = client.api_open(profile=prof, url=args.url, engine=args.engine, headless=args.headless, proxy=args.proxy, fallback=args.fallback)
+            if args.no_snapshot:
+                res.pop("refs", None)
+                res.pop("text", None)
+                res.pop("refs_count", None)
+                res.pop("hint", None)
+            return out(res)
+        if cmd == "close":
+            return out(client.api_close(p, force=bool(args.force)))
+
+        # --- 页面动作 ---
+        if cmd == "goto":
+            return out(client.api_action(p, "goto", url=args.url, wait_until=args.wait_until, timeout=args.timeout,
+                                         challenge_wait=args.challenge_wait))
+        if cmd == "snap":
+            return out(client.api_action(p, "snapshot", max_refs=args.max_refs, max_text=args.max_text,
+                                         include_text=not args.no_text, ax=args.ax, max_ax_nodes=args.max_ax_nodes))
+
+        # --- v1.7：体感 / 暂存注入 / 无障碍树 / 自适应定位 ---
+        if cmd == "ack":
+            return out(client.api_action(p, "ack"))
+        if cmd == "inject":
+            cookies, storage, scripts = {}, {}, []
+            for item in args.cookie or []:
+                if "=" not in item:
+                    return out({"ok": False, "error": f"--cookie 需要 NAME=VALUE，收到: {item}"}, 1)
+                k, v = item.split("=", 1)
+                cookies[k.strip()] = v
+            for item in args.storage or []:
+                if "=" not in item:
+                    return out({"ok": False, "error": f"--storage 需要 KEY=VALUE，收到: {item}"}, 1)
+                k, v = item.split("=", 1)
+                storage[k.strip()] = v
+            for sc in args.init_script or []:
+                if sc.startswith("@") and len(sc) > 1:
+                    try:
+                        scripts.append(Path(sc[1:]).read_text(encoding="utf-8-sig", errors="replace"))
+                    except Exception as e:  # noqa: BLE001
+                        return out({"ok": False, "error": f"读取 init-script 文件失败: {e}"}, 1)
+                elif sc == "-":
+                    scripts.append(sys.stdin.read())
+                else:
+                    scripts.append(sc)
+            return out(client.api_action(p, "inject", inject_action=args.inject_action, cookies=cookies,
+                                         storage=storage, init_scripts=scripts, url=args.url, domain=args.domain,
+                                         cookie_url=args.cookie_url, index=args.index))
+        if cmd == "ax":
+            return out(client.api_action(p, "ax", max_nodes=args.max_nodes))
+        if cmd == "adapt":
+            return out(client.api_action(p, "adapt", adapt_action=args.adapt_action, selector=args.selector,
+                                         identifier=args.identifier, percentage=args.percentage))
+        if cmd == "click":
+            return out(client.api_action(p, "click", target=args.target, button=args.button, click_count=args.count))
+        if cmd == "hover":
+            return out(client.api_action(p, "hover", target=args.target))
+        if cmd == "hold":
+            return out(client.api_action(p, "hold", target=args.target, hold_ms=args.ms,
+                                         button=args.button, jitter=not args.no_jitter))
+        if cmd == "drag":
+            return out(client.api_action(
+                p, "drag", target=args.source, to_target=args.to_target or args.dest,
+                to_x=args.to_x, to_y=args.to_y, from_x=args.from_x, from_y=args.from_y,
+                dx=args.dx, dy=args.dy, steps=args.steps, duration_ms=args.duration_ms,
+                button=args.button, jitter=not args.no_jitter))
+        if cmd == "phase":
+            return out(client.api_action(p, "phase"))
+        if cmd == "select":
+            if args.label:
+                return out(client.api_action(p, "select", target=args.target, label=args.values))
+            if args.index:
+                return out(client.api_action(p, "select", target=args.target, index=[int(x) for x in args.values]))
+            return out(client.api_action(p, "select", target=args.target, values=args.values))
+        if cmd == "upload":
+            return out(client.api_action(p, "upload", target=args.target, files=args.files))
+        if cmd == "fill":
+            return out(client.api_action(p, "fill", target=args.target, value=args.value))
+        if cmd == "type":
+            return out(client.api_action(p, "type", target=args.target, text=args.text))
+        if cmd == "press":
+            return out(client.api_action(p, "press", key=args.key))
+        if cmd == "scroll":
+            return out(client.api_action(p, "scroll", direction=args.direction, amount=args.amount))
+        if cmd == "text":
+            return out(client.api_action(p, "text", max_chars=args.max_chars))
+        if cmd == "eval":
+            script = args.script
+            if args.script_file:
+                if args.script_file == "-":
+                    script = sys.stdin.read()
+                else:
+                    script = Path(args.script_file).read_text(encoding="utf-8-sig", errors="replace")
+            if not script or not script.strip():
+                return out({"ok": False, "error": "eval 需要位置参数 script，或用 --file <路径|-> 传入脚本"}, 1)
+            return out(client.api_action(p, "eval", script=script))
+        if cmd == "wait-clear":
+            return out(client.api_action(p, "wait_clear", timeout=args.timeout, interval=args.interval))
+        if cmd == "shot":
+            return out(client.api_action(p, "screenshot", path=args.path, full_page=args.full))
+        if cmd == "tabs":
+            return out(client.api_action(p, "tabs", tab_action=args.action, index=args.index, url=args.url))
+        if cmd in ("back", "forward", "reload"):
+            return out(client.api_action(p, cmd))
+        if cmd == "wait":
+            return out(client.api_action(p, "wait", seconds=args.seconds, selector=args.selector, text=args.text, timeout=args.timeout))
+        if cmd == "dialog":
+            return out(client.api_action(p, "dialog", mode=args.mode, prompt_text=args.prompt_text, clear=args.clear))
+        if cmd == "downloads":
+            return out(client.api_action(p, "downloads", wait_seconds=args.wait))
+        if cmd == "netlog":
+            return out(client.api_action(p, "netlog", limit=args.limit, filter=args.filter,
+                                         resource_type=args.resource_type, clear=args.clear))
+        if cmd == "cookies":
+            if args.cookie_action == "get":
+                return out(client.api_action(p, "cookies", cookie_action="get", urls=args.urls))
+            if args.cookie_action == "set":
+                if not args.name:
+                    return out({"ok": False, "error": "cookies set 需要 NAME VALUE"}, 1)
+                if not args.urls and not args.domain:
+                    return out({"ok": False, "error": "cookies set 需要 --url https://... 或 --domain ..."}, 1)
+                return out(client.api_action(
+                    p, "cookies", cookie_action="set", name=args.name, value=args.value or "",
+                    url=(args.urls[0] if args.urls else None), domain=args.domain, path=args.cookie_path,
+                    http_only=args.http_only, secure=args.secure))
+            return out(client.api_action(p, "cookies", cookie_action="clear"))
+
+        # --- 验证码（打码池） ---
+        if cmd == "captcha":
+            return out(client.api_action(
+                p, "captcha", action_kind=args.action, captcha_type=args.captcha_type, sitekey=args.sitekey,
+                url=args.url, page_action=args.page_action, invisible=args.invisible, proxy=args.proxy,
+                task_type=args.task_type, timeout=args.timeout, no_inject=args.no_inject,
+                provider=args.provider, kind=args.kind,
+                target=args.target, fill_target=args.fill_target))
+
+        # --- 登录态 ---
+        if cmd == "export-state":
+            return out(client.api_action(p, "export_state", path=args.path))
+        if cmd == "import-state":
+            return out(client.api_action(p, "import_state", path=args.path))
+        if cmd == "export-cookies":
+            return out(client.api_action(p, "export_cookies", path=args.path, format=args.format))
+
+        # --- profile ---
+        if cmd == "profile":
+            if args.action == "list":
+                doc = config.load_profiles_doc()
+                profs = {}
+                for k, v in doc["profiles"].items():
+                    merged = {**config.DEFAULT_PROFILE, **v}
+                    if merged.get("proxy"):
+                        merged["proxy"] = proxy_pool._mask(merged["proxy"]) if "://" in str(merged["proxy"]) else merged["proxy"]
+                    profs[k] = merged
+                return out({"ok": True, "default_profile": doc["default_profile"], "profiles": profs})
+            if args.action == "show":
+                return out({"ok": True, "profile": args.name, "config": config.get_profile(args.name)})
+            if args.action == "create":
+                prof = config.create_profile(args.name, engine=args.engine, os=args.os, locale=args.locale,
+                                             timezone=args.timezone,
+                                             proxy=args.proxy, fallback=args.fallback, headless=args.headless, user_agent=args.user_agent)
+                return out({"ok": True, "created": args.name, "config": prof})
+            if args.action == "delete":
+                return out(config.delete_profile(args.name, purge=args.purge))
+            if args.action == "set":
+                changes = {}
+                for k in ("engine", "os", "locale", "timezone", "proxy", "fallback", "headless", "block_webrtc", "user_agent", "notes"):
+                    v = getattr(args, k, None)
+                    if v is not None:
+                        changes[k] = v
+                if not changes:
+                    return out({"ok": False, "error": "没有要修改的字段"}, 1)
+                return out({"ok": True, "updated": args.name, "config": config.update_profile(args.name, **changes)})
+
+        # --- proxy ---
+        if cmd == "proxy":
+            if args.action == "list":
+                h = True if args.healthy else (False if args.unhealthy else None)
+                return out(proxy_pool.list_proxies(healthy=h, label=args.label))
+            if args.action == "add":
+                return out(proxy_pool.add_proxy(args.url, label=args.label, region=args.region, pid=args.id))
+            if args.action == "import":
+                if args.file == "-":
+                    text, src = sys.stdin.read(), "stdin"
+                else:
+                    pth = Path(args.file)
+                    text, src = pth.read_text(encoding="utf-8-sig", errors="replace"), pth.stem
+                return out(proxy_pool.import_proxies(text, label=args.label, region=args.region,
+                                                     prefix=args.prefix, source_name=src))
+            if args.action == "remove":
+                return out(proxy_pool.remove_proxy(args.id))
+            if args.action == "enable":
+                return out(proxy_pool.set_disabled(args.id, False))
+            if args.action == "disable":
+                return out(proxy_pool.set_disabled(args.id, True))
+            if args.action == "test":
+                return out(proxy_pool.test_all(args.id, concurrency=args.concurrency, timeout=args.timeout,
+                                               only_unhealthy=args.only_unhealthy))
+            if args.action == "rotate":
+                return out(proxy_pool.rotate(args.profile))
+            if args.action == "mode":
+                return out(proxy_pool.set_mode(args.mode))
+            if args.action == "pull":
+                return out(proxy_sources.pull_free(args.source, limit=args.limit, timeout=args.timeout, save=not args.dry_run))
+
+        return out({"ok": False, "error": f"未知命令: {cmd}"}, 1)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001
+        return out({"ok": False, "error": f"{type(e).__name__}: {e}"}, 1)

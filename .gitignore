@@ -1,0 +1,18 @@
+# local runtime state (never commit)
+.venv/
+data/
+config/profiles.json
+config/proxyd.json
+*.pid
+*.log
+*.bak
+*.bak-*
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# secrets
+.env
+config/*.local.json
+config/secrets.json.pytest_cache/

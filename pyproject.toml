@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "browserkit-agent"
+version = "1.7.0"
+description = "Fingerprint-aware browser automation for AI agents: ref-driven snapshots, humanized input, proxy pool, captcha auto-handling. CLI + MCP + REST."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "browserkit contributors" }]
+keywords = ["browser-automation", "agent", "mcp", "playwright", "camoufox", "captcha", "fingerprint"]
+dependencies = [
+    "camoufox[geoip]>=0.5.11",
+    "patchright>=1.64.4",
+    "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+bk = "browserkit.cli:main"
+browserkit-mcp = "browserkit.mcp_launcher:run"
+
+[tool.setuptools]
+packages = ["browserkit", "proxyd"]
+
+[tool.setuptools.package-data]
+browserkit = ["*.json"]

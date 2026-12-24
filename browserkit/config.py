@@ -1,0 +1,151 @@
+"""配置读写：profiles.json / runtime.json。"""
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+from copy import deepcopy
+
+from . import paths
+
+DEFAULT_PROFILE = {
+    # 引擎：camoufox（Firefox 内核，引擎级指纹伪装）| chromium（Patchright + 系统 Chrome）
+    "engine": "camoufox",
+    "os": "windows",          # 指纹声明的操作系统：windows / macos / linux
+    "locale": "zh-CN",
+    "timezone": None,         # chromium 引擎：null=跟随代理出口时区（proxyd 记录的 timezone）；也可填 IANA 时区名覆盖
+    "headless": False,        # 默认有头，更接近真人；无人值守可改 true
+    "humanize": True,         # Camoufox 驱动层拟人输入
+    "geoip": None,            # null=按代理自动匹配时区/语言；true=查公网IP；false=关闭
+    "block_webrtc": False,
+    "block_images": False,
+    "block_webgl": False,
+    "proxy": None,            # 代理池 id 或代理 URL；null=跟随代理池轮换策略；direct=直连
+    "fallback": "off",        # 网络回退：已全局自动关闭（防止同一账号出口 IP 跨国跳变）
+    "channel": None,          # chromium 引擎的 channel（默认自动寻找 Chrome/Edge）
+    "user_agent": None,       # chromium 引擎可选手动 UA
+    # v1.7：把会话时钟冻结写进页面 window.__bkClock（不篡改 Date.now；false=不注入）
+    "clock_inject": True,
+    "notes": "",
+}
+
+# 全局策略：自动关闭 IP 回退。旧配置/调用方即使传 dallas，也会被规范化成 off，
+# 避免直连失败时自动切换到达拉斯节点，导致同一账号的出口 IP/国家前后不一致。
+DISABLE_IP_FALLBACK = True
+
+
+def normalize_fallback(value=None):
+    """返回实际生效的 fallback 策略；当前全局强制关闭。"""
+    if DISABLE_IP_FALLBACK:
+        return "off"
+    return value if value in ("off", "dallas") else "off"
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def _atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_json(path, default):
+    if not path.exists():
+        return deepcopy(default)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return deepcopy(default)
+
+
+def _default_profiles_doc():
+    return {
+        "default_profile": "default",
+        "profiles": {
+            "default": {**DEFAULT_PROFILE, "notes": "Camoufox(Camoucat) Firefox 内核：引擎级指纹伪装 + 拟人输入"},
+            "chrome": {**DEFAULT_PROFILE, "engine": "chromium",
+                       "notes": "Patchright 驱动系统 Chrome：Chromium 路线 + 拟人鼠标/键盘"},
+        },
+    }
+
+
+def load_profiles_doc():
+    paths.ensure_dirs()
+    if not paths.CONFIG_FILE.exists():
+        doc = _default_profiles_doc()
+        _atomic_write(paths.CONFIG_FILE, doc)
+        return doc
+    doc = load_json(paths.CONFIG_FILE, {"default_profile": "default", "profiles": {}})
+    doc.setdefault("profiles", {})
+    doc.setdefault("default_profile", next(iter(doc["profiles"]), "default"))
+    # 自动修复历史配置：把残留的 fallback=dallas 一律落盘为 off
+    changed = False
+    if DISABLE_IP_FALLBACK:
+        for prof in doc["profiles"].values():
+            if isinstance(prof, dict) and prof.get("fallback") != "off":
+                prof["fallback"] = "off"
+                changed = True
+    if changed:
+        _atomic_write(paths.CONFIG_FILE, doc)
+    return doc
+
+
+def save_profiles_doc(doc):
+    _atomic_write(paths.CONFIG_FILE, doc)
+
+
+def profile_names():
+    return list(load_profiles_doc()["profiles"].keys())
+
+
+def get_profile(name):
+    doc = load_profiles_doc()
+    if name not in doc["profiles"]:
+        raise KeyError(f"profile '{name}' 不存在。可用: {', '.join(doc['profiles']) or '(无)'}；可用 `bk profile create {name}` 创建")
+    prof = {**DEFAULT_PROFILE, **doc["profiles"][name]}
+    prof["fallback"] = normalize_fallback(prof.get("fallback"))
+    return prof
+
+
+def create_profile(name, **overrides):
+    if not NAME_RE.fullmatch(name or ""):
+        raise ValueError("profile 名称只能包含字母、数字、-、_，长度 1~40")
+    doc = load_profiles_doc()
+    if name in doc["profiles"]:
+        raise ValueError(f"profile '{name}' 已存在")
+    prof = {**DEFAULT_PROFILE, **{k: v for k, v in overrides.items() if v is not None and k in DEFAULT_PROFILE}}
+    prof["fallback"] = normalize_fallback(prof.get("fallback"))
+    prof["created_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    doc["profiles"][name] = prof
+    save_profiles_doc(doc)
+    return prof
+
+
+def update_profile(name, **changes):
+    doc = load_profiles_doc()
+    if name not in doc["profiles"]:
+        raise KeyError(f"profile '{name}' 不存在")
+    doc["profiles"][name].update({k: v for k, v in changes.items() if k in DEFAULT_PROFILE})
+    if DISABLE_IP_FALLBACK:
+        doc["profiles"][name]["fallback"] = "off"
+    save_profiles_doc(doc)
+    out = {**DEFAULT_PROFILE, **doc["profiles"][name]}
+    out["fallback"] = normalize_fallback(out.get("fallback"))
+    return out
+
+
+def delete_profile(name, purge=False):
+    doc = load_profiles_doc()
+    if name not in doc["profiles"]:
+        raise KeyError(f"profile '{name}' 不存在")
+    if len(doc["profiles"]) <= 1:
+        raise ValueError("至少保留一个 profile")
+    doc["profiles"].pop(name)
+    save_profiles_doc(doc)
+    if purge:
+        shutil.rmtree(paths.PROFILES_DIR / name, ignore_errors=True)
+    return {"ok": True, "deleted": name, "purged": bool(purge)}

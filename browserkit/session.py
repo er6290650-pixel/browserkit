@@ -1,0 +1,1337 @@
+"""会话层：统一封装两个引擎的页面操作，对上层（CLI/REST/MCP）暴露一致的 action。"""
+import asyncio
+import collections
+import json
+import random
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import adaptive, axtree, humanize, paths, runtime, state, ui
+from .config import get_profile, normalize_fallback
+from .engines import open_engine
+from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
+from .proxy_sources import dallas_proxies
+
+_UNSET = object()
+_BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_NET_MAX = 1000
+_NET_INDEX_MAX = 3000
+_DIALOG_MAX = 50
+
+# 通用反爬/人机挑战页特征（站点无关）：Cloudflare 盾、浏览器检查、人机验证页
+_CHALLENGE_TITLE_HINTS = (
+    "just a moment", "just a second", "checking your browser", "verify you are human",
+    "attention required", "security check", "human verification",
+    "请稍候", "正在验证", "检查您的浏览器", "安全验证", "人机验证",
+)
+_CHALLENGE_URL_HINTS = ("/cdn-cgi/challenge-platform", "challenges.cloudflare.com", "__cf_chl")
+CHALLENGE_DOM_SEL = ('iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running, '
+                     '#challenge-running, #challenge-stage, .cf-turnstile, [id*="cf-chl"]')
+_CHALLENGE_HINT = ("页面疑似/仍停在反爬/人机挑战页：可先用 bk wait-clear -p <profile> --timeout 25 等它自动通过（不要盲目循环刷新）；"
+                   "≤20 秒仍未通过时不要在同一个 profile 上继续重试，直接新建一个干净 profile 重新 open（新身份通常 10 秒左右自动通过，之后需重新登录一次）。")
+
+# 会话阶段探测：只读取页面状态，不操作页面、不扣点。用于 close 前保护，避免把验证/提交/跳转中的会话静默关掉。
+PHASE_JS = r"""
+() => {
+  const isVis = (el) => {
+    try {
+      const st = window.getComputedStyle(el);
+      if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 2 && r.height >= 2;
+    } catch (e) { return false; }
+  };
+  const oneLine = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n || 100);
+  const captcha = [];
+  for (const f of document.querySelectorAll('iframe')) {
+    if (!isVis(f)) continue;
+    const src = ((f.getAttribute('src') || '') + ' ' + (f.getAttribute('title') || '')).toLowerCase();
+    if (src.includes('recaptcha')) captcha.push('recaptcha');
+    else if (src.includes('hcaptcha')) captcha.push('hcaptcha');
+    else if (src.includes('challenges.cloudflare.com') || src.includes('turnstile')) captcha.push('cloudflare_turnstile');
+    else if (src.includes('aliyun') || src.includes('aliyuncaptcha')) captcha.push('aliyun_seamless');
+  }
+  for (const el of document.querySelectorAll('[id],[class]')) {
+    if (!isVis(el)) continue;
+    const tag = ((el.id || '') + ' ' + String(el.className || '')).toLowerCase();
+    if (tag.includes('aliyuncaptcha')) captcha.push('aliyun_seamless');
+    else if (tag.includes('g-recaptcha')) captcha.push('recaptcha');
+    else if (tag.includes('h-captcha')) captcha.push('hcaptcha');
+    else if (tag.includes('cf-turnstile')) captcha.push('cloudflare_turnstile');
+  }
+  let hold = '';
+  const holdRe = /press\s*(?:&|and)?\s*hold|press\s*again|长按|按住/i;
+  const ctxRe = /challenge|human|verify|captcha|accessib|验证|人机/i;
+  let hasVisibleIframe = false;
+  try { hasVisibleIframe = Array.from(document.querySelectorAll('iframe')).some(isVis); } catch (e) {}
+  for (const el of document.querySelectorAll('button,[role="button"],a,[tabindex],label')) {
+    if (!isVis(el)) continue;
+    const label = oneLine((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.innerText || el.textContent || ''), 160);
+    if (label && holdRe.test(label) && (ctxRe.test(label) || hasVisibleIframe)) { hold = label; break; }
+  }
+  let busy = false, busyText = '';
+  for (const el of document.querySelectorAll('[aria-busy="true"]')) {
+    if (!isVis(el)) continue;
+    busy = true;
+    busyText = oneLine(el.getAttribute('aria-label') || el.innerText || el.textContent || '', 100);
+    break;
+  }
+  return {
+    ready: document.readyState || '',
+    busy: busy,
+    busy_text: busyText,
+    captcha: Array.from(new Set(captcha)).slice(0, 4),
+    hold: hold,
+    url: location.href || '',
+    title: document.title || ''
+  };
+}
+"""
+
+
+def _frame_name(fr):
+    try:
+        return fr.name or ""
+    except Exception:
+        return ""
+
+
+def _is_local_target(url):
+    """本机/内网地址不走达拉斯回退（外部代理也够不到）。"""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "::1") or host.startswith(("127.", "10.", "192.168.")):
+        return True
+    return bool(re.match(r"^172\.(1[6-9]|2\d|3[01])\.", host))
+
+
+def _safe_filename(name):
+    name = _BAD_FILENAME.sub("_", str(name or "download.bin").strip()) or "download.bin"
+    return name[:120]
+
+
+# 在页面里给可交互元素打上 data-bk-ref="e1/e2..." 标记，并返回精简快照。
+# args: max_refs(本 frame 最多分配多少 ref) / max_text / base(全局 ref 起始编号) / frame_index
+# 1.1.0 起：支持 open shadow DOM（递归遍历 shadowRoot）、label[for] 取名、file input 即使隐藏也纳入快照。
+SNAPSHOT_JS = r"""
+(args) => {
+  const MAXR = (args.max_refs === undefined || args.max_refs === null) ? 150 : args.max_refs;
+  const MT = (args.max_text === undefined || args.max_text === null) ? 4000 : args.max_text;
+  const BASE = args.base || 0;
+  const FRAME = args.frame_index || 0;
+  const SEL = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=combobox],[role=tab],[role=menuitem],[role=option],[contenteditable=""],[contenteditable="true"],[onclick]';
+  const roots = [];
+  const walk = (root) => {
+    roots.push(root);
+    let all = [];
+    try { all = root.querySelectorAll('*'); } catch (e) {}
+    for (const el of all) { if (el.shadowRoot) walk(el.shadowRoot); }
+  };
+  walk(document);
+  for (const root of roots) {
+    try { root.querySelectorAll('[data-bk-ref]').forEach(el => el.removeAttribute('data-bk-ref')); } catch (e) {}
+  }
+  const roleOf = el => {
+    const r = el.getAttribute('role'); if (r) return r;
+    const t = el.tagName.toLowerCase(); const ty = (el.getAttribute('type') || '').toLowerCase();
+    if (t === 'a') return 'link';
+    if (t === 'button' || t === 'summary') return 'button';
+    if (t === 'select') return 'combobox';
+    if (t === 'textarea') return 'textbox';
+    if (t === 'input') {
+      if (ty === 'submit' || ty === 'button' || ty === 'reset') return 'button';
+      if (ty === 'checkbox') return 'checkbox';
+      if (ty === 'radio') return 'radio';
+      if (ty === 'file') return 'file';
+      return 'textbox';
+    }
+    if (el.isContentEditable) return 'textbox';
+    return t;
+  };
+  const nameOf = el => {
+    const t = el.tagName.toLowerCase(); const ty = (el.getAttribute('type') || '').toLowerCase();
+    let n = (el.getAttribute('aria-label') || '').trim();
+    if (!n) {
+      const lb = el.getAttribute('aria-labelledby');
+      if (lb) {
+        const rn = el.getRootNode ? el.getRootNode() : null;
+        n = lb.split(/\s+/).map(id => {
+          const x = (rn && rn.getElementById ? rn.getElementById(id) : null) || document.getElementById(id);
+          return x ? (x.innerText || '') : '';
+        }).join(' ').trim();
+      }
+    }
+    if (!n && el.labels && el.labels.length) {
+      n = Array.from(el.labels).map(x => (x.innerText || '').trim()).join(' ').replace(/\s+/g, ' ').trim();
+    }
+    if (!n && t === 'input' && (ty === 'submit' || ty === 'button' || ty === 'reset')) n = el.value || '';
+    if (!n) n = el.getAttribute('placeholder') || '';
+    if (!n) n = (el.innerText || '').trim().replace(/\s+/g, ' ');
+    if (!n) n = el.getAttribute('title') || el.getAttribute('name') || el.getAttribute('alt') || '';
+    return String(n).trim().slice(0, 100);
+  };
+  const refs = [];
+  let i = BASE;
+  let full = false;
+  for (const root of roots) {
+    let els = [];
+    try { els = root.querySelectorAll(SEL); } catch (e) { continue; }
+    for (const el of els) {
+      if (refs.length >= MAXR) { full = true; break; }
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const isFileInput = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file';
+      const st = window.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const invisible = st.visibility === 'hidden' || st.display === 'none' || r.width < 2 || r.height < 2;
+      if (invisible && !isFileInput) continue;
+      const ref = 'e' + (++i);
+      el.setAttribute('data-bk-ref', ref);
+      const item = {ref: ref, role: roleOf(el), name: nameOf(el)};
+      if (FRAME) item.frame = FRAME;
+      if (isFileInput) {
+        const acc = el.getAttribute('accept');
+        if (acc) item.accept = acc;
+        if (invisible) item.hidden = true;
+      }
+      if (el.tagName === 'A') { const h = el.getAttribute('href') || ''; if (h) item.href = h.slice(0, 120); }
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+        if (el.type) item.type = el.type;
+        if (el.value) item.value = String(el.value).slice(0, 50);
+        if (el.checked) item.checked = true;
+      }
+      if (r.bottom < 0 || r.top > window.innerHeight) item.offscreen = true;
+      refs.push(item);
+    }
+    if (full) break;
+  }
+  const bodyText = (FRAME === 0 && document.body) ? document.body.innerText : '';
+  return {
+    url: location.href,
+    title: document.title,
+    refs: refs,
+    next_ref: i,
+    text: String(bodyText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, MT)
+  };
+}
+"""
+
+PREFIXES = ("css=", "text=", "xpath=", "role=", "placeholder=", "label=", "alt=",
+            "title=", "data-testid=", "id=")
+
+
+class Session:
+    def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off"):
+        self.profile = profile
+        self.engine_kind = engine_kind
+        self.handle = handle
+        self.ctx = handle.ctx
+        self.page = None
+        self.proxy = proxy_entry
+        self.proxy_mode = proxy_mode
+        self.profile_dir = profile_dir
+        self.headless = bool(headless)
+        self.fallback = normalize_fallback(fallback)
+        self.fallback_active = False
+        self.opened_at = time.time()
+        self.last_used = self.opened_at
+        self.lock = asyncio.Lock()
+        # 快照 ref -> 所在 Frame（支持 iframe 内元素直接按 ref 操作）
+        self._ref_map = {}
+        # 事件监听
+        self._attached = []
+        self._tasks = set()
+        self.dialogs = []
+        self.dialog_mode = "accept"
+        self.dialog_prompt_text = None
+        self.downloads = []
+        self._pending_downloads = set()
+        self.net = collections.deque(maxlen=_NET_MAX)
+        self._net_index = {}
+        self._net_seq = 0
+        # 验证码：最近一次探测/自动处理结果；已自动尝试过的图片验证码 key→结果（防重复扣点）
+        self.last_captcha = None
+        self._cap_auto_done = {}
+        # v1.7：会话时钟 / 环境变更 / 暂存注入 / 自动刹车（daemon 与 session 共用同一份状态）
+        self.rt = runtime.RuntimeState(self)
+
+    # ---------- 初始化与事件挂载 ----------
+    async def init(self):
+        try:
+            self.ctx.on("page", self._attach_page)
+        except Exception:
+            pass
+        pages = self.ctx.pages
+        self.page = pages[0] if pages else await self.ctx.new_page()
+        for p in list(self.ctx.pages):
+            self._attach_page(p)
+        try:
+            await self.page.bring_to_front()
+        except Exception:
+            pass
+
+    def _attach_page(self, page):
+        try:
+            if any(p is page for p in self._attached):
+                return
+            self._attached.append(page)
+            page.on("dialog", self._on_dialog_event)
+            page.on("download", self._on_download_event)
+            page.on("request", self._on_request)
+            page.on("response", self._on_response)
+            page.on("requestfailed", self._on_request_failed)
+        except Exception:
+            pass
+
+    def _spawn(self, coro):
+        try:
+            task = asyncio.ensure_future(coro)
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return task
+        except Exception:
+            return None
+
+    # ---------- 存活检测 ----------
+    def alive(self):
+        try:
+            return any(not p.is_closed() for p in self.ctx.pages)
+        except Exception:
+            return False
+
+    def ensure_live_page(self):
+        try:
+            if self.page is not None and not self.page.is_closed():
+                return
+        except Exception:
+            pass
+        try:
+            pages = [p for p in self.ctx.pages if not p.is_closed()]
+            if pages:
+                self.page = pages[-1]
+                self._attach_page(self.page)
+        except Exception:
+            pass
+
+    def info(self):
+        return {
+            "profile": self.profile,
+            "engine": self.engine_kind,
+            "proxy": (self.proxy or {}).get("id") if self.proxy else None,
+            "proxy_mode": self.proxy_mode,
+            "fallback": self.fallback,
+            "fallback_active": self.fallback_active,
+            "last_nav": getattr(self, "last_nav", None),
+            **({"last_challenge": self.last_challenge} if getattr(self, "last_challenge", None) else {}),
+            "pages": len(self.ctx.pages),
+            "opened_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.opened_at)),
+        }
+
+    async def _safe_title(self, page=None):
+        try:
+            return await (page or self.page).title()
+        except Exception:
+            return ""
+
+    # ---------- 事件：弹窗 / 下载 / 网络 ----------
+    def _on_dialog_event(self, dialog):
+        self._spawn(self._handle_dialog(dialog))
+
+    async def _handle_dialog(self, dialog):
+        rec = {"type": getattr(dialog, "type", "alert"), "message": getattr(dialog, "message", ""),
+               "default_value": getattr(dialog, "default_value", ""), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        try:
+            if self.dialog_mode == "dismiss":
+                await dialog.dismiss()
+                rec["action"] = "dismissed"
+            elif rec["type"] == "prompt":
+                val = self.dialog_prompt_text if self.dialog_prompt_text is not None else (rec.get("default_value") or "")
+                await dialog.accept(val)
+                rec["action"] = "accepted"
+                rec["value"] = val
+            else:
+                await dialog.accept()
+                rec["action"] = "accepted"
+        except Exception as e:  # noqa: BLE001
+            rec["error"] = str(e)[:200]
+        self.dialogs.append(rec)
+        if len(self.dialogs) > _DIALOG_MAX:
+            del self.dialogs[:-_DIALOG_MAX]
+
+    def dialog_config(self, mode=None, prompt_text=None, clear=False):
+        if mode:
+            if mode not in ("accept", "dismiss"):
+                raise ValueError("dialog mode 只能是 accept / dismiss")
+            self.dialog_mode = mode
+        if prompt_text is not None:
+            self.dialog_prompt_text = str(prompt_text)
+        if clear:
+            self.dialogs.clear()
+        return {"ok": True, "mode": self.dialog_mode, "prompt_text": self.dialog_prompt_text,
+                "count": len(self.dialogs), "dialogs": list(self.dialogs)}
+
+    def _download_dir(self):
+        d = paths.DOWNLOADS_DIR / self.profile
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _on_download_event(self, download):
+        try:
+            rec = {"name": _safe_filename(getattr(download, "suggested_filename", "") or "download.bin"),
+                   "url": (getattr(download, "url", "") or "")[:300],
+                   "status": "downloading", "path": None, "size": None,
+                   "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            self.downloads.append(rec)
+            task = asyncio.ensure_future(self._save_download(download, rec))
+            self._pending_downloads.add(task)
+            task.add_done_callback(self._pending_downloads.discard)
+        except Exception:
+            pass
+
+    async def _save_download(self, download, rec):
+        try:
+            d = self._download_dir()
+            target = d / rec["name"]
+            if target.exists():
+                stem, suf = target.stem, target.suffix
+                n = 1
+                while (d / f"{stem}-{n}{suf}").exists():
+                    n += 1
+                target = d / f"{stem}-{n}{suf}"
+            await download.save_as(str(target))
+            rec.update(status="done", path=str(target), size=target.stat().st_size if target.exists() else None)
+        except Exception as e:  # noqa: BLE001
+            rec.update(status="failed", error=str(e)[:200])
+
+    async def get_downloads(self, wait_seconds=0):
+        deadline = time.time() + max(0.0, float(wait_seconds or 0))
+        wait_for_new = (not self.downloads) and deadline > time.time()
+        while time.time() < deadline:
+            if self._pending_downloads:
+                await asyncio.wait(list(self._pending_downloads), timeout=max(0.05, deadline - time.time()))
+                continue
+            if wait_for_new and not self.downloads:
+                # Camoufox(humanize) 等场景下载事件可能晚 1~3 秒才到：尚无记录时等一等新下载出现
+                await asyncio.sleep(0.2)
+                continue
+            break
+        return {"ok": True, "dir": str(paths.DOWNLOADS_DIR / self.profile),
+                "pending": len(self._pending_downloads), "downloads": list(self.downloads)}
+
+    @staticmethod
+    def _net_key(req):
+        return getattr(req, "_guid", None) or id(req)
+
+    def _new_net_entry(self, req, now):
+        entry = {"seq": self._net_seq, "method": getattr(req, "method", ""), "url": (getattr(req, "url", "") or "")[:500],
+                 "resource_type": getattr(req, "resource_type", ""), "status": None, "at": round(now - self.opened_at, 3)}
+        self._net_seq += 1
+        self.net.append(entry)
+        if len(self._net_index) > _NET_INDEX_MAX:
+            live = set(id(e) for e in self.net)
+            self._net_index = {k: v for k, v in self._net_index.items() if id(v["entry"]) in live}
+        return entry
+
+    def _on_request(self, req):
+        try:
+            key = self._net_key(req)
+            if key in self._net_index:
+                return
+            now = time.time()
+            entry = self._new_net_entry(req, now)
+            self._net_index[key] = {"entry": entry, "t0": now}
+        except Exception:
+            pass
+
+    def _on_response(self, resp):
+        try:
+            req = resp.request
+            key = self._net_key(req)
+            slot = self._net_index.get(key)
+            if slot is None:
+                now = time.time()
+                entry = self._new_net_entry(req, now)
+                slot = {"entry": entry, "t0": now}
+                self._net_index[key] = slot
+            entry = slot["entry"]
+            entry["status"] = resp.status
+            entry["ok"] = bool(resp.ok)
+            try:
+                ct = (resp.headers or {}).get("content-type", "")
+                if ct:
+                    entry["content_type"] = ct[:80]
+            except Exception:
+                pass
+            entry["duration_ms"] = int((time.time() - slot["t0"]) * 1000)
+            self._spawn(self._fill_sizes(req, entry))
+        except Exception:
+            pass
+
+    async def _fill_sizes(self, req, entry):
+        try:
+            s = await req.sizes()
+            entry["bytes"] = int(s.get("responseBodySize", 0) or 0) + int(s.get("responseHeadersSize", 0) or 0)
+        except Exception:
+            pass
+
+    def _on_request_failed(self, req):
+        try:
+            slot = self._net_index.get(self._net_key(req))
+            if slot is not None:
+                slot["entry"]["failed"] = str(getattr(req, "failure", "") or "failed")[:200]
+        except Exception:
+            pass
+
+    def netlog(self, limit=100, filter=None, resource_type=None, clear=False):
+        entries = list(self.net)
+        if filter:
+            fl = str(filter).lower()
+            entries = [e for e in entries if fl in (e.get("url") or "").lower()]
+        if resource_type:
+            entries = [e for e in entries if (e.get("resource_type") or "").lower() == str(resource_type).lower()]
+        total = len(entries)
+        if limit is None or int(limit) <= 0:
+            out = entries
+        else:
+            out = entries[-int(limit):]
+        if clear:
+            self.net.clear()
+            self._net_index.clear()
+        return {"ok": True, "total": total, "count": len(out), "entries": out}
+
+    # ---------- 选择器解析 ----------
+    def _frames(self):
+        try:
+            main = self.page.main_frame
+            others = [f for f in self.page.frames if f is not main]
+            return [main] + others
+        except Exception:
+            return []
+
+    def _resolve(self, target):
+        t = str(target).strip()
+        if t.startswith("@"):
+            t = t[1:]
+        if re.fullmatch(r"e\d+", t):
+            t = "ref=" + t
+        if t.startswith("ref="):
+            ref = t[4:]
+            fr = self._ref_map.get(ref)
+            if fr is not None:
+                try:
+                    if not fr.is_detached():
+                        return fr.locator(f'[data-bk-ref="{ref}"]').first
+                except Exception:
+                    pass
+            return self.page.locator(f'[data-bk-ref="{ref}"]').first
+        m = re.match(r"^f(\d+):(.+)$", t)
+        if m:
+            frames = self._frames()
+            idx = int(m.group(1))
+            if idx < 0 or idx >= len(frames):
+                raise IndexError(f"frame 下标 {idx} 超出范围（共 {len(frames)} 个 frame）")
+            return frames[idx].locator(m.group(2)).first
+        if t.startswith(PREFIXES):
+            return self.page.locator(t).first
+        return self.page.locator(t).first
+
+    # ---------- v1.7：自适应定位 / 无障碍树 ----------
+    async def adaptive_save(self, selector, identifier=None):
+        try:
+            html = await self.page.content()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
+        return adaptive.save(html, self.page.url, selector, identifier)
+
+    async def adaptive_relocate(self, selector, identifier=None, percentage=30):
+        try:
+            html = await self.page.content()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "NO_PAGE", "error": str(e)[:160]}
+        return adaptive.relocate(html, self.page.url, selector, identifier, percentage)
+
+    async def ax(self, max_nodes=200):
+        return await axtree.ax_tree(self, max_nodes)
+
+    async def _loc_or_relocate(self, target):
+        """解析 target；若为 CSS/text 选择器且当前 0 命中，尝试用 Scrapling 按元素特征重定位。"""
+        loc = self._resolve(target)
+        t = str(target).strip().lstrip("@")
+        is_ref = bool(re.fullmatch(r"e\d+", t)) or t.startswith("ref=") or bool(re.match(r"^f\d+:", t))
+        if not is_ref:
+            try:
+                cnt = await loc.count()
+            except Exception:
+                cnt = 1
+            if cnt == 0:
+                info = await self.adaptive_relocate(t)
+                if info.get("ok") and info.get("items"):
+                    first = info["items"][0]
+                    css = first.get("css")
+                    if css:
+                        loc = self._resolve("css=" + css)
+                        adapt = {
+                            "relocated": True, "from": t, "css": css,
+                            "xpath": first.get("xpath"), "tag": first.get("tag"),
+                            "text": first.get("text"), "candidates": len(info["items"]),
+                            "confidence": "adaptive",
+                            "hint": "旧选择器 0 命中，已按元素特征自适应重定位；核对后可 bk adapt save 更新存档，低把握时人工确认",
+                        }
+                        return loc, adapt
+        return loc, None
+
+    # ---------- 页面动作 ----------
+    async def _reopen_with_proxy(self, proxy_url):
+        """关闭当前引擎，用指定代理重新打开同一 profile（登录态/指纹仍在 profile 目录）。"""
+        cfg = get_profile(self.profile)
+        try:
+            await self.handle.close()
+        except Exception:
+            pass
+        handle = await open_engine(self.profile, cfg, self.engine_kind, parse_proxy_url(proxy_url),
+                                   self.headless, self.profile_dir)
+        self.handle = handle
+        self.ctx = handle.ctx
+        self.page = None
+        self.proxy = {"id": f"dallas-{urlsplit(proxy_url).port}", "url": proxy_url, "label": "dallas-fallback"}
+        self.proxy_mode = "fallback"
+        self.fallback_active = True
+        self._attached = []
+        self._ref_map = {}
+        await self.init()
+
+    async def goto(self, url, wait_until="domcontentloaded", timeout=45000, challenge_wait=12.0):
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+            url = "https://" + url
+        t0 = time.perf_counter()
+        direct_error = None
+        try:
+            resp = await self.page.goto(url, wait_until=wait_until, timeout=int(timeout))
+            self.last_nav = {
+                "url": self.page.url,
+                "mode": "direct",
+                "fallback_used": False,
+                "direct_error": None,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+        except Exception as e:  # 当前路由访问失败：按开关决定是否切达拉斯（粘性入口优先，依次兜底）
+            direct_error = f"{type(e).__name__}: {e}"[:300]
+            original_proxy = self.proxy
+            if self.fallback != "dallas" or self.fallback_active or _is_local_target(url):
+                self.last_nav = {
+                    "url": url,
+                    "mode": "failed",
+                    "fallback_used": False,
+                    "direct_error": direct_error,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+                raise
+            proxies = dallas_proxies()
+            if not proxies:
+                self.last_nav = {
+                    "url": url,
+                    "mode": "failed",
+                    "fallback_used": False,
+                    "direct_error": direct_error,
+                    "error": "没有可用的达拉斯回退入口",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+                raise
+            last = e
+            for proxy_url in proxies:
+                try:
+                    await self._reopen_with_proxy(proxy_url)
+                    resp = await self.page.goto(url, wait_until=wait_until, timeout=min(int(timeout), 30000))
+                except Exception as e2:  # noqa: BLE001
+                    last = e2
+                    continue
+                if original_proxy and original_proxy.get("id") not in (None, "adhoc"):
+                    try:
+                        report_proxy(original_proxy["id"], ok=False, error=str(e)[:200], consumer=self.profile)
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.15)
+                self.last_nav = {
+                    "url": self.page.url,
+                    "mode": "fallback",
+                    "fallback_used": True,
+                    "fallback_entry": (self.proxy or {}).get("id"),
+                    "direct_error": direct_error,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+                res = {"ok": True, "url": self.page.url, "title": await self._safe_title(),
+                       "status": resp.status if resp else None, "fallback": self.proxy.get("id")}
+                return await self._finalize_nav(res, challenge_wait)
+            self.last_nav = {
+                "url": url,
+                "mode": "failed",
+                "fallback_used": False,
+                "direct_error": direct_error,
+                "fallback_error": f"{type(last).__name__}: {last}"[:300],
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+            raise RuntimeError(f"直连失败（{type(e).__name__}），达拉斯回退也失败: {last}") from e
+        await asyncio.sleep(0.15)
+        res = {"ok": True, "url": self.page.url, "title": await self._safe_title(),
+               "status": resp.status if resp else None}
+        return await self._finalize_nav(res, challenge_wait)
+
+    async def _finalize_nav(self, res, challenge_wait=12.0):
+        """导航收尾（v1.6.3）：先做反爬挑战页等待（core），再挂验证码告警/自动处理（captcha_alert）。"""
+        res = await self._finalize_nav_core(res, challenge_wait)
+        return await self._attach_captcha_alert(res)
+
+    async def _finalize_nav_core(self, res, challenge_wait=12.0):
+        """导航收尾：探测反爬/人机挑战页。命中且允许自动等待时，内部等它自动放行（默认最多 12 秒），
+        通过则去掉 challenge 字段并补 challenge_cleared/challenge_waited_s；超时则保留 challenge + hint（建议换新 profile）。
+        challenge_wait<=0 时只探测不等待。"""
+        ch = await self.challenge_probe()
+        if not ch:
+            self.last_challenge = None
+            return res
+        try:
+            cw = float(challenge_wait if challenge_wait is not None else 12.0)
+        except Exception:
+            cw = 12.0
+        if cw <= 0:
+            self.last_challenge = {"detected": True, "cleared": None, "waited_s": 0.0, "kind": ch.get("kind")}
+            res["challenge"] = ch
+            res["hint"] = _CHALLENGE_HINT
+            return res
+        wc = await self.wait_clear(timeout=cw, interval=1.5)
+        self.last_challenge = {"detected": True, "cleared": bool(wc.get("cleared")),
+                               "waited_s": wc.get("waited_s", 0.0), "kind": ch.get("kind")}
+        res["challenge_detected"] = True
+        res["challenge_cleared"] = bool(wc.get("cleared"))
+        res["challenge_waited_s"] = wc.get("waited_s", 0.0)
+        if wc.get("cleared"):
+            res["url"] = self.page.url
+            res["title"] = await self._safe_title()
+            res["note"] = f"页面曾停在反爬/人机挑战页，已自动等待 {wc.get('waited_s', 0)}s 后通过"
+            return res
+        res["challenge"] = wc.get("challenge") or ch
+        res["hint"] = wc.get("hint") or _CHALLENGE_HINT
+        return res
+
+    async def snapshot(self, max_refs=150, max_text=4000, include_text=True, include_frames=True, max_frames=10):
+        max_refs = int(max_refs)
+        frames = self._frames()
+        if include_frames:
+            frames = frames[:max(1, int(max_frames))]
+        else:
+            frames = frames[:1]
+        if not frames:
+            raise RuntimeError("页面没有可用 frame（浏览器可能已关闭）")
+        all_refs = []
+        ref_map = {}
+        frames_info = []
+        base = 0
+        main_data = None
+        for idx, fr in enumerate(frames):
+            try:
+                if fr.is_detached():
+                    continue
+            except Exception:
+                continue
+            remain = max(0, max_refs - len(all_refs))
+            if idx > 0 and remain <= 0:
+                break
+            try:
+                data = await fr.evaluate(SNAPSHOT_JS, {
+                    "max_refs": remain,
+                    "max_text": int(max_text) if idx == 0 else 0,
+                    "base": base,
+                    "frame_index": idx,
+                })
+            except Exception as e:  # noqa: BLE001
+                if idx == 0:
+                    raise
+                frames_info.append({"index": idx, "error": str(e)[:160]})
+                continue
+            got = data.get("refs", []) or []
+            base = int(data.get("next_ref", base + len(got)))
+            for r in got:
+                ref_map[r["ref"]] = fr
+            all_refs.extend(got)
+            if idx > 0:
+                frames_info.append({"index": idx, "url": data.get("url"), "name": _frame_name(fr),
+                                    "refs_count": len(got)})
+            else:
+                main_data = data
+        self._ref_map = ref_map
+        if main_data is None:
+            raise RuntimeError("主文档快照失败（浏览器可能已关闭）")
+        main_data["refs"] = all_refs
+        if not include_text:
+            main_data.pop("text", None)
+        main_data["refs_count"] = len(all_refs)
+        if frames_info:
+            main_data["frames"] = frames_info
+        main_data["hint"] = ("用 ref（如 e3）或 CSS/text=/role= 选择器作为 target；iframe 内元素也可用 ref（带 frame 字段）"
+                             "或 f<下标>:选择器；页面变化后请重新 snapshot")
+        ch = await self.challenge_probe()
+        if ch:
+            main_data["challenge"] = ch
+            main_data["hint"] = _CHALLENGE_HINT
+        return await self._attach_captcha_alert(main_data)
+
+    async def click(self, target, button="left", click_count=1, timeout=15000):
+        loc, adapt = await self._loc_or_relocate(target)
+        await loc.wait_for(state="visible", timeout=int(timeout))
+        if self.engine_kind == "chromium" and button == "left" and int(click_count) == 1:
+            await humanize.human_click(self.page, loc)
+        else:
+            await loc.click(button=button, click_count=int(click_count), timeout=int(timeout))
+        await asyncio.sleep(0.25)
+        res = {"ok": True, "clicked": str(target), "url": self.page.url, "title": await self._safe_title()}
+        if adapt:
+            res["adaptive"] = adapt
+        return await self._attach_captcha_alert(res)
+
+    async def hover(self, target, timeout=15000):
+        loc, adapt = await self._loc_or_relocate(target)
+        await loc.wait_for(state="visible", timeout=int(timeout))
+        if self.engine_kind == "chromium":
+            done = False
+            try:
+                await loc.scroll_into_view_if_needed(timeout=5000)
+                box = await loc.bounding_box()
+                if box:
+                    tx = box["x"] + box["width"] * random.uniform(0.35, 0.65)
+                    ty = box["y"] + box["height"] * random.uniform(0.35, 0.65)
+                    await humanize.human_move(self.page, tx, ty)
+                    done = True
+            except Exception:
+                done = False
+            if not done:
+                await loc.hover(timeout=int(timeout))
+        else:
+            await loc.hover(timeout=int(timeout))
+        await asyncio.sleep(0.2)
+        res = {"ok": True, "hovered": str(target), "url": self.page.url}
+        if adapt:
+            res["adaptive"] = adapt
+        return res
+
+    async def fill(self, target, value, timeout=15000):
+        await runtime.inject_clock(self)
+        loc, adapt = await self._loc_or_relocate(target)
+        await loc.wait_for(state="visible", timeout=int(timeout))
+        await loc.fill(str(value), timeout=int(timeout))
+        res = {"ok": True, "filled": str(target), "chars": len(str(value))}
+        if adapt:
+            res["adaptive"] = adapt
+        return res
+
+    async def type(self, target, text, timeout=15000):
+        await runtime.inject_clock(self)
+        loc, adapt = await self._loc_or_relocate(target)
+        await loc.wait_for(state="visible", timeout=int(timeout))
+        # 聚焦优先走 DOM focus：页面偶发浮层/轮播覆盖输入框时，真实点击会被阻断；
+        # focus 之后的键盘事件仍是真实按键事件（能正确触发 React/Vue 输入状态）。
+        try:
+            await loc.focus(timeout=min(int(timeout), 5000))
+        except Exception:
+            await loc.click(timeout=int(timeout))
+        if self.engine_kind == "chromium":
+            await humanize.human_type(self.page, str(text))
+        else:
+            # Camoufox 驱动层拟人：逐字符事件
+            await loc.press_sequentially(str(text), timeout=max(int(timeout), 30000))
+        res = {"ok": True, "typed": len(str(text)), "target": str(target)}
+        if adapt:
+            res["adaptive"] = adapt
+        return res
+
+    async def select(self, target, values=None, label=None, index=None, timeout=15000):
+        loc = self._resolve(target)
+        res = await ui.select_control(
+            self.page, loc, values=values, label=label, index=index,
+            timeout_ms=int(timeout), engine_kind=self.engine_kind,
+        )
+        if not res.get("ok"):
+            raise ValueError(res.get("error") or "下拉选择失败")
+        res["target"] = str(target)
+        return res
+
+    async def hold(self, target, hold_ms=5000, button="left", jitter=True, timeout=15000):
+        """长按一个元素指定毫秒数（通用 press-and-hold 动作）。"""
+        loc = self._resolve(target)
+        res = await ui.perform_hold(
+            self.page, loc, hold_ms=int(hold_ms or 5000), button=button, jitter=bool(jitter),
+            timeout_ms=int(timeout), engine_kind=self.engine_kind,
+        )
+        res["target"] = str(target)
+        res["url"] = self.page.url
+        res["title"] = await self._safe_title()
+        return res
+
+    async def drag(self, target=None, to_target=None, *, to_x=None, to_y=None,
+                   from_x=None, from_y=None, dx=None, dy=None, steps=None,
+                   duration_ms=None, button="left", jitter=True, timeout=15000):
+        """通用拖拽：源元素/坐标 → 目标元素/坐标/偏移（页面坐标系 + 拟人轨迹）。"""
+        src_loc = self._resolve(target) if target else None
+        dst_loc = self._resolve(to_target) if to_target else None
+        src_pt = (from_x, from_y) if (from_x is not None and from_y is not None) else None
+        dst_pt = (to_x, to_y) if (to_x is not None and to_y is not None) else None
+        if src_loc is None and src_pt is None:
+            raise ValueError("drag 需要源元素 target（选择器/ref）或 from_x+from_y")
+        if dst_loc is None and dst_pt is None and dx is None and dy is None:
+            raise ValueError("drag 需要 to_target、to_x+to_y 或 dx+dy 之一")
+        res = await ui.perform_drag(
+            self.page, src_loc,
+            dest_locator=dst_loc, source_point=src_pt, dest_point=dst_pt, dx=dx, dy=dy,
+            steps=steps, duration_ms=duration_ms, button=button, jitter=bool(jitter),
+            timeout_ms=int(timeout), engine_kind=self.engine_kind,
+        )
+        if target:
+            res["target"] = str(target)
+        if to_target:
+            res["to_target"] = str(to_target)
+        res["url"] = self.page.url
+        res["title"] = await self._safe_title()
+        return res
+
+    async def upload(self, target, files, timeout=15000):
+        if isinstance(files, (str, Path)):
+            files = [files]
+        resolved = []
+        for f in files or []:
+            p = Path(str(f))
+            if not p.is_absolute():
+                p = paths.ROOT / p
+            p = p.resolve()
+            if not p.exists():
+                raise FileNotFoundError(f"待上传文件不存在: {p}")
+            resolved.append(str(p))
+        if not resolved:
+            raise ValueError("upload 需要至少一个文件路径")
+        loc = self._resolve(target)
+        await loc.wait_for(state="attached", timeout=int(timeout))
+        await loc.set_input_files(resolved, timeout=int(timeout))
+        return {"ok": True, "uploaded": [Path(x).name for x in resolved], "count": len(resolved), "target": str(target)}
+
+    async def press(self, key):
+        await self.page.keyboard.press(key)
+        await asyncio.sleep(0.15)
+        return await self._attach_captcha_alert({"ok": True, "key": key, "url": self.page.url})
+
+    async def scroll(self, direction="down", amount=600):
+        dy = abs(int(amount)) * (1 if str(direction).lower() != "up" else -1)
+        # 惯性分段滚动 + 阅读停顿（Chromium/Camoufox 都走统一拟人实现）
+        await humanize.human_scroll(self.page, dy)
+        await asyncio.sleep(0.3)
+        pos = await self.page.evaluate("() => ({x: Math.round(window.scrollX), y: Math.round(window.scrollY)})")
+        return {"ok": True, "scrolled_y": pos.get("y"), "scrolled_x": pos.get("x")}
+
+    async def wait(self, seconds=None, selector=None, text=None, timeout=30000):
+        if selector:
+            await self.page.wait_for_selector(selector, state="visible", timeout=int(timeout))
+            return {"ok": True, "waited_for": f"selector:{selector}"}
+        if text:
+            await self.page.wait_for_selector(f"text={text}", state="visible", timeout=int(timeout))
+            return {"ok": True, "waited_for": f"text:{text}"}
+        sec = 1.0 if seconds is None else float(seconds)
+        await asyncio.sleep(min(sec, 120))
+        return {"ok": True, "waited_seconds": sec}
+
+    async def challenge_probe(self):
+        """检测当前页面是否停在反爬/人机挑战页（Cloudflare 盾、浏览器检查等）。只读，不扣点、不操作页面。
+        返回 None 表示未检测到；否则返回 {kind, title, url, markers}。"""
+        try:
+            url = self.page.url or ""
+            title = await self._safe_title() or ""
+            body = ""
+            try:
+                body = await self.page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 1200)") or ""
+            except Exception:
+                pass
+            tl, bt, bl = title.lower(), (body or "").lower(), (url or "").lower()
+            markers = [f"title:{h}" for h in _CHALLENGE_TITLE_HINTS if h in tl]
+            markers += [f"text:{h}" for h in _CHALLENGE_TITLE_HINTS if h in bt and h not in tl]
+            markers += [f"url:{h}" for h in _CHALLENGE_URL_HINTS if h in bl]
+            if "cloudflare" in bt and ("verify" in bt or "checking" in bt or "验证" in body or "检查" in body):
+                markers.append("text:cloudflare")
+            try:
+                dom = await self.page.evaluate(
+                    "(sel) => { try { return !!document.querySelector(sel); } catch (e) { return false; } }",
+                    CHALLENGE_DOM_SEL)
+                if dom:
+                    markers.append("dom:cf-challenge")
+            except Exception:
+                pass
+            if not markers:
+                return None
+            kind = "cloudflare" if any(("cloudflare" in m) or ("just a moment" in m) or ("cf-" in m) for m in markers) else "challenge"
+            return {"kind": kind, "title": title[:120], "url": url[:300], "markers": markers[:8]}
+        except Exception:
+            return None
+
+    async def phase_probe(self):
+        """探测当前会话是否处于不可静默关闭的阶段（challenge / submitting / navigating / downloading）。
+        只读页面与网络记录，不操作页面；返回 {active, phase, reason, signals, next_action, hint, can_force}。"""
+        info = {}
+        try:
+            info = await self.page.evaluate(PHASE_JS) or {}
+        except Exception:
+            info = {}
+        ch = await self.challenge_probe()
+        url = info.get("url") or getattr(self.page, "url", "")
+        title = info.get("title") or await self._safe_title()
+
+        def result(active, phase, reason, signals, next_action, hint):
+            out = {
+                "active": bool(active),
+                "phase": phase,
+                "reason": reason,
+                "signals": signals,
+                "url": url[:300],
+                "title": title[:120],
+                "can_force": True,
+            }
+            if active:
+                out["next_action"] = next_action
+                out["hint"] = hint
+            return out
+
+        if ch is not None:
+            return result(
+                True, "challenge", "anti_bot_challenge",
+                {"markers": ch.get("markers") or [], "kind": ch.get("kind")},
+                {"action": "wait_clear", "params": {"timeout": 25},
+                 "why": "页面正停在反爬挑战页，等待自动通过后再关闭；如果确认放弃则显式 force=true"},
+                "会话正停在反爬/人机挑战页，已拒绝静默关闭；先 wait_clear 等待通过，或显式 force=true 强制关闭。",
+            )
+        captcha = info.get("captcha") or []
+        if captcha:
+            return result(
+                True, "challenge", "human_verification",
+                {"widgets": captcha},
+                {"action": "wait_or_solve_captcha", "params": {"family": captcha[0]},
+                 "why": "页面存在可见验证码/人机验证，先完成或绕过后再关闭"},
+                f"页面仍有可见验证码（{captcha[0]}），已拒绝静默关闭；完成验证后再 close，或显式 force=true。",
+            )
+        hold = info.get("hold") or ""
+        if hold:
+            return result(
+                True, "challenge", "press_and_hold",
+                {"widget": "press_and_hold", "label": hold},
+                {"action": "hold", "params": {"duration_ms": 5000},
+                 "why": "页面有长按类人机验证，先完成长按再关闭"},
+                "页面停在长按类人机验证，已拒绝静默关闭；完成验证后再 close，或显式 force=true。",
+            )
+        if info.get("busy"):
+            return result(
+                True, "submitting", "aria_busy",
+                {"busy_text": info.get("busy_text") or ""},
+                {"action": "wait_and_observe", "params": {"seconds": 2},
+                 "why": "页面标记 aria-busy=true，说明正在提交/处理中"},
+                "页面正在提交/处理中（aria-busy=true），已拒绝静默关闭；等待完成后再 close，或显式 force=true。",
+            )
+        # 最近仍未完成的请求：只把 document 导航或写请求（POST/PUT/PATCH/DELETE）当作阶段信号，避免 GET 轮询误伤。
+        pending = []
+        try:
+            rel_now = time.time() - self.opened_at
+            for e in list(self.net)[-200:]:
+                if e.get("status") is not None or e.get("failed"):
+                    continue
+                age = rel_now - float(e.get("at") or 0)
+                rt = (e.get("resource_type") or "").lower()
+                method = (e.get("method") or "").upper()
+                if age <= 3.0 and (rt == "document" or method in ("POST", "PUT", "PATCH", "DELETE")):
+                    pending.append({"method": method, "resource_type": rt,
+                                    "url": (e.get("url") or "")[:180], "age_s": round(age, 1)})
+        except Exception:
+            pending = []
+        loading = info.get("ready") == "loading"
+        if info.get("ready") == "loading" or pending:
+            phase = "submitting" if any(p.get("method") in ("POST", "PUT", "PATCH", "DELETE") for p in pending) else "navigating"
+            return result(
+                True, phase, "document_loading" if loading and not pending else "pending_request",
+                {"ready": info.get("ready") or "", "pending_requests": pending[:3]},
+                {"action": "wait_for_load_state", "params": {"state": "domcontentloaded", "timeout_ms": 5000},
+                 "why": "页面正在跳转/提交请求，等新页面或响应完成后再关闭"},
+                f"会话正在{'提交' if phase == 'submitting' else '跳转/加载'}（{info.get('ready') or 'pending request'}），已拒绝静默关闭；等待稳定后再 close，或显式 force=true。",
+            )
+        if getattr(self, "_pending_downloads", None):
+            return result(
+                True, "downloading", "download_in_progress",
+                {"pending_downloads": len(self._pending_downloads)},
+                {"action": "downloads", "params": {"wait_seconds": 10},
+                 "why": "还有下载任务在落盘，等待完成后再关闭"},
+                "会话还有下载任务未完成，已拒绝静默关闭；先等待 downloads 落盘，或显式 force=true。",
+            )
+        return result(False, "idle", "none", {}, None, "")
+
+    async def wait_clear(self, timeout=25, interval=2.0):
+        """等待反爬/人机挑战页自动通过（最多 timeout 秒）。用于取代「盲目循环刷新」：
+        轮询 challenge_probe 直到页面离开挑战态；超时返回 cleared=false + 下一步建议。"""
+        timeout = max(1.0, min(float(timeout or 25), 120.0))
+        interval = max(0.5, min(float(interval or 2.0), 10.0))
+        t0 = time.perf_counter()
+        ch = await self.challenge_probe()
+        if ch is None:
+            return {"ok": True, "cleared": True, "waited_s": 0.0, "polls": 0,
+                    "url": self.page.url, "title": await self._safe_title(),
+                    "note": "当前页面没有检测到挑战页特征"}
+        polls = 0
+        while True:
+            elapsed = time.perf_counter() - t0
+            if elapsed >= timeout:
+                return {"ok": True, "cleared": False, "waited_s": round(elapsed, 1), "polls": polls,
+                        "challenge": ch, "url": self.page.url, "title": await self._safe_title(),
+                        "hint": "超时仍未通过：不要再在同一 profile 上刷新/重试。直接新建干净 profile 重新 open（如 bk open <新profile> --url ...），"
+                                "新身份通常 10 秒左右自动通过，之后重新登录一次即可。"}
+            await asyncio.sleep(min(interval, max(0.05, timeout - elapsed)))
+            polls += 1
+            ch = await self.challenge_probe()
+            if ch is None:
+                return {"ok": True, "cleared": True, "waited_s": round(time.perf_counter() - t0, 1), "polls": polls,
+                        "url": self.page.url, "title": await self._safe_title()}
+
+    async def text(self, max_chars=8000):
+        t = await self.page.evaluate("() => document.body ? document.body.innerText : ''")
+        return {"ok": True, "url": self.page.url, "title": await self._safe_title(),
+                "text": (t or "").strip()[: int(max_chars)], "truncated": len(t or "") > int(max_chars)}
+
+    async def eval_main(self, expression):
+        """在页面主世界执行 JS（Chromium 走 CDP Runtime.evaluate；其余引擎退回 page.evaluate）。"""
+        try:
+            if self.engine_kind == "chromium":
+                cdp = await self.ctx.new_cdp_session(self.page)
+                try:
+                    r = await cdp.send("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True})
+                    if r.get("exceptionDetails"):
+                        return {"ok": False, "error": str(r.get("exceptionDetails"))[:500]}
+                    return {"ok": True, "result": (r.get("result") or {}).get("value")}
+                finally:
+                    try:
+                        await cdp.detach()
+                    except Exception:
+                        pass
+            res = await self.page.evaluate(expression)
+            return {"ok": True, "result": res}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    async def eval(self, script):
+        try:
+            res = await self.page.evaluate(script)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{type(exc).__name__}: {exc}"
+            low = msg.lower()
+            syntax_like = any(k in low for k in (
+                "syntaxerror", "missing )", "unexpected token", "unexpected end", "expected expression",
+                "missing }", "missing ;", "unterminated", "invalid or unexpected token", "unexpected identifier"))
+            out = {"ok": False, "error": msg[:800]}
+            if syntax_like:
+                out["hint"] = ("页面报 JS 语法错误：在 Windows 下经 PowerShell → bk.cmd（.cmd 包装）裸传脚本时，"
+                               "括号 / 竖线 / & / > 等字符可能被吞掉或截断。把脚本存成 .js 文件后改用："
+                               "bk eval -p <profile> --file 脚本.js（或 --file - 从 stdin 读，PowerShell 用 here-string 管道）。"
+                               "脚本须是表达式形式，如 () => ({...}) 或 async () => {...}。")
+            return out
+        try:
+            json.dumps(res, ensure_ascii=False)
+        except Exception:
+            res = str(res)
+        return {"ok": True, "result": res}
+
+    async def _attach_captcha_alert(self, res, auto=True):
+        """v1.6.3：给动作返回体挂 captcha_alert（发现验证码就报警 + 图片码自动走打码池识别回填），
+        让 Agent 在返回值里一眼看到、不用自己想起来，也别徒手手搓。出错一律吞掉，不影响主流程。"""
+        try:
+            from . import captcha as _captcha
+            alert = await _captcha.auto_handle(self) if auto else None
+        except Exception:
+            alert = None
+        if not alert or not isinstance(res, dict):
+            return res
+        res["captcha_alert"] = alert
+        st = alert.get("status")
+        if st == "auto_solved":
+            add = (f"【验证码已自动处理】页面有图片验证码，打码池（{alert.get('provider')}）识别为「{alert.get('text')}」"
+                   f"并已填入输入框，直接继续提交即可。")
+        elif st == "auto_solved_previously":
+            add = (f"【验证码已自动处理过】该图片验证码本会话已识别为「{alert.get('text')}」并填入，直接继续提交；"
+                   f"若提示验证码错误就先换图再 snap。")
+        elif alert.get("next_cmd"):
+            add = (f"【检测到验证码 {alert.get('type')}】禁止自己截图读字/手算/手点，立刻执行：{alert.get('next_cmd')}"
+                   f"（详见 captcha_alert）")
+        else:
+            add = ""
+        if add:
+            res["hint"] = (str(res.get("hint")) + " ｜ " + add) if res.get("hint") else add
+        return res
+
+    async def captcha(self, action="scan", **kwargs):
+        """验证码：scan / solve / image，实现见 captcha.py（调用 tools/chaojiying + tools/yescaptcha）。"""
+        from . import captcha as _captcha
+        return await _captcha.captcha_action(self, action=action, **kwargs)
+
+    async def screenshot(self, path=None, full_page=False):
+        if path:
+            p = Path(path)
+            if not p.is_absolute():
+                p = paths.ROOT / p
+        else:
+            paths.ensure_dirs()
+            p = paths.SHOTS_DIR / f"{self.profile}-{time.strftime('%Y%m%d-%H%M%S')}.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        await self.page.screenshot(path=str(p), full_page=bool(full_page))
+        return {"ok": True, "path": str(p)}
+
+    async def tabs(self, action="list", index=0, url=None):
+        action = (action or "list").lower()
+        pages = self.ctx.pages
+        if action == "list":
+            out = []
+            for i, p in enumerate(pages):
+                out.append({"index": i, "url": p.url, "title": await self._safe_title(p), "active": p is self.page})
+            return {"ok": True, "tabs": out}
+        if action == "new":
+            np = await self.ctx.new_page()
+            self._attach_page(np)
+            self.page = np
+            if url:
+                await np.goto(url, wait_until="domcontentloaded", timeout=45000)
+            return {"ok": True, "new_tab_index": len(self.ctx.pages) - 1, "url": self.page.url, "title": await self._safe_title()}
+        if action == "switch":
+            idx = int(index)
+            if idx < 0 or idx >= len(pages):
+                raise IndexError(f"tab index {idx} 超出范围（共 {len(pages)} 个标签页）")
+            self.page = pages[idx]
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            return {"ok": True, "active_index": idx, "url": self.page.url, "title": await self._safe_title()}
+        if action == "close":
+            idx = int(index)
+            if idx < 0 or idx >= len(pages):
+                raise IndexError(f"tab index {idx} 超出范围（共 {len(pages)} 个标签页）")
+            target = pages[idx]
+            was_active = target is self.page
+            await target.close()
+            if not self.ctx.pages:
+                await self.ctx.new_page()
+            if was_active or self.page not in self.ctx.pages:
+                self.page = self.ctx.pages[0]
+            return {"ok": True, "closed_index": idx, "remaining": len(self.ctx.pages), "url": self.page.url}
+        raise ValueError("tabs action 只能是 list / new / switch / close")
+
+    async def history(self, action):
+        if action == "back":
+            await self.page.go_back(wait_until="domcontentloaded", timeout=45000)
+        elif action == "forward":
+            await self.page.go_forward(wait_until="domcontentloaded", timeout=45000)
+        elif action == "reload":
+            await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+        await asyncio.sleep(0.2)
+        return {"ok": True, "action": action, "url": self.page.url, "title": await self._safe_title()}
+
+    # ---------- Cookie ----------
+    async def cookies(self, cookie_action="get", urls=None, cookies=None, name=None, value=None,
+                      url=None, domain=None, path=None, http_only=None, secure=None, same_site=None):
+        act = str(cookie_action or "get").lower()
+        if act == "get":
+            if urls:
+                hrefs = [urls] if isinstance(urls, str) else list(urls)
+                cs = await self.ctx.cookies(hrefs)
+            else:
+                cs = await self.ctx.cookies()
+            return {"ok": True, "count": len(cs), "cookies": cs}
+        if act == "set":
+            items = cookies if cookies else []
+            if isinstance(items, dict):
+                items = [items]
+            if not items and name is not None:
+                c = {"name": str(name), "value": "" if value is None else str(value)}
+                if url:
+                    c["url"] = url
+                elif domain:
+                    c["domain"] = domain
+                    c["path"] = path or "/"
+                if path and "path" not in c:
+                    c["path"] = path
+                if http_only is not None:
+                    c["httpOnly"] = bool(http_only)
+                if secure is not None:
+                    c["secure"] = bool(secure)
+                if same_site:
+                    c["sameSite"] = same_site
+                items = [c]
+            if not items:
+                raise ValueError("cookies set 需要 name/value（配 url 或 domain），或 cookies 数组")
+            sanitized = [state._sanitize_cookie(c) for c in items if isinstance(c, dict) and c.get("name")]
+            if not sanitized:
+                raise ValueError("cookies 数组里没有合法条目（每条至少要有 name/value 及 url 或 domain）")
+            try:
+                await self.ctx.add_cookies(sanitized)
+                added = len(sanitized)
+            except Exception:
+                added = 0
+                for c in sanitized:
+                    try:
+                        await self.ctx.add_cookies([c])
+                        added += 1
+                    except Exception:
+                        pass
+            return {"ok": True, "added": added, "requested": len(sanitized)}
+        if act == "clear":
+            await self.ctx.clear_cookies()
+            return {"ok": True, "cleared": True}
+        raise ValueError("cookies action 只能是 get / set / clear")
+
+    # ---------- 登录态导出/导入 ----------
+    async def export_state(self, path=None):
+        return await state.export_state(self.ctx, self.profile, path)
+
+    async def import_state(self, path):
+        return await state.import_state(self.ctx, path)
+
+    async def export_cookies(self, path=None, fmt="netscape"):
+        return await state.export_cookies(self.ctx, self.profile, path, fmt)
+
+    async def close(self):
+        for t in list(self._pending_downloads):
+            try:
+                t.cancel()
+            except Exception:
+                pass
+        for t in list(self._tasks):
+            try:
+                t.cancel()
+            except Exception:
+                pass
+        return await self.handle.close()
+
+
+async def open_session(profile_name, url=None, engine=None, headless=None, proxy_override=None, fallback_override=None):
+    cfg = get_profile(profile_name)
+    engine_kind = engine or cfg.get("engine") or "camoufox"
+    hl = bool(cfg.get("headless", False)) if headless is None else bool(headless)
+    raw_fb = cfg.get("fallback", "off") if fallback_override is None else fallback_override
+    if raw_fb not in ("off", "dallas"):
+        raise ValueError("fallback 只能是 off 或 dallas")
+    fb = normalize_fallback(raw_fb)  # 全局策略当前强制 off
+    entry, mode = select_proxy(profile_name, cfg, forced=proxy_override)
+    proxy_dict = parse_proxy_url(entry["url"]) if entry else None
+    profile_data_dir = paths.PROFILES_DIR / profile_name
+    handle = await open_engine(profile_name, cfg, engine_kind, proxy_dict, hl, profile_data_dir, proxy_entry=entry)
+    s = Session(profile_name, engine_kind, handle, entry, mode, profile_data_dir, headless=hl, fallback=fb)
+    await s.init()
+    if url:
+        try:
+            await s.goto(url)
+        except Exception:
+            try:
+                await s.close()
+            except Exception:
+                pass
+            raise
+    return s

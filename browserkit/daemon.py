@@ -1,0 +1,677 @@
+"""browserkit 守护进程：常驻持有浏览器会话，向 CLI / MCP / 其他 Agent 提供本地 HTTP API（仅 127.0.0.1）。
+
+路由：
+  GET  /health            健康检查
+  GET  /sessions          当前会话列表
+  POST /open              打开（或复用）会话 {profile, url?, engine?, headless?, proxy?}
+  POST /close             关闭会话 {profile}
+  POST /action            执行动作 {profile, action, ...params}
+  POST /shutdown          关闭守护进程（会先关闭所有浏览器）
+
+1.1.0：单实例保护（端口已有同服务则直接退出）、打开/关闭串行锁、会话存活检测（崩溃/被关返回 SESSION_DEAD）、
+可选空闲回收（--idle-ttl / 环境变量 BK_IDLE_TTL，单位秒，0=关闭）。
+"""
+import argparse
+import asyncio
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+warnings.filterwarnings("ignore")
+
+if __package__ in (None, ""):
+    # 支持 `python -m browserkit.daemon` 以及直接脚本运行
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from browserkit import __version__, paths, runtime  # noqa: E402
+from browserkit.session import open_session  # noqa: E402
+from browserkit.config import normalize_fallback  # noqa: E402
+from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
+from browserkit.agent.contract import enrich_failure, exception_guidance  # noqa: E402
+
+SESSIONS = {}
+LOOP = None
+STOP_EVENT = None
+CTRL_LOCK = None
+IDLE_TTL = 0
+START_TIME = time.time()
+
+# v1.7：每回合都推进时钟/检测环境变更的动作集合；刹车期间只放行 ack / close / inject / info
+_CLOCK_ACTIONS = {
+    "goto", "snapshot", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
+    "press", "scroll", "eval", "text", "screenshot", "tabs", "back", "forward", "reload", "wait", "wait_clear",
+    "challenge", "phase", "info", "captcha", "cookies", "downloads", "netlog", "dialog", "ax", "adapt",
+}
+_PAUSE_ALLOW = {"ack", "close", "inject", "info"}
+
+
+def _alive(s):
+    try:
+        return bool(s.alive())
+    except Exception:
+        return False
+
+
+async def _handle_inject(s, p):
+    """v1.7 暂存注入管理（stage/list/drop/clear）——只改内存，不碰浏览器、不发请求。"""
+    sub = p.get("inject_action") or "stage"
+    url = p.get("url") or (s.page.url if s.page is not None else None)
+    if sub == "list":
+        return {"ok": True, "profile": s.profile, "staged": s.rt.staged_view()}
+    if sub == "drop":
+        st = s.rt.staged
+        if not st:
+            return {"ok": True, "profile": s.profile, "staged": None, "note": "当前没有暂存注入"}
+        idx = p.get("index")
+        if idx is not None:
+            try:
+                idx = int(idx)
+            except Exception:
+                idx = 0
+            ops = st.get("ops") or []
+            if idx < 0:
+                idx = len(ops) + idx
+            if 0 <= idx < len(ops):
+                ops.pop(idx)
+            st["ops"] = ops
+            if not ops:
+                s.rt.staged = None
+        return {"ok": True, "profile": s.profile, "staged": s.rt.staged_view()}
+    if sub == "clear":
+        s.rt.staged = None
+        return {"ok": True, "profile": s.profile, "staged": None}
+    ops = []
+    for name, value in (p.get("cookies") or {}).items():
+        op = {"op": "cookie", "name": name, "value": value}
+        if p.get("domain"):
+            op["domain"] = p["domain"]
+        elif p.get("cookie_url"):
+            op["url"] = p["cookie_url"]
+        ops.append(op)
+    for k, v in (p.get("storage") or {}).items():
+        ops.append({"op": "storage", "key": k, "value": v})
+    for sc in (p.get("init_scripts") or []):
+        if sc:
+            ops.append({"op": "init_script", "script": sc})
+    if not ops:
+        return enrich_failure({"ok": False, "code": "NOTHING_TO_STAGE", "error": "至少提供一个 --cookie / --storage / --init-script",
+                               "hint": "例：bk inject stage -p P --cookie sid=env:MY_SID --storage theme=dark",
+                               "next_action": {"action": "inject", "params": {"profile": s.profile, "inject_action": "stage"}}})
+    st = s.rt.stage(ops, url=url)
+    return {"ok": True, "profile": s.profile, "staged": s.rt.staged_view(), "staged_id": st["id"],
+            "note": "已暂存（尚未写入浏览器）；下一次动作（click/fill/type/goto/…）会自动带上并原子应用，回执里出现 applied。"}
+
+
+async def _prepare_action(s, action, payload):
+    """每回合统一入口：推进时钟 → 检测环境变更（critical 即刹车）→ 应用暂存注入 → 注入页面时钟。
+    返回 (ctx, blocked)：blocked 非空时直接把它作为回执返回，绝不执行动作、不发任何请求。"""
+    rt = s.rt
+    clock = rt.tick(s, action)
+    rt.check_env(s)
+    extra = {}
+    if rt.paused and action not in _PAUSE_ALLOW:
+        return {"clock": clock}, {
+            "ok": False, "code": "HALTED_ENV_CHANGED", "profile": s.profile, "action": action, "blocked": True,
+            "paused": dict(rt.paused),
+            "changes": rt.drain(),
+            "session_clock": clock,
+            "retryable": False,
+            "next_action": {"action": "ack", "params": {"profile": s.profile}},
+            "hint": (f"会话运行环境中途发生关键变更（{rt.paused.get('reason')}: {rt.paused.get('from')} → {rt.paused.get('to')}），"
+                     "已自动暂停：本次动作未执行、未发出任何请求。确认按当前环境继续：bk ack -p " + str(s.profile) +
+                     "；要恢复原身份/出口：bk close -p " + str(s.profile) + " 后重新 open。"),
+        }
+    if rt.staged and action in _CLOCK_ACTIONS and action not in ("ack",):
+        applied = await runtime.apply_staged(s)
+        if applied:
+            extra["applied"] = applied
+    await runtime.inject_clock(s)
+    ch = rt.drain()
+    if ch:
+        extra["changes"] = ch
+    return {"clock": clock, "extra": extra}, None
+
+
+def _decorate(s, res, ctx):
+    if not isinstance(res, dict) or not ctx:
+        return res
+    extra = ctx.get("extra") or {}
+    for k, v in extra.items():
+        if v is not None:
+            res[k] = v
+    if ctx.get("clock") is not None:
+        res["session_clock"] = ctx["clock"]
+    elif hasattr(s, "rt"):
+        try:
+            res.setdefault("session_clock", s.rt.clock_view())
+        except Exception:
+            pass
+    return res
+
+
+async def handle_open(payload):
+    profile = payload.get("profile") or "default"
+    url = payload.get("url")
+    async with CTRL_LOCK:
+        s = SESSIONS.get(profile)
+        if s is not None and not _alive(s):
+            SESSIONS.pop(profile, None)
+            try:
+                await s.close()
+            except Exception:
+                pass
+            s = None
+        if s is not None:
+            s.last_used = time.time()
+            if payload.get("fallback") in ("off", "dallas"):
+                s.fallback = normalize_fallback(payload["fallback"])  # 当前全局强制 off（IP 回退自动关闭）
+            s.ensure_live_page()
+            if url:
+                await s.goto(url)
+            snap = await s.snapshot()
+            s.rt.tick(s, "open")
+            s.rt.note_action("open")
+            s.rt.check_env(s)
+            if url and s.page is not None:
+                s.rt.note_nav(s.page.url)
+            await runtime.inject_clock(s)
+            snap["session_clock"] = s.rt.clock_view()
+            ch = s.rt.drain()
+            if ch:
+                snap["changes"] = ch
+            return {"ok": True, "already_open": True, **s.info(), **snap}
+        try:
+            s = await open_session(profile, url=url, engine=payload.get("engine"),
+                                   headless=payload.get("headless"), proxy_override=payload.get("proxy"),
+                                   fallback_override=payload.get("fallback"))
+        except Exception as e:  # noqa: BLE001
+            return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
+                                   "error": f"{type(e).__name__}: {e}",
+                                   "hint": "可运行 bk doctor 检查引擎 / 内核 / Chrome / 指纹模型"})
+        SESSIONS[profile] = s
+        s.last_used = time.time()
+        try:
+            snap = await s.snapshot()
+        except Exception as e:  # noqa: BLE001
+            SESSIONS.pop(profile, None)
+            try:
+                await s.close()
+            except Exception:
+                pass
+            return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
+                                   "error": f"{type(e).__name__}: {e}",
+                                   "hint": "浏览器已启动但首屏 snapshot 失败：运行 bk doctor 并在 open 后重试 snapshot；若页面卡死可 force close 后重开。"})
+        s.rt.tick(s, "open")
+        s.rt.note_action("open")
+        s.rt.check_env(s)
+        if s.page is not None:
+            s.rt.note_nav(s.page.url)
+        await runtime.inject_clock(s)
+        snap["session_clock"] = s.rt.clock_view()
+        ch = s.rt.drain()
+        if ch:
+            snap["changes"] = ch
+        return {"ok": True, "already_open": False, **s.info(), **snap}
+
+
+async def handle_close(payload):
+    profile = payload.get("profile") or "default"
+    force = bool(payload.get("force"))
+    async with CTRL_LOCK:
+        s = SESSIONS.get(profile)
+        if s is None:
+            return {"ok": True, "profile": profile, "note": "该 profile 当前未打开"}
+        async with s.lock:
+            if not force and _alive(s):
+                try:
+                    phase = await s.phase_probe()
+                except Exception:
+                    phase = {"active": False, "phase": "idle", "reason": "probe_failed"}
+                if phase.get("active"):
+                    return enrich_failure({
+                        "ok": False,
+                        "code": "SESSION_PENDING",
+                        "profile": profile,
+                        "closed": False,
+                        "phase": phase.get("phase"),
+                        "phase_state": phase,
+                        "error": (f"会话仍在 {phase.get('phase')} 阶段（{phase.get('reason')}），已拒绝静默关闭"),
+                        "next_action": phase.get("next_action"),
+                        "hint": phase.get("hint"),
+                        "can_force": True,
+                    })
+            SESSIONS.pop(profile, None)
+            errs = await s.close()
+            return {"ok": True, "profile": profile, "closed": True, "warnings": errs or None}
+
+
+async def _dispatch(s, action, p):
+    if action == "goto":
+        return await s.goto(p["url"], wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
+                            challenge_wait=p.get("challenge_wait", 12.0))
+    if action == "snapshot":
+        res = await s.snapshot(max_refs=p.get("max_refs", 150), max_text=p.get("max_text", 4000),
+                               include_text=p.get("include_text", True), include_frames=p.get("include_frames", True))
+        if p.get("ax"):
+            try:
+                ax = await s.ax(max_nodes=p.get("max_ax_nodes", 80))
+                res["ax"] = ax
+            except Exception as e:  # noqa: BLE001
+                res["ax"] = {"ok": False, "code": "AX_FAILED", "error": f"{type(e).__name__}: {e}"[:160]}
+        return res
+    if action == "ax":
+        return await s.ax(max_nodes=p.get("max_nodes", 200))
+    if action == "adapt":
+        return await _handle_adapt(s, p)
+    if action == "click":
+        return await s.click(p["target"], button=p.get("button", "left"), click_count=p.get("click_count", 1), timeout=p.get("timeout", 15000))
+    if action == "hover":
+        return await s.hover(p["target"], timeout=p.get("timeout", 15000))
+    if action == "hold":
+        return await s.hold(p["target"], hold_ms=p.get("hold_ms", p.get("ms", 5000)),
+                            button=p.get("button", "left"), jitter=p.get("jitter", True),
+                            timeout=p.get("timeout", 15000))
+    if action in ("drag", "drag_to"):
+        return await s.drag(
+            p.get("target") or p.get("from_target"), p.get("to_target") or p.get("dest_target"),
+            to_x=p.get("to_x"), to_y=p.get("to_y"), from_x=p.get("from_x"), from_y=p.get("from_y"),
+            dx=p.get("dx"), dy=p.get("dy"), steps=p.get("steps"), duration_ms=p.get("duration_ms"),
+            button=p.get("button", "left"), jitter=p.get("jitter", True),
+            timeout=p.get("timeout", 15000),
+        )
+    if action == "phase":
+        return {"ok": True, **await s.phase_probe()}
+    if action == "fill":
+        return await s.fill(p["target"], p["value"], timeout=p.get("timeout", 15000))
+    if action == "type":
+        return await s.type(p["target"], p["text"], timeout=p.get("timeout", 15000))
+    if action == "select":
+        values = p.get("values")
+        if values is None and p.get("value") is not None:
+            values = [p.get("value")]
+        return await s.select(p["target"], values=values, label=p.get("label"), index=p.get("index"),
+                              timeout=p.get("timeout", 15000))
+    if action == "upload":
+        files = p.get("files")
+        if files is None and p.get("path") is not None:
+            files = [p.get("path")]
+        return await s.upload(p["target"], files or [], timeout=p.get("timeout", 15000))
+    if action == "dialog":
+        return s.dialog_config(mode=p.get("mode"), prompt_text=p.get("prompt_text"), clear=bool(p.get("clear")))
+    if action == "downloads":
+        return await s.get_downloads(wait_seconds=p.get("wait_seconds", 0))
+    if action == "netlog":
+        return s.netlog(limit=p.get("limit", 100), filter=p.get("filter"), resource_type=p.get("resource_type"),
+                        clear=bool(p.get("clear")))
+    if action == "cookies":
+        return await s.cookies(cookie_action=p.get("cookie_action", "get"), urls=p.get("urls"), cookies=p.get("cookies"),
+                               name=p.get("name"), value=p.get("value"), url=p.get("url"), domain=p.get("domain"),
+                               path=p.get("path"), http_only=p.get("http_only"), secure=p.get("secure"),
+                               same_site=p.get("same_site"))
+    if action == "press":
+        return await s.press(p["key"])
+    if action == "scroll":
+        return await s.scroll(p.get("direction", "down"), p.get("amount", 600))
+    if action == "wait":
+        return await s.wait(seconds=p.get("seconds"), selector=p.get("selector"), text=p.get("text"), timeout=p.get("timeout", 30000))
+    if action == "wait_clear":
+        return await s.wait_clear(timeout=p.get("timeout", 25), interval=p.get("interval", 2.0))
+    if action == "challenge":
+        ch = await s.challenge_probe()
+        return {"ok": True, "challenge": ch, "url": s.page.url, "title": await s._safe_title(),
+                **({"hint": "页面停在反爬/人机挑战页，可用 wait_clear 等它自动通过"} if ch else {})}
+    if action == "text":
+        return await s.text(max_chars=p.get("max_chars", 8000))
+    if action == "eval":
+        return await s.eval(p["script"])
+    if action == "screenshot":
+        return await s.screenshot(path=p.get("path"), full_page=p.get("full_page", False))
+    if action == "tabs":
+        return await s.tabs(action=p.get("tab_action", "list"), index=p.get("index", 0), url=p.get("url"))
+    if action in ("back", "forward", "reload"):
+        return await s.history(action)
+    if action == "export_state":
+        return await s.export_state(p.get("path"))
+    if action == "import_state":
+        return await s.import_state(p["path"])
+    if action == "export_cookies":
+        return await s.export_cookies(p.get("path"), p.get("format", "netscape"))
+    if action == "captcha":
+        return await s.captcha(
+            action=p.get("action_kind", "scan"), captcha_type=p.get("captcha_type"),
+            sitekey=p.get("sitekey"), url=p.get("url"), page_action=p.get("page_action"),
+            invisible=p.get("invisible"), proxy=p.get("proxy"), task_type=p.get("task_type"),
+            timeout=p.get("timeout", 170), no_inject=bool(p.get("no_inject")),
+            provider=p.get("provider") or "auto", kind=p.get("kind"),
+            target=p.get("target"), fill_target=p.get("fill_target"))
+    if action == "info":
+        return {"ok": True, **s.info(), "url": s.page.url, "title": await s._safe_title()}
+    raise ValueError(f"未知 action: {action}")
+
+
+async def _handle_adapt(s, p):
+    """v1.7 Scrapling 自适应定位：save（存元素特征）/ relocate（按特征找回元素）。"""
+    sub = p.get("adapt_action") or "relocate"
+    selector = p.get("selector")
+    if not selector:
+        return enrich_failure({"ok": False, "code": "MISSING_SELECTOR", "error": "adapt 需要 selector（如 '#login-btn' 或 'css=#login-btn'）",
+                               "hint": "例：bk adapt save -p P '#login-btn'；bk adapt relocate -p P '#login-btn'",
+                               "next_action": {"action": "adapt", "params": {"profile": s.profile, "adapt_action": "save", "selector": "#old"}}})
+    ident = p.get("identifier")
+    if sub == "save":
+        r = await s.adaptive_save(selector, identifier=ident)
+        if r.get("ok"):
+            r.update({"saved": True, "identifier": ident or selector, "profile": s.profile,
+                      "hint": f"已保存 {selector} 的元素特征到 data/adaptive.db；页面改版导致旧选择器 0 命中时，click/fill/type 会自动按特征重定位，回执带 adaptive 字段。"})
+        return r
+    r = await s.adaptive_relocate(selector, identifier=ident, percentage=p.get("percentage", 30))
+    if r.get("ok"):
+        items = r.get("items") or []
+        top = items[0] if items else None
+        r["ok"] = bool(top)
+        if top:
+            r["css"] = top.get("css")
+            r["xpath"] = top.get("xpath")
+            r["confidence"] = "high" if len(items) == 1 else "medium"
+            r["hint"] = (f"按元素特征重定位到 <{top.get('tag')}>（css={top.get('css')}）；"
+                         + ("唯一候选可直接用。" if len(items) == 1 else f"有 {len(items)} 个候选，先用 bk snap 核对再操作（低把握时不要自动点）。"))
+            r["next_action"] = {"action": "click", "params": {"profile": s.profile, "target": "css=" + str(top.get("css"))}}
+        else:
+            r["code"] = "ADAPTIVE_NO_MATCH"
+            r["hint"] = "自适应也未找到相似元素：页面可能大改版，或该选择器从未 bk adapt save 过。"
+            r["next_action"] = {"action": "snapshot", "params": {"profile": s.profile}}
+    elif r.get("code") == "ADAPTIVE_FAILED" and not r.get("hint"):
+        r["hint"] = "自适应重定位子进程失败（Scrapling 异常/超时）；可重试或改用 snap 的 ref。"
+    return r
+
+
+async def handle_action(payload):
+    profile = payload.get("profile") or "default"
+    action = payload.pop("action", None) or "snapshot"
+    payload.pop("profile", None)
+    s = SESSIONS.get(profile)
+    if s is None:
+        return enrich_failure({"ok": False, "code": "NOT_OPEN", "profile": profile,
+                "error": f"profile '{profile}' 未打开，请先 open / browser_open。当前已打开: {list(SESSIONS.keys()) or '(无)'}"})
+    if action == "close":
+        # 在拿 s.lock 之前走 handle_close（其内部会拿 CTRL_LOCK → s.lock，避免锁顺序反转）
+        payload["profile"] = profile
+        return await handle_close(payload)
+    async with s.lock:
+        if SESSIONS.get(profile) is not s:
+            return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
+                    "error": "会话已被关闭或替换，请重新 open / browser_open 后再操作"})
+        if not _alive(s):
+            SESSIONS.pop(profile, None)
+            try:
+                await s.close()
+            except Exception:
+                pass
+            return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
+                    "error": "浏览器会话已断开（窗口被关闭或进程崩溃）。请重新 open / browser_open 后再操作"})
+        s.ensure_live_page()
+        s.last_used = time.time()
+        rt = s.rt
+        # ack：确认环境变更、解除刹车并刷新基线（不算发请求）
+        if action == "ack":
+            clock = rt.tick(s, "ack")
+            rt.check_env(s)
+            changes = rt.drain()
+            was = dict(rt.paused) if rt.paused else None
+            rt.resume(s)
+            res = {"ok": True, "profile": profile, "acknowledged": True, "was_paused": bool(was), "paused": was,
+                   "resumed": True, "session_clock": clock,
+                   "note": "已确认当前环境并恢复会话；之前被拦截的动作没有执行，需要的话重新发一次。要恢复原身份/出口：把 profile 配置改回后 bk close 再 open。"}
+            if changes:
+                res["changes"] = changes
+            return res
+        # inject：暂存注入只改内存，刹车期间也允许
+        if action == "inject":
+            clock = rt.tick(s, "inject")
+            rt.check_env(s)
+            res = await _handle_inject(s, payload)
+            ch = rt.drain()
+            if ch:
+                res["changes"] = ch
+            res["session_clock"] = clock
+            return res
+        ctx, blocked = await _prepare_action(s, action, payload)
+        if blocked:
+            return blocked
+        error = None
+        try:
+            res = await _dispatch(s, action, payload)
+        except Exception as e:  # noqa: BLE001
+            error = e
+            res = None
+        if action in ("goto", "back", "forward", "reload", "tabs") and s.page is not None:
+            try:
+                rt.note_nav(s.page.url)
+            except Exception:
+                pass
+        rt.note_action(action, payload.get("target") or payload.get("url") or payload.get("selector"))
+        if action in ("goto", "back", "forward", "reload", "snapshot", "tabs"):
+            await runtime.inject_clock(s)
+        if error is not None:
+            raise error
+        return _decorate(s, res, ctx)
+
+
+async def handle_v1(kind, payload):
+    """Agent Protocol v1：/v1/observe /v1/candidates /v1/act /v1/state。"""
+    profile = payload.get("profile") or "default"
+    payload = dict(payload)
+    payload.pop("profile", None)
+    s = SESSIONS.get(profile)
+    if s is None:
+        return {"schema_version": "agent-browser/v1", "status": "stale", "ok": False,
+                "code": "NOT_OPEN",
+                "error": {"code": "NOT_OPEN", "message": f"profile '{profile}' 未打开，请先 open"},
+                "sessions": list(SESSIONS.keys())}
+    async with s.lock:
+        if not _alive(s):
+            SESSIONS.pop(profile, None)
+            try:
+                await s.close()
+            except Exception:
+                pass
+            return {"schema_version": "agent-browser/v1", "status": "stale", "ok": False,
+                    "code": "SESSION_DEAD",
+                    "error": {"code": "SESSION_DEAD", "message": "浏览器会话已断开，请重新 open"}}
+        s.ensure_live_page()
+        s.last_used = time.time()
+        rt = s.rt
+        clock = rt.tick(s, "v1_" + kind)
+        rt.check_env(s)
+        if rt.paused and kind in ("act", "observe", "candidates"):
+            return {"schema_version": "agent-browser/v1", "status": "blocked", "ok": False,
+                    "code": "HALTED_ENV_CHANGED",
+                    "error": {"code": "HALTED_ENV_CHANGED",
+                              "message": "会话运行环境中途关键变更，已暂停；本次未执行、未发请求。确认后 bk ack 或 /action ack"},
+                    "paused": dict(rt.paused), "changes": rt.drain(), "session_clock": clock,
+                    "next_action": {"action": "ack", "params": {"profile": profile}}}
+        if kind == "observe":
+            res = await agent_observe(s, payload)
+        elif kind == "candidates":
+            res = await agent_candidates(s, payload)
+        elif kind == "act":
+            res = await agent_act(s, payload)
+        elif kind == "state":
+            res = await agent_state(s)
+        else:
+            raise ValueError(f"未知 v1 接口: {kind}")
+        if isinstance(res, dict):
+            ch = rt.drain()
+            if ch:
+                res.setdefault("changes", ch)
+            res.setdefault("session_clock", clock)
+        return res
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "browserkit/1.1"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # 静默访问日志
+        pass
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _run(self, coro, timeout=240):
+        fut = asyncio.run_coroutine_threadsafe(coro, LOOP)
+        return fut.result(timeout=timeout)
+
+    def do_GET(self):
+        if self.path.startswith("/health"):
+            self._send(200, {"ok": True, "service": "browserkit-daemon", "version": __version__,
+                             "pid": os.getpid(), "uptime_s": int(time.time() - START_TIME),
+                             "idle_ttl_s": IDLE_TTL, "sessions": list(SESSIONS.keys())})
+        elif self.path.startswith("/sessions"):
+            self._send(200, {"ok": True, "sessions": [s.info() for s in SESSIONS.values()]})
+        else:
+            self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        payload = self._body()
+        try:
+            if self.path.startswith("/open"):
+                res = self._run(handle_open(payload))
+            elif self.path.startswith("/close"):
+                res = self._run(handle_close(payload))
+            elif self.path.startswith("/action"):
+                res = self._run(handle_action(payload))
+            elif self.path.startswith("/v1/observe"):
+                res = self._run(handle_v1("observe", payload))
+            elif self.path.startswith("/v1/candidates"):
+                res = self._run(handle_v1("candidates", payload))
+            elif self.path.startswith("/v1/act"):
+                res = self._run(handle_v1("act", payload))
+            elif self.path.startswith("/v1/state"):
+                res = self._run(handle_v1("state", payload))
+            elif self.path.startswith("/shutdown"):
+                self._send(200, {"ok": True, "stopping": True})
+                threading.Thread(target=lambda: LOOP.call_soon_threadsafe(STOP_EVENT.set), daemon=True).start()
+                return
+            else:
+                return self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND",
+                                        "next_action": {"action": "health", "params": {}},
+                                        "hint": "检查请求路径：常用 /open /close /action /v1/observe /v1/act /v1/state"})
+            res = enrich_failure(res, context=self.path.split("?", 1)[0])
+            self._send(200, res)
+        except Exception as e:  # noqa: BLE001
+            out = exception_guidance(e, context=self.path.split("?", 1)[0])
+            out["trace"] = traceback.format_exc(limit=4)
+            self._send(200, out)
+
+
+def _already_running(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            return bool(data.get("ok") and data.get("service") == "browserkit-daemon")
+    except Exception:
+        return False
+
+
+async def _gc_loop(ttl):
+    interval = max(5.0, min(30.0, float(ttl) / 4.0))
+    while True:
+        await asyncio.sleep(interval)
+        now = time.time()
+        for name, s in list(SESSIONS.items()):
+            try:
+                if now - getattr(s, "last_used", now) <= ttl:
+                    continue
+                if s.lock.locked():
+                    continue
+                async with s.lock:
+                    if time.time() - getattr(s, "last_used", now) <= ttl:
+                        continue
+                    SESSIONS.pop(name, None)
+                    await s.close()
+                    print(f"[gc] idle session closed: {name}", flush=True)
+            except Exception:
+                pass
+
+
+def main(argv=None):
+    global LOOP, STOP_EVENT, CTRL_LOCK, IDLE_TTL
+    ap = argparse.ArgumentParser(prog="browserkit.daemon")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("BK_PORT", "8765")))
+    ap.add_argument("--idle-ttl", type=int, default=int(os.environ.get("BK_IDLE_TTL", "0")),
+                    help="空闲会话自动回收秒数（0=关闭）")
+    args = ap.parse_args(argv)
+
+    if _already_running(args.port):
+        print(f"browserkit daemon already running on port {args.port}; skip duplicate start", flush=True)
+        return
+
+    paths.ensure_dirs()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    LOOP = loop
+    STOP_EVENT = asyncio.Event()
+    CTRL_LOCK = asyncio.Lock()
+    IDLE_TTL = max(0, int(args.idle_ttl or 0))
+
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as e:
+        print(f"browserkit daemon cannot bind 127.0.0.1:{args.port}: {e}", flush=True)
+        return
+    httpd.daemon_threads = True
+    paths.PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    print(f"browserkit daemon listening on http://127.0.0.1:{args.port} (pid {os.getpid()}, idle_ttl={IDLE_TTL}s)", flush=True)
+
+    async def _wait_stop():
+        gc_task = asyncio.ensure_future(_gc_loop(IDLE_TTL)) if IDLE_TTL > 0 else None
+        await STOP_EVENT.wait()
+        if gc_task:
+            gc_task.cancel()
+        for name in list(SESSIONS.keys()):
+            try:
+                await handle_close({"profile": name})
+            except Exception:
+                pass
+
+    try:
+        loop.run_until_complete(_wait_stop())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        try:
+            paths.PID_FILE.unlink()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

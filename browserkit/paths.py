@@ -1,0 +1,20 @@
+"""统一路径定义。ROOT 即 browserkit 目录。"""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = ROOT / "config"
+DATA_DIR = ROOT / "data"
+PROFILES_DIR = DATA_DIR / "profiles"
+EXPORTS_DIR = DATA_DIR / "exports"
+SHOTS_DIR = DATA_DIR / "screenshots"
+DOWNLOADS_DIR = DATA_DIR / "downloads"
+LOGS_DIR = DATA_DIR / "logs"
+
+CONFIG_FILE = CONFIG_DIR / "profiles.json"
+PID_FILE = DATA_DIR / "daemon.pid"
+DAEMON_LOG = LOGS_DIR / "daemon.log"
+
+
+def ensure_dirs():
+    for d in (CONFIG_DIR, DATA_DIR, PROFILES_DIR, EXPORTS_DIR, SHOTS_DIR, DOWNLOADS_DIR, LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)

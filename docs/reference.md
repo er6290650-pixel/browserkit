@@ -1,0 +1,183 @@
+# browserkit 参考手册（完整命令 / MCP 工具 / REST）
+
+工具根目录：`<repo>\`（当前版本 1.6.4）
+
+## 1. CLI 命令（`bk.cmd`）
+
+所有动作命令输出 JSON；`-p/--profile` 放在子命令之后（默认 `default`；`status`/`sessions` 这类全局命令不接 `-p`）。`shot` 的 PATH 是位置参数（`bk.cmd shot out.png --full`），没有 `--path`。
+
+| 分类 | 命令 |
+|---|---|
+| 会话 | `open [profile] [--url URL] [--engine camoufox\|chromium] [--headed\|--headless] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--no-snapshot]`、`close [-p] [--force]`（验证/提交/跳转中默认拒绝静默关闭）、`phase [-p]`、`sessions`、`status`、`serve [--port N] [--idle-ttl 秒]`、`stop` |
+| 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]`（命中反爬挑战页自动等待其通过，默认 12 秒、0=只探测）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用拟人拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000]`、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 绕开 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等反爬挑战页自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
+| 弹窗与观测 | `dialog [--mode accept\|dismiss] [--prompt-text TXT] [--clear]`、`downloads [--wait 秒]`、`netlog [--limit N] [--filter URL子串] [--resource-type document\|xhr\|fetch\|script\|image\|stylesheet...] [--clear]`、`cookies [get\|set NAME VALUE --url URL \| clear] [--url URL]... [--domain D] [--path P] [--http-only] [--secure]` |
+| 登录态 | `export-state [PATH]`、`import-state PATH`、`export-cookies [PATH] [--format netscape\|header]` |
+| 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
+| 代理池 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id p1] [--label 名称] [--region US]`、`proxy import FILE [--label 渠道] [--region US] [--prefix 前缀]`（`-` 读 stdin）、`proxy remove ID`、`proxy enable ID`、`proxy disable ID`、`proxy test [ID] [--concurrency 8] [--timeout 12] [--only-unhealthy]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy rotate [profile]`、`proxy pull [--source auto\|proxmint\|monosans\|goodips\|zdaye\|89ip\|geonode] [--limit N] [--timeout N] [--dry-run]` |
+| 其他 | `doctor`、`mcp`（stdio MCP 服务）、`--version` |
+
+示例：
+
+```powershell
+$bk = "bk"
+& $bk open shop_us --url https://example.com --engine camoufox
+& $bk snap -p shop_us
+& $bk fill -p shop_us e1 "user@example.com"
+& $bk type -p shop_us e2 "password123"
+& $bk click -p shop_us e3
+& $bk wait -p shop_us --text "登录成功"
+& $bk hover -p shop_us e4
+& $bk select -p shop_us e5 banana
+& $bk upload -p shop_us e6 "C:\tmp\resume.pdf"
+& $bk dialog -p shop_us --mode accept
+& $bk downloads -p shop_us --wait 10
+& $bk netlog -p shop_us --resource-type xhr --filter "/api/"
+& $bk cookies -p shop_us set sid abc --url https://example.com/
+& $bk export-state -p shop_us
+& $bk export-cookies -p shop_us --format netscape
+& $bk close -p shop_us
+```
+
+### 选择器 `target` 写法（v1.1）
+
+- 快照 ref：`e12` 或 `@e12`（跨 iframe 时为全局连续编号，ref 项带 `frame` 下标）
+- 跨 iframe 选择器：`f<下标>:<CSS>`，如 `f0:#submit`、`f1:a.link`
+- CSS：`#login`、`.btn`；`text=登录`；`role=button[name="登录"]`；`xpath=//button`；`placeholder=用户名`
+
+快照结构新增字段：`frames: [{index, url, name, refs_count}]`；ref 项新增 `frame`（位于 iframe 时）、`hidden`（如隐藏的 file input）、`role: "file"`；名称补全支持 `label[for]`、`aria-labelledby`（含 shadow root 内）与 open shadow DOM 递归。
+
+## 2. MCP 工具（`browserkit-mcp.cmd` 启动，stdio）
+
+**会话**：`browser_open{profile?,url?,engine?,headless?,proxy?,fallback?:off|dallas}`、`browser_close{profile?,force?}`（默认阶段保护，force=true 强制关闭）、`browser_sessions{}`
+
+**页面**：`browser_goto{url,profile?,wait_until?}`、`browser_snapshot{profile?,max_refs?,max_text?,include_text?}`、`browser_click{target,profile?,button?,click_count?}`、`browser_hover{target,profile?}`、`browser_hold{target,profile?,hold_ms?,button?,jitter?}`、`browser_drag{target,to_target?,to_x?,to_y?,dx?,dy?,steps?,duration_ms?,button?,jitter?,profile?}`、`browser_select{target,profile?,values?,label?,index?}`、`browser_upload{target,files[],profile?}`、`browser_fill{target,value,profile?}`、`browser_type{target,text,profile?}`、`browser_press{key,profile?}`、`browser_scroll{profile?,direction?,amount?}`、`browser_wait{profile?,seconds?,selector?,text?}`、`browser_text{profile?,max_chars?}`、`browser_eval{script,profile?}`、`browser_wait_clear{profile?,timeout?,interval?}`、`browser_screenshot{profile?,path?,full_page?}`、`browser_tabs{profile?,action,index?,url?}`、`browser_back{profile?,action:back|forward|reload}`
+
+**弹窗与观测（v1.1）**：
+- `browser_dialog{profile?,mode?:accept|dismiss,prompt_text?,clear?}` —— 弹窗策略与记录（不传参数=查询）
+- `browser_downloads{profile?,wait_seconds?}` —— 下载记录（落盘 `data/downloads/<profile>/`）
+- `browser_netlog{profile?,limit?,filter?,resource_type?,clear?}` —— 网络请求日志
+- `browser_cookies{profile?,action:get|set|clear,urls?[],cookies?[],name?,value?,url?,domain?,path?,http_only?,secure?,same_site?}` —— Cookie 读写清
+
+**登录态**：`browser_export_state{profile?,path?}`、`browser_import_state{path,profile?}`、`browser_export_cookies{profile?,path?,format?}`
+
+**验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
+
+**档案**：`profile_list{}`、`profile_show{name}`、`profile_create{name,engine?,os?,locale?,headless?,proxy?,fallback?}`、`profile_set{name,engine?,os?,locale?,proxy?,fallback?,headless?,block_webrtc?,user_agent?,notes?}`、`profile_delete{name,purge?}`
+
+**代理**：`proxy_list{healthy?,label?}`（返回 `proxies[]` 与 `stats{total,enabled,disabled,healthy,unhealthy,untested}`）、`proxy_add{url,id?,label?,region?}`、`proxy_import{text,label?,region?,prefix?}`（`text` 为多行文本，每行 `[scheme://][user:pass@]host:port [标签]`，`#` 注释；返回 `added/skipped/errors/entries/total`）、`proxy_remove{id}`、`proxy_enable{id}`、`proxy_disable{id}`、`proxy_test{id?,concurrency?,timeout?,only_unhealthy?}`（不传 `id` 批量并发，返回 `total/healthy/unhealthy/ms/results`）、`proxy_rotate{profile?}`、`proxy_mode{mode}`、`proxy_pull{source?,limit?,timeout?,dry_run?}`
+
+代理池行为（v1.2）：自动分配（`sticky`/`round_robin`/`random`）与 `proxy_rotate` 只挑 `healthy != false` 且未 `disabled` 的代理；全部不健康时兜底仍用启用节点；`profile` 固定绑定与 `open --proxy ID|URL` 不受限。`proxy_test` 依次探测 `http://ip-api.com/json/` → `https://api.ipify.org?format=json`，写回 `healthy/last_ip/last_ms/country/city/timezone/last_error`。Camoufox 有代理且 profile`geoip` 未显式设 false 时自动开 `geoip`（时区/经纬度/WebRTC 跟随出口 IP，语言仍由 `locale` 决定），geoip 启动失败会自动退回无 geoip 重试一次。以上数据与选路均已由独立服务 **proxyd**（`127.0.0.1:8766`）承载，`bk proxy` 命令只是兼容入口。
+
+**网络回退（已全局自动关闭）**：`DISABLE_IP_FALLBACK=True`，`normalize_fallback()` 恒返回 `off`；旧 profile 中的 `fallback=dallas` 会在加载时自动改成 `off` 并落盘，`open --fallback dallas` / `profile set --fallback dallas` 也会被规范化成 `off`。`fallback_active` 恒为 `false`，直连/代理失败会直接报错，不会悄悄切换达拉斯出口；需要换网络请显式指定固定代理。
+
+**免登录免费源 `proxy_pull`**：GitHub 源（proxmint/monosans）走 jsDelivr 镜像；其余直连优先（8s），超时/连接失败/其他 HTTP 错误（404/405 除外）自动走达拉斯；候选验活直连。proxmint 四协议文本、monosans `proxies.json`（按 timeout 排序）、goodips 分页 4×100、zdaye 前 2 页、89ip 首页、geonode API 500 条（按 upTime/responseTime 排序）。`auto` 跨源凑够 limit；入池的验活成功项直接写 `healthy=true`。代理池刷新是按需触发（平时休眠）：proxyd 在 10 分钟内 ≥3 次选路/失败且免费池无健康节点时后台 `pull_free(auto, limit=2)`，1 小时内最多一次；计划任务 `browserkit-proxy-refresh` 已停用，手动/强制用 `tools\proxyd\tools\proxy_refresh.ps1`（`Limit=3/MinIntervalHours=24/MinHealthy=4`，`-Force`/`-DryRun`）或 `proxyd pull`。
+
+**自检**：`doctor{}`
+
+MCP 客户端配置（通用）：
+
+```json
+{
+  "mcpServers": {
+    "browserkit": {
+      "command": "browserkit-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+## 3. 本地 REST API（守护进程，默认 `http://127.0.0.1:8765`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 健康检查（`version、pid、uptime_s、idle_ttl_s、sessions`） |
+| GET | `/sessions` | 会话列表（含 `last_used`） |
+| POST | `/open` | `{profile, url?, engine?, headless?, proxy?}` 打开/复用会话（死会话自动重建） |
+| POST | `/action` | `{profile, action, ...params}`，action 见下 |
+| POST | `/v1/observe` | Agent Protocol v1：结构化观察（稳定 handle、语义区域、affordance、blocked、diff） |
+| POST | `/v1/candidates` | Agent Protocol v1：按 intent 返回最多 N 个候选元素，给快决策模型选择 |
+| POST | `/v1/act` | Agent Protocol v1：带 `snapshot_id` 的动作，前置校验 + settle + 后置校验 |
+| POST | `/v1/state` | Agent Protocol v1：会话级状态摘要 |
+| POST | `/close` | `{profile, force?}` 关闭会话；默认阶段保护，challenge/验证码/提交中/跳转中/下载中返回 `SESSION_PENDING` 且不关闭，`force:true` 强制关闭 |
+| POST | `/shutdown` | 停止守护进程并关闭所有浏览器 |
+
+`action`：`goto / snapshot / click / hover / hold / drag / drag_to / fill / type / select / upload / dialog / downloads / netlog / cookies / press / scroll / wait / wait_clear / challenge / phase / text / eval / screenshot / tabs / back / forward / reload / export_state / import_state / export_cookies / captcha / info`
+（`goto` / `snapshot` 命中反爬/人机挑战页时返回额外带 `challenge{kind,title,url,markers}` 与 `hint`；`goto` 默认会先自动等最多 12 秒：通过则返回 `challenge_cleared:true, challenge_waited_s`，超时才带 `challenge`。`challenge` 只探测不等待，`wait_clear` 手动轮询等待，`eval` 语法错会自带指向 `--file` 的 `hint`）
+
+参数与 MCP 同名工具一致（如 `{"profile":"default","action":"click","target":"e3"}`、`{"profile":"default","action":"downloads","wait_seconds":10}`）。
+
+**v1.1 守护进程行为**：
+- 单实例：端口已在监听时再次启动会直接退出；pid 文件在成功绑定端口后写入。
+- 并发：`/open`、`/close` 由锁串行化；`close` 会取消会话挂起任务。
+- 阶段保护（v1.6）：`/close` 默认先探测页面阶段，返回 `{ok:false, code:"SESSION_PENDING", phase, phase_state, next_action, hint}` 且保留会话；`force:true` 跳过保护直接关闭。
+- 失败自解释（v1.6）：失败响应（旧 `/action` 或 `/v1/*`）统一尽量补 `next_action` + `hint` + `retryable`，如 `STALE_HANDLE→observe`、`NOT_OPEN→open`、`TIMEOUT→wait_and_observe`、`CAPTCHA→human_or_confirm`。
+- 错误码：`/action` 对死会话返回 `{"ok":false,"code":"SESSION_DEAD","profile":...}`；未打开返回 `{"ok":false,"code":"NOT_OPEN",...}`（HTTP 仍为 200，不再抛 500）。
+- 空闲回收：`bk.cmd serve --idle-ttl N` 或 `BK_IDLE_TTL=N`（秒，0=关闭），超时会话由后台 `_gc_loop` 自动关闭；每个会话记录 `last_used`。
+- 超时：单个 action 默认 240s 超时。
+
+### Agent Protocol v1（`/v1/*`）
+
+用于 Agent 主循环，不再把压缩后的匿名 `e1..eN` 直接喂模型。
+
+- `POST /v1/observe`：`{profile?, mode:"viewport|full", max_elements?, max_text?, offset?, include_screenshot?}`
+  - 返回 `schema_version=agent-browser/v1, snapshot_id, url, title, page_state, blocked, regions[], elements[], text{content,total_chars,truncated}, diff, truncated`
+  - 元素字段：`handle`（形如 `h_xxx`，只要 DOM 元素还在就跨快照稳定）、`role, name, region, frame, bbox, state, affordance, risk, description?, href?, value/value_len, type`
+  - `affordance`：`click/fill/type/select/upload`；`risk`：`safe/submit/destructive/payment/external`
+  - `blocked`：识别到 captcha 时返回 `{reason:"captcha", widget_family, supported_by_captcha_plugin, human_required}`；阿里云无痕标记 `supported_by_captcha_plugin=false`；识别到长按类挑战返回 `{reason:"challenge", widget_family:"press_and_hold", requires_interaction:true, suggested_action:{action:"hold", duration_ms:5000, target_hint}}`
+- `POST /v1/candidates`：`{profile?, snapshot_id?, intent, limit?}` → `candidates[{handle, role, name, region, affordance, bbox, risk, score}]`（最多 8 个，不调用付费模型）
+- `POST /v1/act`：`{profile?, snapshot_id, action, target?, to_target?, to_x?, to_y?, dx?, dy?, steps?, duration_ms?, text?, url?, key?, direction?, amount?, seconds?, selector?, value?, files?, hold_ms?, jitter?, observe_after?}` 
+  - 动作：`navigate/click/fill/type/press/scroll/select/hold/drag/drag_to/upload/back/forward/reload/wait_for`
+  - `select` 支持原生 `<select>` 与 `role=combobox`；`hold` 需 `target` 和可选 `hold_ms`（默认 5000，200–60000）；`drag` / `drag_to` 需 `target`（源）+ `to_target`（目标 handle）或 `to_x/to_y` / `dx/dy`；`observe` 的 `blocked.widget_family=="press_and_hold"` 时会给出 `suggested_action`
+  - 必须带当前 `snapshot_id`；目标用 `handle`，不接受模型自造选择器
+  - 返回 `status`：`verified / not_verified / failed / blocked / stale`，及 `settled, settle_ms, exec_ms, observed_change, blocked, error, next_action?, hint?, observation?`；失败/过期/阻塞自带 `next_action` 与 `hint`
+  - click 前做可见/可用/遮挡检测；fill/type 后读回值（密码只比对长度）；动作后等待 DOM 稳定并观察 diff；无变化返回 `not_verified`（`NO_OBSERVED_CHANGE`）
+  - `destructive/payment` 风险目标未带 `confirm_risk:true` 时返回 `blocked: risk_confirm`
+- `POST /v1/state`：返回当前 profile/session 和最近一次 observation 摘要
+
+**注意**：旧 `/action`、`snapshot`（`e1..eN`）继续兼容，但 Agent 循环应优先使用 `/v1/*`；`generic_browser_agent_v2.py` 是参考实现。
+
+## 4. 配置文件与数据位置
+
+| 路径（相对工具根目录） | 内容 |
+|---|---|
+| `config\profiles.json` | profile 配置：`engine, os, locale, headless, humanize, geoip, block_webrtc, block_images, block_webgl, proxy, fallback, channel, user_agent` |
+| `..\proxyd\config\proxies.json`、`..\proxyd\data\runtime.json` | 代理池（sticky/round_robin/random/none、节点与健康状态）和调用方→代理绑定/轮换指针（由 proxyd 维护，browserkit 不再本地存代理池） |
+| `data\profiles\<name>\<engine>\profile\` | 各 profile 浏览器持久化数据（cookies/localStorage/IndexedDB） |
+| `data\downloads\<profile>\` | v1.1 页面下载落盘目录（重名自动 `-1` 后缀） |
+| `data\exports\` | 导出的 storage_state JSON / cookies.txt |
+| `data\screenshots\` | 截图默认目录 |
+| `data\daemon.pid`、`data\logs\daemon.log` | 守护进程 pid 与日志 |
+
+## 5. 新增动作的返回结构（v1.1）
+
+| 动作 | 主要返回字段 |
+|---|---|
+| `hover` | `ok, hovered, url` |
+| `hold` | `ok, held_ms, requested_ms, button, point, box, target, url, title` |
+| `select` | 原生：`ok, selected[]`（value 列表）, `mode:"native_select"`, `target`；ARIA combobox：`mode:"aria_combobox"`, `selected[]`（显示值）, `requested`, `option`, `display` |
+| `upload` | `ok, uploaded[]`（已设置的文件名）, `count, target` |
+| `dialog` | `ok, mode, prompt_text, count, dialogs[{type,message,default_value,action:accepted\|dismissed,value?,error?,at}]` |
+| `downloads` | `ok, dir, pending, downloads[{name,url,status:downloading\|done\|failed,path,size,at,error?}]` |
+| `netlog` | `ok, total, count, entries[{seq,method,url,resource_type,status,ok,content_type,duration_ms,bytes,failed,at}]` |
+| `cookies` | get→`ok,count,cookies[]`；set→`ok,added,requested`；clear→`ok,cleared` |
+| `snapshot` | `refs[{ref,role,name,value,checked,disabled,hidden?,frame?,...}]、refs_count、text、url、title、next_ref、frames[{index,url,name,refs_count}]、hint` |
+
+## 6. 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| `doctor` 里 `fpgen_model_ok=false` 或 Camoufox 报模型/指纹错误 | `.venv\Scripts\python.exe -W ignore tools\bootstrap_fpgen.py` |
+| Chromium 引擎启动失败 | 确认本机有 Chrome/Edge，或 `.venv\Scripts\python.exe -m patchright install chromium` 后用 `profile set NAME --channel chromium` |
+| 守护进程异常 / 端口占用 | `bk.cmd stop`，或设环境变量 `BK_PORT` 换端口 |
+| `code: NOT_OPEN` / `SESSION_DEAD` | 先 `browser_open`（同 profile 重新打开即可，`/open` 会自动清理死句柄） |
+| 元素点击超时 | 先 `snapshot` 看最新 refs；必要时 `wait --selector` 或 `scroll` |
+| Camoufox 点下载链接无反应 | 内核只带 en-US 界面语言包，`intl.locale.requested` 为非英文时下载会被吞；`engines.py` 已固定 `intl.locale.requested=en-US`（保留 locale 的 Accept-Language/navigator.language）。若曾手动改过 profile，确认没有覆盖该 pref |
+| `downloads` 为空 | 下载事件可能延迟数秒：用 `wait_seconds`；再看 `dialog()` 是否被拦、`netlog` 是否发出请求 |
+| 弹窗脚本行为异常（confirm 总为 true） | 默认自动 accept；需要取消分支先 `browser_dialog(mode="dismiss")` |
+| 需要彻底重装 | 删除 `.venv` 后运行 `install.ps1`（`data\` 与 `config\` 保留） |
+| 代理开网页报超时/连不上 | `bk.cmd proxy test <id>` 看 `ok/error/ms`；确认协议（机场 trojan/vless/hy2 需先本地 mihomo/gost 转 `http`/`socks5` 端口）；`proxy list --unhealthy` 查坏节点并 `proxy disable` |
+| 代理出口美国但页面时区/语言不符 | 时区由自动 geoip 跟随出口 IP；语言看 profile 的 `locale`（`profile show NAME`，要改 `profile set NAME --locale en-US`，然后 close→reopen） |
+| 代理池空 / 想重测免费源 | `bk.cmd proxy pull --source auto --limit 10`（或 `proxyd pull ...`、手动 `tools\proxyd\tools\proxy_refresh.ps1`）；用前 `bk.cmd proxy test --only-unhealthy` |
+| 代理池服务异常 | 先 `tools\proxyd\proxyd.cmd doctor` / `status`；浏览器侧 `bk doctor` 的 `proxies` 只反映 proxyd 状态；需要排查端口可停掉 8766 上旧进程后重新执行任意 proxyd 命令（会自动拉起） |
+| 直连失败 | 自动回退已全局关闭；请检查本机网络或显式切换到固定代理，不要依赖达拉斯回退（避免账号出口国家跳变） |

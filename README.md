@@ -1,0 +1,110 @@
+# browserkit
+
+**Fingerprint-aware browser automation for AI agents.** One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.
+
+> 中文简介：browserkit 是给 Agent 用的指纹浏览器工具包 —— 一次命令一个动作、返回体自带“指南针”（下一步建议、错误码、验证码提示），驱动 Camoufox(Firefox 指纹) / Patchright(Chrome)。完整中文文档见 [`docs/SKILL.md`](docs/SKILL.md)。
+
+![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
+
+## Why another browser tool?
+
+| | browserkit |
+|---|---|
+| Observation | `snap` → accessible/interactive `refs` (`e1…eN`) + text + frames + captcha alert |
+| Loop | `open → snap → act(ref) → snap → close`, one CLI call per step |
+| Self-explaining | every response has `ok / code / next_action / hint / phase_state`; `code` ∈ `NOT_OPEN · SESSION_DEAD · SESSION_PENDING` |
+| Human-like input | Camoufox driver-level humanize + bezier mouse drag, press-and-hold, per-char typing |
+| Anti-detection | engine-level fingerprint (Camoufox/Gecko), per-account profiles, sticky proxy pool (`proxyd`, :8766) |
+| Captcha | auto: captcha detection rides on `open/goto/snap/click/press` replies (`captcha_alert`); image captchas auto-fill (pluggable providers) |
+| Interfaces | CLI · MCP (stdio) · REST (`127.0.0.1:8765`) · `/v1` Agent Protocol |
+
+## Quick start
+
+Requires Python ≥ 3.10.
+
+```bash
+# 1) install
+python -m venv .venv
+. .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -e .
+
+# 2) fetch the stealth engine (Firefox-based Camoufox) + fpgen model
+python -W ignore -m camoufox fetch
+python tools/bootstrap_fpgen.py
+
+# 3) sanity check & first run
+bk doctor
+bk profile create demo --engine chromium
+bk open demo --url https://example.com --headless
+bk snap -p demo
+bk shot -p demo out.png --full
+bk close -p demo
+```
+
+Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.
+
+## The map (37 commands in 5 districts)
+
+- **Session** `open / close / phase / sessions / status / doctor / stop / serve / mcp`
+- **Navigate** `goto / back / forward / reload / tabs`
+- **Observe** `snap / text / shot / eval / netlog / downloads / dialog / cookies / wait-clear`
+- **Act** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait`
+- **Identity & anti-bot** `export-state / import-state / export-cookies / profile / proxy / captcha`
+
+`target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.
+
+Full command reference: [`docs/reference.md`](docs/reference.md) · troubleshooting: [`docs/resilience-playbook.md`](docs/resilience-playbook.md) · proxy sources: [`docs/proxy-sources.md`](docs/proxy-sources.md).
+
+## MCP
+
+```jsonc
+// Claude Desktop / any MCP client
+{
+  "mcpServers": {
+    "browserkit": { "command": "browserkit-mcp" }
+  }
+}
+```
+(or `bk mcp`)
+
+## Captcha providers (optional, bring your own key)
+
+browserkit never ships credentials. The captcha adapter looks for sibling tool directories (`../chaojiying`, `../yescaptcha`) and can be pointed elsewhere with env vars:
+
+```bash
+export BK_YESCAPTCHA_PY=/path/to/yescaptcha/.venv/bin/python
+export BK_CHAOJIYING_PY=/path/to/chaojiying/.venv/bin/python
+```
+
+See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the probe → fill → fallback flow.
+
+## Environment variables
+
+| Var | Default | Meaning |
+|---|---|---|
+| `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session |
+| `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter |
+| `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter |
+
+## Project layout
+
+```
+browserkit/      core package: cli, daemon, session, captcha, engines, mcp_server, agent protocol
+proxyd/          bundled proxy-pool daemon (sticky rotation, :8766)
+docs/            SKILL.md (Chinese playbook + map), reference.md, resilience-playbook.md, media/
+tests/           smoke_test.py, agent_protocol_regression.py (need a browser; see file headers)
+tools/           bootstrap_fpgen.py, fix_fpgen_model.py
+scripts/         bk.cmd / bk.ps1 / bk.sh launchers
+```
+
+## Security & acceptable use
+
+browserkit is built for **sites you own or are authorised to automate** — your own accounts, QA, privacy protection, and permitted data collection. Do not use it to bypass paywalls, attack accounts, or violate a site's terms. Captcha and anti-detection features are off by default unless configured. See [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Contributing
+
+PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (separate repo). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## License
+
+Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

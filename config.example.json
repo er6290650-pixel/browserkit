@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy to config/profiles.json (or let browserkit generate it on first run). Never commit real profiles.",
+  "default_profile": "default",
+  "profiles": {
+    "default": {
+      "engine": "camoufox",
+      "os": "windows",
+      "locale": "zh-CN",
+      "timezone": null,
+      "headless": false,
+      "humanize": true,
+      "geoip": null,
+      "block_webrtc": false,
+      "block_images": false,
+      "block_webgl": false,
+      "proxy": null,
+      "fallback": "off",
+      "channel": null,
+      "user_agent": null,
+      "notes": "Camoufox (Firefox-based) fingerprint profile"
+    },
+    "chrome": {
+      "engine": "chromium",
+      "notes": "Patchright-driven system Chrome"
+    }
+  }
+}

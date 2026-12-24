@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>browserkit 全景地图（v1.6.4）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #e9dfc9; }
+  body {
+    width: 1320px;
+    font-family: "Microsoft YaHei", "Segoe UI", "PingFang SC", sans-serif;
+    color: #2b2318;
+    padding: 20px;
+  }
+  .poster {
+    width: 1280px;
+    background: #fbf6ea;
+    border: 4px solid #3b2f1e;
+    border-radius: 26px;
+    padding: 30px 34px 26px;
+    box-shadow: 10px 10px 0 #3b2f1e;
+  }
+  header { position: relative; border-bottom: 4px dashed #c9b48c; padding-bottom: 14px; margin-bottom: 18px; }
+  .badge {
+    position: absolute; right: 0; top: 6px;
+    background: #2f6feb; color: #fff; font-weight: 800; font-size: 20px;
+    padding: 6px 16px; border-radius: 999px; border: 3px solid #1c3f8f;
+    transform: rotate(3deg);
+  }
+  h1 { font-size: 54px; letter-spacing: 2px; line-height: 1.15; }
+  .sub { font-size: 22px; color: #6b5636; margin-top: 6px; font-weight: 700; }
+  .legend { margin-top: 10px; font-size: 19px; background: #fff3cf; border: 2px solid #d9b665; border-radius: 12px; padding: 6px 14px; display: inline-block; }
+  .legend code { font-size: 20px; font-weight: 800; color: #8a4b00; }
+  code, .c {
+    font-family: "Cascadia Code", "Consolas", "Microsoft YaHei", monospace;
+    font-size: 17px; font-weight: 700;
+  }
+
+  .flow { display: flex; align-items: stretch; gap: 10px; margin-bottom: 14px; }
+  .gate, .hub, .outside { border-radius: 16px; padding: 12px 16px; font-size: 18px; line-height: 1.5; }
+  .gate { width: 300px; background: #fff; border: 3px solid #3b2f1e; }
+  .gate b { font-size: 20px; }
+  .gate span { display: block; margin-top: 4px; color: #5b4a30; font-size: 16.5px; }
+  .hub { flex: 1; background: #ffe9a8; border: 3px solid #b97d00; }
+  .hub b { font-size: 21px; }
+  .hub .big { font-size: 26px; font-weight: 900; color: #8a4b00; }
+  .hub span { display: block; margin-top: 5px; color: #6b4a10; font-size: 17px; }
+  .outside { width: 360px; background: #e7f3ff; border: 3px solid #2f6feb; font-size: 16.5px; }
+  .outside b { font-size: 18px; }
+  .arrow { align-self: center; font-size: 28px; color: #3b2f1e; font-weight: 900; }
+
+  .loop {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 10px;
+    background: #123c2b; color: #f4ffe9; border-radius: 18px;
+    padding: 10px 16px; font-size: 18.5px; font-weight: 700; margin-bottom: 18px;
+    border: 3px solid #0a2419;
+  }
+  .loop em { font-style: normal; background: #ffe27a; color: #123c2b; border-radius: 999px; padding: 1px 10px; font-weight: 900; }
+  .loop .to { color: #ffe27a; font-weight: 900; }
+
+  .districts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { border-radius: 18px; border: 3px solid #3b2f1e; background: #fff; overflow: hidden; box-shadow: 4px 4px 0 #3b2f1e; }
+  .card.wide { grid-column: 1 / span 2; }
+  .card .hd { display: flex; align-items: center; gap: 10px; padding: 8px 14px; color: #fff; font-size: 22px; font-weight: 900; border-bottom: 3px solid #3b2f1e; }
+  .card .hd .no { background: #fff; color: #222; border-radius: 50%; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; font-size: 19px; flex: none; }
+  .card .hd small { margin-left: auto; font-weight: 600; font-size: 15px; opacity: .95; white-space: nowrap; }
+  .card .bd { padding: 8px 14px 10px; }
+  .row { font-size: 17px; line-height: 1.5; padding: 3px 0; border-bottom: 1px dotted #e2d5b8; }
+  .row:last-child { border-bottom: 0; }
+  .row .c { color: #14418f; margin-right: 8px; }
+  .row i { font-style: normal; color: #5d4c32; font-size: 15.5px; }
+  .row .c b { color: #c0392b; }
+  .k-blue .hd { background: #2f6feb; } .k-green .hd { background: #1f8a4c; } .k-teal .hd { background: #0b7f86; }
+  .k-orange .hd { background: #d9641a; } .k-purple .hd { background: #7237c9; }
+  .k-blue .row .c { color: #1c4ec4; } .k-green .row .c { color: #14703c; } .k-teal .row .c { color: #0a6a70; }
+  .k-orange .row .c { color: #b3500e; } .k-purple .row .c { color: #5d2aa8; }
+  .targets { margin-top: 6px; background: #f1e9ff; border: 2px dashed #7237c9; border-radius: 10px; padding: 7px 12px; font-size: 16.5px; line-height: 1.7; }
+  .targets b { color: #5d2aa8; }
+  .targets code { color: #5d2aa8; font-size: 16.5px; }
+
+  .two { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; margin-top: 14px; }
+  .board { border-radius: 18px; border: 3px solid #3b2f1e; padding: 10px 16px 12px; background: #eaf6e2; box-shadow: 4px 4px 0 #3b2f1e; }
+  .board h2 { font-size: 23px; margin-bottom: 5px; }
+  .board table { width: 100%; border-collapse: collapse; font-size: 16px; }
+  .board td { padding: 4px 6px; border-bottom: 1px dotted #b9cfa8; vertical-align: top; line-height: 1.42; }
+  .board td.f { white-space: nowrap; color: #165e2e; }
+  .board td.f code { color: #165e2e; font-size: 16px; }
+  .rescue { border-radius: 18px; border: 3px solid #3b2f1e; padding: 10px 16px 12px; background: #fff1de; box-shadow: 4px 4px 0 #3b2f1e; }
+  .rescue h2 { font-size: 23px; margin-bottom: 5px; }
+  .rescue ol { margin-left: 24px; font-size: 17.5px; line-height: 1.55; }
+  .rescue li { margin-bottom: 5px; }
+  .rescue code { font-size: 17px; color: #9a4a00; }
+  .rescue .tip { margin-top: 6px; background: #ffe3b3; border: 2px dashed #c9801a; border-radius: 10px; padding: 6px 12px; font-size: 16px; line-height: 1.5; }
+
+  .warn { margin-top: 14px; border-radius: 18px; border: 3px solid #a3271a; background: #ffe8e3; padding: 10px 16px 12px; box-shadow: 4px 4px 0 #a3271a; }
+  .warn h2 { font-size: 23px; color: #a3271a; margin-bottom: 5px; }
+  .warn .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 22px; font-size: 16.5px; line-height: 1.45; }
+  .warn .grid div::before { content: "🚧 "; }
+  .warn b { color: #a3271a; }
+
+  footer { margin-top: 14px; border-top: 3px dashed #c9b48c; padding-top: 8px; display: flex; justify-content: space-between; font-size: 16px; color: #6b5636; }
+</style>
+</head>
+<body>
+<div class="poster">
+
+  <header>
+    <div class="badge">browserkit v1.6.4</div>
+    <h1>🗺️ browserkit 全景地图</h1>
+    <div class="sub">指纹浏览器自动化 · 一图看懂 —— 给「只读 SKILL 的陌生 agent」的景区导览图</div>
+    <div class="legend">主路只有一条：<code>open → snap → 动作（用 ref）→ snap → close</code>　·　岔路口看返回体里的 <b>next_action / hint</b></div>
+  </header>
+
+  <!-- 入口 → 枢纽 → 外部 -->
+  <div class="flow">
+    <div class="gate">
+      <b>🚪 游客入口</b>
+      <span>你（Agent）→ <code>bk.cmd &lt;命令&gt;</code></span>
+      <span>或 MCP <code>browser_*</code> / REST <code>:8765</code> / <code>/v1/*</code></span>
+    </div>
+    <div class="arrow">▶</div>
+    <div class="hub">
+      <b>🏰 中央枢纽 · 守护进程</b> <span class="big">127.0.0.1:8765</span>
+      <span>单实例 · 首次动作自动拉起 · 会话跨命令常驻 · 闲置 30 分钟自动回收</span>
+      <span>每条命令 = 一个动作 = 一段 JSON</span>
+    </div>
+    <div class="arrow">▶</div>
+    <div class="outside">
+      <b>🔌 外部连接</b><br>
+      🧳 proxyd <b>8766</b> 代理池（sticky 选路）<br>
+      🎫 打码池：超级鹰免费（1 次/分）→ YesCaptcha 兜底<br>
+      🦊 引擎：Camoufox(Firefox 指纹伪装) / Chromium(Patchright)
+    </div>
+  </div>
+
+  <!-- 主循环 -->
+  <div class="loop">
+    <span>1 <em>open</em> 进会话楼</span><span class="to">➜</span>
+    <span>2 <em>snap</em> 上观察广场（领 refs / text / frames）</span><span class="to">➜</span>
+    <span>3 <em>动作</em> 去动作剧场（target 用 ref）</span><span class="to">➜</span>
+    <span>4 回来再 <em>snap</em>（页面变了必须重看）</span><span class="to">➜</span>
+    <span>5 <em>close</em> 离场</span>
+  </div>
+
+  <!-- 五大街区 -->
+  <div class="districts">
+
+    <div class="card k-blue">
+      <div class="hd"><span class="no">1</span> 🏛️ 会话楼 · 会话与守护进程 <small>先来这儿</small></div>
+      <div class="bd">
+        <div class="row"><span class="c">open [profile] --url URL</span><i>打开/复用会话；返回首屏快照；遇盾自动等 ≤12s</i></div>
+        <div class="row"><span class="c">close -p P [--force]</span><i>关会话（数据保留）；页面忙时回 SESSION_PENDING</i></div>
+        <div class="row"><span class="c">phase -p P</span><i>当前阶段：idle / navigating / submitting / verifying / …</i></div>
+        <div class="row"><span class="c">sessions · status</span><i>开着哪些会话 / 守护进程健康（idle_ttl_s…）</i></div>
+        <div class="row"><span class="c">doctor</span><i>环境自检（首次 / 报错时先跑）</i></div>
+        <div class="row"><span class="c">stop</span><i>停守护进程并关掉<b>全部</b>会话（慎用）</i></div>
+        <div class="row"><span class="c">serve · mcp · --version</span><i>前台起守护 / MCP stdio / 看版本</i></div>
+      </div>
+    </div>
+
+    <div class="card k-green">
+      <div class="hd"><span class="no">2</span> 🛣️ 导航大道 · 去哪一页 <small>换个地方看</small></div>
+      <div class="bd">
+        <div class="row"><span class="c">goto URL [--wait-until …] [--challenge-wait 12]</span><i>打开网址；自动等反爬盾</i></div>
+        <div class="row"><span class="c">back · forward · reload</span><i>后退 / 前进 / 刷新</i></div>
+        <div class="row"><span class="c">tabs list|new|switch|close [--index N] [--url URL]</span><i>多标签页</i></div>
+      </div>
+    </div>
+
+    <div class="card k-teal">
+      <div class="hd"><span class="no">3</span> 👀 观察广场 · 看页面（只读） <small>先看再动</small></div>
+      <div class="bd">
+        <div class="row"><span class="c">snap [--max-refs 150] [--max-text 4000]</span><i>refs(e1…) + text + frames + captcha_alert</i></div>
+        <div class="row"><span class="c">text [--max-chars 8000]</span><i>只取正文（省 token）</i></div>
+        <div class="row"><span class="c">shot [PATH] [--full]</span><i>截图（PATH 是位置参数，没有 --path）</i></div>
+        <div class="row"><span class="c">eval "JS" | --file x.js</span><i>跑 JS 取值/改值（复杂脚本必用 --file）</i></div>
+        <div class="row"><span class="c">netlog [--filter …] [--resource-type xhr] [--clear]</span><i>网络请求：找接口 / 看 404</i></div>
+        <div class="row"><span class="c">downloads [--wait 秒]</span><i>下载落盘记录（data\downloads\&lt;p&gt;\）</i></div>
+        <div class="row"><span class="c">dialog [--mode accept|dismiss] [--prompt-text T]</span><i>弹窗策略与记录（默认自动 accept）</i></div>
+        <div class="row"><span class="c">cookies get | set N V --url U | clear</span><i>读写清 Cookie（含 HttpOnly）</i></div>
+        <div class="row"><span class="c">wait-clear [--timeout 25]</span><i>等反爬 / 人机挑战页自己通过</i></div>
+      </div>
+    </div>
+
+    <div class="card k-orange">
+      <div class="hd"><span class="no">4</span> 🎭 动作剧场 · 交互 <small>target 用 ref / CSS / text= / role=</small></div>
+      <div class="bd">
+        <div class="row"><span class="c">click TARGET [--button] [--count N]</span><i>点击</i></div>
+        <div class="row"><span class="c">hover TARGET</span><i>悬停（hover 菜单 / 提示）</i></div>
+        <div class="row"><span class="c">hold TARGET [--ms 5000]</span><i>长按（Press and Hold 验证）</i></div>
+        <div class="row"><span class="c">drag SRC [DEST] | --to-x/--to-y | --dx/--dy</span><i>拟人拖拽（可跨 iframe）</i></div>
+        <div class="row"><span class="c">select TARGET VALUES… [--label|--index]</span><i>原生 select + ARIA combobox</i></div>
+        <div class="row"><span class="c">upload TARGET FILE…</span><i>file input（可用 hidden ref）</i></div>
+        <div class="row"><span class="c">fill TARGET VALUE</span><i>快填（机械化、长文本）</i></div>
+        <div class="row"><span class="c">type TARGET TEXT</span><i>拟人逐字（登录 / 风控敏感）</i></div>
+        <div class="row"><span class="c">press KEY</span><i>Enter / Control+A</i></div>
+        <div class="row"><span class="c">scroll [--direction down|up] [--amount 600]</span><i>拟人滚动</i></div>
+        <div class="row"><span class="c">wait [--seconds N | --selector SEL | --text TXT]</span><i>等秒数 / 等元素 / 等文字</i></div>
+      </div>
+    </div>
+
+    <div class="card k-purple wide">
+      <div class="hd"><span class="no">5</span> 🎒 身份驿站 · 登录态 / 档案 / 代理 / 验证码 <small>一个账号一个 profile</small></div>
+      <div class="bd">
+        <div class="row"><span class="c">export-state [PATH] · import-state PATH</span><i>cookies + localStorage（不含 IndexedDB）</i></div>
+        <div class="row"><span class="c">export-cookies [PATH] [--format netscape|header]</span><i>cookies.txt 给 curl / yt-dlp</i></div>
+        <div class="row"><span class="c">profile list|show|create|set|delete</span><i>指纹身份：--engine --os --locale --timezone --proxy</i></div>
+        <div class="row"><span class="c">proxy list|add|import|test|rotate|mode|pull</span><i>→ proxyd 8766 代理池（详见 proxyd SKILL）</i></div>
+        <div class="row"><span class="c">captcha scan|solve|image [--provider auto|chaojiying|yescaptcha]</span><i>打码池；平时不用手动调，返回体自带 captcha_alert</i></div>
+        <div class="row"><span class="c">--kind 8|6|9</span><i>中英数 / 计算题 / 图块坐标</i></div>
+        <div class="targets">
+          <b>🎯 target 选择器写法：</b>
+          <code>e12</code>（快照 ref）· <code>f0:#btn</code>（iframe 内）· <code>#login</code>（CSS）· <code>text=登录</code> · <code>role=button[name="登录"]</code> · <code>xpath=//button</code> · <code>placeholder=用户名</code>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 指路牌 + 自救亭 -->
+  <div class="two">
+    <div class="board">
+      <h2>🧭 指路牌 —— 返回体里的「指南针」字段</h2>
+      <table>
+        <tr><td class="f"><code>ok</code></td><td>true=成功；false 看 <code>error</code> / <code>code</code></td></tr>
+        <tr><td class="f"><code>code</code></td><td><b>NOT_OPEN</b> → 先 open ｜ <b>SESSION_DEAD</b> → 同 profile 再 open 自动重建 ｜ <b>SESSION_PENDING</b> → 页面在挑战/提交/跳转，等稳定或 <code>--force</code></td></tr>
+        <tr><td class="f"><code>next_action · hint</code></td><td>工具自带的下一步建议（observe / wait_and_observe / open…），照着做</td></tr>
+        <tr><td class="f"><code>captcha_alert</code></td><td>发现验证码 → 见「红线」第 1 条（图片码已自动识别回填）</td></tr>
+        <tr><td class="f"><code>challenge · challenge_cleared</code></td><td>反爬挑战页：cleared=true 继续；只带 challenge → 换新 profile 重开</td></tr>
+        <tr><td class="f"><code>refs · frames · next_ref</code></td><td>快照元素表 / iframe 列表 / 下一个编号</td></tr>
+        <tr><td class="f"><code>phase_state</code></td><td>close 被拒时的阶段详情</td></tr>
+      </table>
+    </div>
+    <div class="rescue">
+      <h2>🛎️ 迷路自救亭 —— 3 步找回方向</h2>
+      <ol>
+        <li>🧾 <code>bk sessions</code> 看哪些会话开着 → <code>bk snap -p P</code> 看当前页面（url/title/refs/text）</li>
+        <li>🪧 读返回里的 <code>next_action</code> / <code>hint</code>；再不行 <code>bk doctor</code></li>
+        <li>📖 要完整参数：<code>bk &lt;命令&gt; --help</code> 或 <code>references/reference.md</code></li>
+      </ol>
+      <div class="tip">💡 口诀：<b>先 snap 再动手，动完再 snap；出错看 next_action，找不着北就 sessions + doctor</b></div>
+    </div>
+  </div>
+
+  <!-- 红线 -->
+  <div class="warn">
+    <h2>⚠️ 路障与红线（踩了就会迷路）</h2>
+    <div class="grid">
+      <div><b>遇验证码别手搓</b>：看返回体 <code>captcha_alert</code> 照 status / <code>next_cmd</code> 走；图片码自动免费识别 + 回填（超级鹰免费优先，限频等窗口 ≤65s，YesCaptcha 兜底）</div>
+      <div><b>遇 Cloudflare 盾</b>：open/goto 已自动等 ≤12s；没过别原地刷新 → 换新 profile 重开；或 <code>wait-clear --timeout 25</code></div>
+      <div><b>ref 会过期</b>：页面跳转 / DOM 大改后旧 eN 失效 → 先 <code>snap</code>；跨 iframe 用 f0:#btn 或带 frame 的 ref</div>
+      <div><b>eval 传参</b>：含 ( ) | &amp; { } 或较长 → <code>--file 脚本.js</code>；返回 Promise 先 <code>window.__tmp=…</code> 再读</div>
+      <div><b>别拼 cmd /c bk.cmd</b>：cmd 会吃掉 | &gt; → 直接 <code>python -m browserkit</code>（cwd=tools\browserkit）</div>
+      <div><b>改了 .py 要 bk stop 重启</b>（等 3–4 秒再调）；<b>stop 清空所有会话</b>；闲置 30 分钟自动回收</div>
+      <div><b>一闪而过的 toast 抓不到</b>：提交前用 <code>eval</code> 轮询页面文本 / 选择器变化</div>
+      <div><b>CLI ≠ MCP</b>：CLI <code>shot PATH</code> 是位置参数；<code>-p/--profile</code> 放子命令之后；全局命令（sessions/status/stop/doctor）不带 -p</div>
+    </div>
+  </div>
+
+  <footer>
+    <span>📚 出处：skills\browserkit\SKILL.md「🗺️ 浏览器全景地图」 · references\reference.md · bk &lt;命令&gt; --help</span>
+    <span>browserkit v1.6.4 · 2026-12-24</span>
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,330 @@
+"""browserkit MCP stdio 服务器（零依赖，纯 JSON-RPC 2.0，按行分隔）。
+Agent 客户端（Claude Code / Cursor / OpenCode / Codex 等）配置启动本模块即可获得全部浏览器工具。
+"""
+import json
+import sys
+import warnings
+
+warnings.filterwarnings("ignore")
+
+from . import __version__, client, config, paths, proxy_pool, proxy_sources  # noqa: E402
+
+S = {"type": "string"}
+B = {"type": "boolean"}
+I = {"type": "integer"}
+
+TOOLS = [
+    {"name": "browser_open",
+     "description": "打开（或复用）一个指纹浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/指纹都保存在该 profile 下）。engine: camoufox(Firefox 引擎级指纹伪装+拟人，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填代理池 id、代理 URL 或 direct 直连；不填则按代理池轮换策略自动分配。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
+     "inputSchema": {"type": "object", "properties": {
+         "profile": S, "url": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]},
+         "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]}}}},
+    {"name": "browser_close",
+     "description": "关闭会话（浏览器进程退出，登录态与指纹档案保留在 profile 目录中，下次 open 自动恢复）。默认带阶段保护：页面在反爬挑战/验证码/提交中/跳转中会拒绝静默关闭并返回 code=SESSION_PENDING、phase_state 与 next_action；确认要立即关闭时传 force=true。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "force": B}}},
+    {"name": "browser_sessions",
+     "description": "列出当前守护进程里所有活动会话。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "browser_goto",
+     "description": "在当前页面打开网址。命中反爬/人机挑战页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
+     "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}}, "required": ["url"]}},
+    {"name": "browser_snapshot",
+     "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B}}},
+    {"name": "browser_click",
+     "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走拟人鼠标轨迹，Camoufox 由驱动层拟人。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "button": S, "click_count": I}, "required": ["target"]}},
+    {"name": "browser_hover",
+     "description": "悬停到元素上（触发 hover 菜单、下拉浮层、tooltip）。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S}, "required": ["target"]}},
+    {"name": "browser_hold",
+     "description": "长按元素指定毫秒后松开（通用 Press and Hold 验证/长按按钮）：页面坐标系内按下→保持（可选微抖动）→松开，不受系统 DPI/窗口坐标影响。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "hold_ms": I,
+                                                     "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                                                     "jitter": B}, "required": ["target"]}},
+    {"name": "browser_drag",
+     "description": "通用拖拽（drag / drag_to）：把源元素拖到目标元素（to_target）、页面坐标（to_x/to_y）或相对偏移（dx/dy）。使用页面坐标系与拟人轨迹，适用于滑块、拼图、拖拽排序等任意站点；to_target 可直接用快照 ref/CSS。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "target": S, "to_target": S,
+                                                     "to_x": {"type": "number"}, "to_y": {"type": "number"},
+                                                     "dx": {"type": "number"}, "dy": {"type": "number"},
+                                                     "steps": I, "duration_ms": I,
+                                                     "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                                                     "jitter": B}, "required": ["target"]}},
+    {"name": "browser_select",
+     "description": "下拉选择：原生 select 按 values/label/index 选择；role=combobox 自定义下拉（Fluent UI 等）自动点击展开、等待 role=option 匹配并点击、读回显示值。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S,
+                                                     "values": {"type": "array", "items": S},
+                                                     "label": S, "index": I}, "required": ["target"]}},
+    {"name": "browser_upload",
+     "description": "给文件输入框（input[type=file]，可用快照 ref 定位，隐藏的也会出现在 refs 里）设置要上传的本地文件（绝对路径或相对工具目录）。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S,
+                                                     "files": {"type": "array", "items": S}}, "required": ["target", "files"]}},
+    {"name": "browser_fill",
+     "description": "直接填充输入框（清空后赋值，速度快，适合长文本/验证码；模拟程度低）。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "value": S, "profile": S}, "required": ["target", "value"]}},
+    {"name": "browser_type",
+     "description": "拟人逐字输入：先点击聚焦，再按真人节奏逐字符敲入（含随机停顿）。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "text": S, "profile": S}, "required": ["target", "text"]}},
+    {"name": "browser_press",
+     "description": "按键，例如 Enter、Tab、Escape、Control+A。",
+     "inputSchema": {"type": "object", "properties": {"key": S, "profile": S}, "required": ["key"]}},
+    {"name": "browser_scroll",
+     "description": "拟人滚动页面。direction: down/up，amount: 像素，默认 600。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "direction": {"type": "string", "enum": ["down", "up"]}, "amount": I}}},
+    {"name": "browser_wait",
+     "description": "等待：给 selector 等元素可见；给 text 等文本出现；都不给则等待 seconds 秒（默认 1）。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "seconds": {"type": "number"}, "selector": S, "text": S}}},
+    {"name": "browser_dialog",
+     "description": "弹窗（alert/confirm/prompt/beforeunload）策略与记录：默认自动接受并记录；mode=dismiss 改为自动取消；prompt_text 指定 prompt 的输入文本；clear=true 清空已记录弹窗。不传参数则只查询当前策略与记录。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "mode": {"type": "string", "enum": ["accept", "dismiss"]},
+                                                     "prompt_text": S, "clear": B}}},
+    {"name": "browser_downloads",
+     "description": "查看本会话下载记录（文件落盘到 data/downloads/<profile>/）；wait_seconds>0 时等待进行中的下载完成。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "wait_seconds": {"type": "number"}}}},
+    {"name": "browser_netlog",
+     "description": "查看本会话的网络请求记录（方法/URL/状态码/类型/耗时/大小/失败原因），可按 URL 子串与 resource_type（document/xhr/fetch/script/image/stylesheet…）过滤；clear=true 读取后清空。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "limit": I, "filter": S, "resource_type": S, "clear": B}}},
+    {"name": "browser_cookies",
+     "description": "Cookie 读写：action=get 读取（可带 urls 数组过滤）；action=set 写入（给 name+value+url，或 domain+path，或 cookies 数组）；action=clear 清空当前上下文 cookie。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "action": {"type": "string", "enum": ["get", "set", "clear"]},
+                                                     "urls": {"type": "array", "items": S},
+                                                     "cookies": {"type": "array", "items": {"type": "object"}},
+                                                     "name": S, "value": S, "url": S, "domain": S, "path": S,
+                                                     "http_only": B, "secure": B, "same_site": S}}},
+    {"name": "browser_text",
+     "description": "读取当前页面正文文本。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "max_chars": I}}},
+    {"name": "browser_eval",
+     "description": "在页面上下文执行 JavaScript 表达式并返回结果（如 () => document.cookie）。脚本返回 Promise 时会被等待；需要多步/异步取数时可先写入 window.__tmp 再单独读取。",
+     "inputSchema": {"type": "object", "properties": {"script": S, "profile": S}, "required": ["script"]}},
+    {"name": "browser_wait_clear",
+     "description": "等待反爬/人机挑战页（Cloudflare 盾、浏览器检查等）自动通过：轮询页面直到离开挑战态或超时。超时返回 cleared=false 并建议新建干净 profile 重开（不要在同一个 profile 上循环刷新重试）。goto/snapshot 返回里带 challenge 字段时调用它。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "timeout": {"type": "number"}, "interval": {"type": "number"}}}},
+    {"name": "browser_screenshot",
+     "description": "截图保存为 PNG，返回文件路径。不传 path 则存到 data/screenshots。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "path": S, "full_page": B}}},
+    {"name": "browser_tabs",
+     "description": "标签页管理：action=list/new/switch/close；new 可带 url，switch/close 用 index。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": I, "url": S}}},
+    {"name": "browser_captcha",
+     "description": "验证码处理（打码池：超级鹰免费 + YesCaptcha）：action=scan 检测当前页面验证码（不扣点）；action=solve 调 YesCaptcha 拿 token 并写入 g-recaptcha-response/h-captcha-response/cf-turnstile-response 及 data-callback（支持 reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile，Cloudflare 5 秒盾返回 cf_clearance cookies）；action=image 对图片元素截图识别英数字（可 fill_target 填入；provider=auto 默认先试超级鹰永久免费接口，失败/限频自动回退 YesCaptcha）。type 可覆盖自动检测（auto/recaptcha_v2/recaptcha_v3/hcaptcha/turnstile/cloudflare）；provider（auto/chaojiying/yescaptcha）；kind（8 中英数/6 计算题/9 图块定位）；sitekey/url 可覆盖；cloudflare 需 proxy 公网代理。",
+     "inputSchema": {"type": "object", "properties": {
+         "profile": S, "action": {"type": "string", "enum": ["scan", "solve", "image"]},
+         "type": {"type": "string", "enum": ["auto", "recaptcha_v2", "recaptcha_v2_enterprise", "recaptcha_v3", "recaptcha_v3_enterprise", "hcaptcha", "turnstile", "cloudflare"]},
+         "provider": {"type": "string", "enum": ["auto", "chaojiying", "yescaptcha"]},
+         "kind": {"type": "string", "enum": ["8", "6", "9"]},
+         "sitekey": S, "url": S, "page_action": S, "invisible": B, "proxy": S, "task_type": S,
+         "timeout": {"type": "number"}, "no_inject": B, "target": S, "fill_target": S}}},
+    {"name": "browser_back", "description": "页面前进/后退/刷新：action=back/forward/reload。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "action": {"type": "string", "enum": ["back", "forward", "reload"]}}}},
+    {"name": "browser_export_state",
+     "description": "导出登录态（cookies + localStorage）为 Playwright storage_state JSON 文件，返回路径与数量；可跨 profile/机器导入。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "path": S}}},
+    {"name": "browser_import_state",
+     "description": "把之前导出的 storage_state JSON 导入当前会话（注入 cookies + 各 origin 的 localStorage）。",
+     "inputSchema": {"type": "object", "properties": {"path": S, "profile": S}, "required": ["path"]}},
+    {"name": "browser_export_cookies",
+     "description": "导出 Cookie：format=netscape 生成 cookies.txt（curl/yt-dlp 可用）；format=header 生成 Cookie 请求头字符串。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "path": S, "format": {"type": "string", "enum": ["netscape", "header"]}}}},
+    {"name": "profile_list", "description": "列出所有指纹档案（profile）及其配置。", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "profile_create",
+     "description": "新建指纹档案：每个 profile 拥有独立的浏览器数据目录、指纹、代理绑定与登录态。",
+     "inputSchema": {"type": "object", "properties": {"name": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]}, "os": S, "locale": S, "timezone": S, "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]}}, "required": ["name"]}},
+    {"name": "profile_delete",
+     "description": "删除指纹档案；purge=true 时同时删除其浏览器数据目录（不可恢复）。",
+     "inputSchema": {"type": "object", "properties": {"name": S, "purge": B}, "required": ["name"]}},
+    {"name": "profile_show",
+     "description": "查看某个指纹档案的完整配置。",
+     "inputSchema": {"type": "object", "properties": {"name": S}, "required": ["name"]}},
+    {"name": "profile_set",
+     "description": "修改指纹档案配置：engine/os/locale/proxy/headless/block_webrtc/user_agent/notes 等（只改传入的字段）。",
+     "inputSchema": {"type": "object", "properties": {"name": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]},
+                                                     "os": S, "locale": S, "timezone": S, "proxy": S, "headless": B,
+                                                     "block_webrtc": B, "user_agent": S, "notes": S, "fallback": {"type": "string", "enum": ["off", "dallas"]}}, "required": ["name"]}},
+    {"name": "proxy_list", "description": "查看代理池与当前轮换模式；返回健康统计 stats（total/healthy/unhealthy/untested/disabled）。healthy=true 只看健康，label 按渠道标签子串过滤。", "inputSchema": {"type": "object", "properties": {"healthy": B, "label": S}}},
+    {"name": "proxy_add",
+     "description": "向代理池添加代理，url 形如 http://user:pass@host:port 或 socks5://host:port。",
+     "inputSchema": {"type": "object", "properties": {"url": S, "id": S, "label": S, "region": S}, "required": ["url"]}},
+    {"name": "proxy_import",
+     "description": "批量导入代理：text 每行一条 `[scheme://][user:pass@]host:port [标签]`（支持 # 注释、host:port|标签）；自动去重并报告 added/skipped/errors。适合一次导入几十条渠道。",
+     "inputSchema": {"type": "object", "properties": {"text": S, "label": S, "region": S, "prefix": S}, "required": ["text"]}},
+    {"name": "proxy_remove", "description": "从代理池移除代理。", "inputSchema": {"type": "object", "properties": {"id": S}, "required": ["id"]}},
+    {"name": "proxy_enable", "description": "重新启用被停用的代理。", "inputSchema": {"type": "object", "properties": {"id": S}, "required": ["id"]}},
+    {"name": "proxy_disable", "description": "停用某个代理（保留配置但不参与自动轮换/测试）。", "inputSchema": {"type": "object", "properties": {"id": S}, "required": ["id"]}},
+    {"name": "proxy_test", "description": "并发检测代理出口 IP、国家/城市/时区与延迟并写回健康状态；不传 id 测全部，only_unhealthy=true 只复测未通过/未测的。", "inputSchema": {"type": "object", "properties": {"id": S, "concurrency": I, "timeout": I, "only_unhealthy": B}}},
+    {"name": "proxy_rotate", "description": "立即为指定 profile（或全局指针）切到下一个代理；已打开会话需 close 后重新 open 生效。", "inputSchema": {"type": "object", "properties": {"profile": S}}},
+    {"name": "proxy_mode", "description": "设置代理轮换模式：sticky(每 profile 固定一个) / round_robin(每次 open 轮换) / random / none(直连)。",
+     "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sticky", "round_robin", "random", "none"]}}, "required": ["mode"]}},
+    {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
+     "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
+    {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态。", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+
+def call_tool(name, args):
+    prof = args.get("profile") or "default"
+    if name == "browser_open":
+        return client.api_open(profile=args.get("profile") or "default", url=args.get("url"),
+                               engine=args.get("engine"), headless=args.get("headless"), proxy=args.get("proxy"),
+                               fallback=args.get("fallback"))
+    if name == "browser_close":
+        return client.api_close(prof, force=bool(args.get("force")))
+    if name == "browser_sessions":
+        client.ensure_daemon()
+        return client.api_sessions()
+    action_map = {
+        "browser_goto": ("goto", {"url": args.get("url"), "wait_until": args.get("wait_until"),
+                                  "challenge_wait": args.get("challenge_wait")}),
+        "browser_snapshot": ("snapshot", {"max_refs": args.get("max_refs"), "max_text": args.get("max_text"),
+                                          "include_text": args.get("include_text")}),
+        "browser_click": ("click", {"target": args.get("target"), "button": args.get("button"),
+                                    "click_count": args.get("click_count")}),
+        "browser_hover": ("hover", {"target": args.get("target")}),
+        "browser_hold": ("hold", {"target": args.get("target"), "hold_ms": args.get("hold_ms"),
+                                  "button": args.get("button"), "jitter": args.get("jitter")}),
+        "browser_drag": ("drag", {"target": args.get("target"), "to_target": args.get("to_target"),
+                                  "to_x": args.get("to_x"), "to_y": args.get("to_y"),
+                                  "dx": args.get("dx"), "dy": args.get("dy"),
+                                  "steps": args.get("steps"), "duration_ms": args.get("duration_ms"),
+                                  "button": args.get("button"), "jitter": args.get("jitter")}),
+        "browser_select": ("select", {"target": args.get("target"), "values": args.get("values"),
+                                      "label": args.get("label"), "index": args.get("index")}),
+        "browser_upload": ("upload", {"target": args.get("target"), "files": args.get("files")}),
+        "browser_fill": ("fill", {"target": args.get("target"), "value": args.get("value")}),
+        "browser_type": ("type", {"target": args.get("target"), "text": args.get("text")}),
+        "browser_dialog": ("dialog", {"mode": args.get("mode"), "prompt_text": args.get("prompt_text"),
+                                      "clear": args.get("clear")}),
+        "browser_downloads": ("downloads", {"wait_seconds": args.get("wait_seconds")}),
+        "browser_netlog": ("netlog", {"limit": args.get("limit"), "filter": args.get("filter"),
+                                      "resource_type": args.get("resource_type"), "clear": args.get("clear")}),
+        "browser_cookies": ("cookies", {"cookie_action": args.get("action"), "urls": args.get("urls"),
+                                        "cookies": args.get("cookies"), "name": args.get("name"),
+                                        "value": args.get("value"), "url": args.get("url"),
+                                        "domain": args.get("domain"), "path": args.get("path"),
+                                        "http_only": args.get("http_only"), "secure": args.get("secure"),
+                                        "same_site": args.get("same_site")}),
+        "browser_press": ("press", {"key": args.get("key")}),
+        "browser_scroll": ("scroll", {"direction": args.get("direction"), "amount": args.get("amount")}),
+        "browser_wait": ("wait", {"seconds": args.get("seconds"), "selector": args.get("selector"), "text": args.get("text")}),
+        "browser_text": ("text", {"max_chars": args.get("max_chars")}),
+        "browser_eval": ("eval", {"script": args.get("script")}),
+        "browser_wait_clear": ("wait_clear", {"timeout": args.get("timeout"), "interval": args.get("interval")}),
+        "browser_screenshot": ("screenshot", {"path": args.get("path"), "full_page": args.get("full_page")}),
+        "browser_tabs": ("tabs", {"tab_action": args.get("action"), "index": args.get("index"), "url": args.get("url")}),
+        "browser_captcha": ("captcha", {"action_kind": args.get("action") or "scan", "captcha_type": args.get("type"),
+                                        "provider": args.get("provider"), "kind": args.get("kind"),
+                                        "sitekey": args.get("sitekey"), "url": args.get("url"),
+                                        "page_action": args.get("page_action"), "invisible": args.get("invisible"),
+                                        "proxy": args.get("proxy"), "task_type": args.get("task_type"),
+                                        "timeout": args.get("timeout"), "no_inject": args.get("no_inject"),
+                                        "target": args.get("target"), "fill_target": args.get("fill_target")}),
+        "browser_export_state": ("export_state", {"path": args.get("path")}),
+        "browser_import_state": ("import_state", {"path": args.get("path")}),
+        "browser_export_cookies": ("export_cookies", {"path": args.get("path"), "format": args.get("format")}),
+    }
+    if name in action_map:
+        act, params = action_map[name]
+        return client.api_action(prof, act, **{k: v for k, v in params.items() if v is not None})
+    if name == "browser_back":
+        return client.api_action(prof, args.get("action") or "back")
+    if name == "profile_list":
+        doc = config.load_profiles_doc()
+        return {"ok": True, "default_profile": doc["default_profile"], "profiles": doc["profiles"]}
+    if name == "profile_create":
+        prof_cfg = config.create_profile(args["name"], engine=args.get("engine"), os=args.get("os"),
+                                         locale=args.get("locale"), timezone=args.get("timezone"), headless=args.get("headless"), proxy=args.get("proxy"),
+                                         fallback=args.get("fallback"))
+        return {"ok": True, "created": args["name"], "config": prof_cfg}
+    if name == "profile_delete":
+        return config.delete_profile(args["name"], purge=bool(args.get("purge")))
+    if name == "profile_show":
+        return {"ok": True, "profile": args["name"], "config": config.get_profile(args["name"])}
+    if name == "profile_set":
+        changes = {k: args.get(k) for k in ("engine", "os", "locale", "timezone", "proxy", "fallback", "headless", "block_webrtc", "user_agent", "notes")
+                   if args.get(k) is not None}
+        if not changes:
+            return {"ok": False, "error": "没有要修改的字段"}
+        return {"ok": True, "updated": args["name"], "config": config.update_profile(args["name"], **changes)}
+    if name == "proxy_list":
+        h = args.get("healthy")
+        return proxy_pool.list_proxies(healthy=h, label=args.get("label"))
+    if name == "proxy_add":
+        return proxy_pool.add_proxy(args["url"], label=args.get("label", ""), region=args.get("region", ""), pid=args.get("id"))
+    if name == "proxy_import":
+        return proxy_pool.import_proxies(args["text"], label=args.get("label", ""), region=args.get("region", ""),
+                                         prefix=args.get("prefix") or "p", source_name="mcp")
+    if name == "proxy_remove":
+        return proxy_pool.remove_proxy(args["id"])
+    if name == "proxy_enable":
+        return proxy_pool.set_disabled(args["id"], False)
+    if name == "proxy_disable":
+        return proxy_pool.set_disabled(args["id"], True)
+    if name == "proxy_test":
+        return proxy_pool.test_all(args.get("id"), concurrency=int(args.get("concurrency") or 8),
+                                   timeout=int(args.get("timeout") or 12), only_unhealthy=bool(args.get("only_unhealthy")))
+    if name == "proxy_rotate":
+        return proxy_pool.rotate(args.get("profile"))
+    if name == "proxy_mode":
+        return proxy_pool.set_mode(args["mode"])
+    if name == "proxy_pull":
+        return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
+                                       timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
+    if name == "doctor":
+        from .cli import _doctor
+        return _doctor()
+    raise ValueError(f"未知工具: {name}")
+
+
+def _write(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
+
+
+def serve():
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    paths.ensure_dirs()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        mid = msg.get("id")
+        method = msg.get("method") or ""
+        params = msg.get("params") or {}
+        if method.startswith("notifications/") or mid is None and method != "ping":
+            continue
+        try:
+            if method == "initialize":
+                result = {
+                    "protocolVersion": params.get("protocolVersion") or "2025-06-18",
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "browserkit", "version": __version__},
+                }
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": TOOLS}
+            elif method == "tools/call":
+                tname = params.get("name")
+                targs = params.get("arguments") or {}
+                try:
+                    data = call_tool(tname, targs)
+                    is_err = isinstance(data, dict) and data.get("ok") is False
+                except Exception as e:  # noqa: BLE001
+                    data = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                    is_err = True
+                result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, default=str)}],
+                          "isError": bool(is_err)}
+            else:
+                _write({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+                continue
+            _write({"jsonrpc": "2.0", "id": mid, "result": result})
+        except Exception as e:  # noqa: BLE001
+            _write({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e)}})
