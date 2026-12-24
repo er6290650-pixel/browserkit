@@ -102,6 +102,19 @@ def save_profiles_doc(doc):
     _atomic_write(paths.CONFIG_FILE, doc)
 
 
+# ---------- v1.9：全局运行设置（运行模式 eco/lite/heavy 等） ----------
+def load_runtime():
+    paths.ensure_dirs()
+    doc = load_json(paths.RUNTIME_FILE, {})
+    return doc if isinstance(doc, dict) else {}
+
+
+def save_runtime(doc):
+    paths.ensure_dirs()
+    _atomic_write(paths.RUNTIME_FILE, doc if isinstance(doc, dict) else {})
+    return doc
+
+
 def profile_names():
     return list(load_profiles_doc()["profiles"].keys())
 

@@ -17,6 +17,9 @@
 | Anti-detection | engine-level fingerprint (Camoufox/Gecko), per-account profiles, sticky proxy pool (`proxyd`, :8766) |
 | Captcha | auto: captcha detection rides on `open/goto/snap/click/press` replies (`captcha_alert`); image captchas auto-fill (pluggable providers) |
 | Interfaces | CLI · MCP (stdio) · REST (`127.0.0.1:8765`) · `/v1` Agent Protocol |
+| Runtime modes (v1.9) | `eco` edge/低内存节能 · `lite` 绿色复用本机 Chrome/Edge · `heavy` 满配；`bk mode set eco\|lite\|heavy` |
+| Fingerprint self-check (v1.9) | `bk fp check -p <profile>`：webdriver/UA/platform/locale/时区/Client Hints/WebGL 一致性 → score |
+| Portable lite zip (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核） |
 
 ## Quick start
 
@@ -42,6 +45,19 @@ bk close -p demo
 ```
 
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.
+
+### Runtime modes & portable lite zip (v1.9)
+
+```bash
+bk mode show              # current preset, capabilities & tradeoffs
+bk mode set eco           # edge / low-memory: Chromium headless, block images/media/fonts, small snapshots
+bk mode set lite          # green portable: reuse system Chrome/Edge, no engine download
+bk mode set heavy         # full power: profile engine (Camoufox), deep snapshots/netlog/journal
+bk open demo --url https://example.com && bk fp check -p demo
+python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
+```
+
+See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes.
 
 ## The map (37 commands in 5 districts)
 

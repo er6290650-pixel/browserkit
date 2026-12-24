@@ -2,7 +2,9 @@
 .venv/
 data/
 config/profiles.json
+config/runtime.json
 config/proxyd.json
+config/proxies.json
 *.pid
 *.log
 *.bak
@@ -15,4 +17,7 @@ Thumbs.db
 # secrets
 .env
 config/*.local.json
-config/secrets.json.pytest_cache/
+config/secrets.json
+# build outputs
+dist/
+.pytest_cache/

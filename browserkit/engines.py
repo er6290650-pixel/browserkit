@@ -1,9 +1,60 @@
 """双引擎启动器：camoufox（Camoucat/Camoufox Firefox 内核）与 chromium（Patchright + 系统 Chrome/Edge）。"""
 import json
+import platform
+import re
+import sys
 import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
+
+_VER_DIR_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)$")
+
+
+def _chrome_app_dir(channel):
+    if channel == "msedge":
+        cands = EDGE_CANDIDATES
+    else:
+        cands = CHROME_CANDIDATES
+    for p in cands:
+        d = Path(p).parent
+        if d.exists():
+            return d
+    return None
+
+
+def _browser_major_version(channel):
+    """从 Chrome/Edge 安装目录的版本子目录取主版本号（用于无头 UA 去 Headless 标记）。"""
+    try:
+        d = _chrome_app_dir(channel)
+        if d is None:
+            return None
+        vers = []
+        for sub in d.iterdir():
+            if sub.is_dir():
+                m = _VER_DIR_RE.match(sub.name)
+                if m:
+                    vers.append((tuple(int(x) for x in m.groups()), int(m.group(1))))
+        return max(vers)[1] if vers else None
+    except Exception:
+        return None
+
+
+def _headless_user_agent(channel):
+    """v1.9：Chrome 无头 UA 会带 HeadlessChrome/xxx，是最高信号的自动化标记之一；
+    按本机真实浏览器版本构造 Chrome 标准 UA，仅用于 headless 且 profile 未手动指定 UA 时。"""
+    major = _browser_major_version(channel)
+    if not major:
+        return None
+    sysname = platform.system()
+    if sysname == "Windows":
+        plat = "Windows NT 10.0; Win64; x64"
+    elif sysname == "Darwin":
+        plat = "Macintosh; Intel Mac OS X 10_15_7"
+    else:
+        plat = "X11; Linux x86_64"
+    return (f"Mozilla/5.0 ({plat}) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{major}.0.0.0 Safari/537.36")
 
 
 def _merge_chromium_prefs(user_dir: Path, updates: dict) -> None:
@@ -201,6 +252,10 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         # 主世界、Web Worker、HTTP 头三者天然一致。
         args.append(f"--lang={locale}")
         args.append(f"--accept-lang={accept_lang}")
+    # v1.9：运行模式（eco）追加的 Chromium 启动参数，去重后合并
+    for extra_arg in (cfg.get("mode_chromium_args") or []):
+        if extra_arg and extra_arg not in args:
+            args.append(str(extra_arg))
     kwargs = {
         "user_data_dir": str(user_dir),
         "headless": bool(headless),
@@ -224,8 +279,14 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         kwargs["channel"] = channel
     elif any(Path(p).exists() for p in CHROME_CANDIDATES):
         kwargs["channel"] = "chrome"
+        channel = "chrome"
     elif any(Path(p).exists() for p in EDGE_CANDIDATES):
         kwargs["channel"] = "msedge"
+        channel = "msedge"
+    if headless and not cfg.get("user_agent"):
+        clean_ua = _headless_user_agent(channel)
+        if clean_ua:
+            kwargs["user_agent"] = clean_ua
     try:
         ctx = await pw.chromium.launch_persistent_context(**kwargs)
     except Exception as e:  # noqa: BLE001
@@ -236,4 +297,28 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         raise RuntimeError(
             f"Chromium(Patchright) 引擎启动失败: {e}。需本机安装 Chrome/Edge，或执行 `python -m patchright install chromium`"
         ) from e
+    # v1.9 eco 节能：按资源类型拦截图片/媒体/字体（Route 级拦截，不依赖页面配合；不影响 HTML/JS/CSS/XHR）
+    blocked_types = set()
+    if cfg.get("block_images"):
+        blocked_types.add("image")
+    if cfg.get("block_media"):
+        blocked_types.add("media")
+    if cfg.get("block_fonts"):
+        blocked_types.add("font")
+    if blocked_types:
+        async def _block_heavy_assets(route, request):
+            try:
+                if request.resource_type in blocked_types:
+                    await route.abort()
+                else:
+                    await route.continue_()
+            except Exception:
+                try:
+                    await route.continue_()
+                except Exception:
+                    pass
+        try:
+            await ctx.route("**/*", _block_heavy_assets)
+        except Exception:
+            pass
     return EngineHandle("chromium", ctx, pw=pw)

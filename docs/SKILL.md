@@ -369,3 +369,18 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **每回合自动注入 `media_sniff`**：所有浏览器动作与 `open` 回执自带 `media_sniff{videos,audios,streams,images,files,total,formats,top[{id,kind,format,mode,label,source,origin,url}],hint,at}`；导航类动作后为新页面实时结果；Agent 无需先调 sniff 即可知道页面嗅到几个音/视频及下载哪个 id。
 - **格式标注与探测**：内置 `python-magic-bin`（libmagic）+ `puremagic` + `ffprobe`；`bk download probe <file> [file...]`（MCP `browser_download mode=probe`）返回 `files[{path,size,ext,format,format_long,mime,category,methods,streams,duration_s,bit_rate,tool}]`；`artifacts[]` 落盘后自动补真实格式（`sample.bin` 实为 ASCII → `format:"txt", mime:"text/plain"`）；`caps()`/`doctor` 增加 `sniff/probe/format_tools` 说明；`BK_FFPROBE` 可指定 ffprobe 路径。
 - **日志/脱敏**：`journal` 的下载摘取字段新增 `login_mode/returned/counts/media_origin`，`picked` 摘要含 `id/rank/kind/mode/format/label/source/origin/url(脱敏)`；日志仍不含 cookie 明文。
+
+---
+
+## v1.9.0 增补：三档运行模式 / 绿色轻量包 / 指纹自检
+
+> 设计见 `docs/MODES.md`。
+
+- **三档运行模式**：`bk mode show|list|set eco|lite|heavy`（MCP `browser_mode`）。`eco`=边缘设备/节能（Chromium 无头 + Route 禁图片/媒体/字体 + block WebRTC/WebGL + 快照 40/1500 + 媒体嗅探 top1·ttl8 + 轻日志 + netlog 200 + `--disable-gpu`/单渲染进程/JS 堆 384MB）；`lite`=绿色轻量（完全复用本机 Chrome/Edge，不拦资源，快照 120/3000、嗅探 top3·ttl2.5、netlog 500）；`heavy`=重型满配（保留 profile 引擎，快照 400/12000/20 frames、嗅探 top6·ttl1.2、netlog 1500、日志 8000/200/32000）。
+- **优先级与切换**：显式参数 > `BK_MODE` > `config/runtime.json` > 便携包默认 lite（`BK_PORTABLE=1`）> heavy。模式切换后：`open` 旧会话返回 `MODE_CHANGED`；不 close 直接动作则触发 `HALTED_ENV_CHANGED`（`identity.mode_changed`）刹车。
+- **快照默认按模式**：`snap` 不传 `--max-refs/--max-text` 时取模式默认，显式传值只能收紧；`media_sniff` 的 `max_top/ttl` 同步按模式。
+- **无头 UA 修正**：Chromium 无头时按本机 Chrome/Edge 版本构造标准 Chrome UA（去 `HeadlessChrome`）；`open --headless` 不再直接暴露无头标记。
+- **指纹自检**：`bk fp check -p P`（MCP `browser_fingerprint`，需先 open）→ `score/grade/failed/warned/checks[]/signals`；覆盖 webdriver、HeadlessChrome、platform/UA OS、locale、时区、Client Hints、屏幕/硬件、WebGL（eco 禁用记 pass，SwiftShader 记 warn）、canvas。
+- **`doctor` 模式感知**：eco/lite 只要求 patchright + 本机 Chrome/Edge，`ok:true`；heavy 仍要求 Camoufox 内核 + fpgen 模型。
+- **绿色免安装包**：`scripts/build_lite.py` 默认内嵌 Python 3.12.9 嵌入式运行时 + patchright/greenlet/requests/puremagic/libmagic，不含浏览器内核；解压即用（约 50MB zip），默认 lite，支持 `bk mode set` 覆盖。
+- **未做/边界**：nokk/Obscura 未接入（Alpha 0.1.x，需要另行适配会话协议）；便携包未含 Scrapling/tbx 外部下载器（`fetch` 会提示 PROVIDER_MISSING，`download` 走 native）。

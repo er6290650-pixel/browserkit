@@ -55,16 +55,25 @@ def retention_days() -> int:
     return max(1, _env_int("BK_JOURNAL_RETENTION_DAYS", 14))
 
 
+def _mode_limit(key, default):
+    """v1.9：按运行模式取日志上限（eco 轻日志 / lite 适中 / heavy 全量）。"""
+    try:
+        from . import modes
+        return int((modes.get_mode().get("journal") or {}).get(key, default))
+    except Exception:
+        return default
+
+
 def _max_str() -> int:
-    return max(200, _env_int("BK_JOURNAL_MAX_STR", 4000))
+    return max(200, _env_int("BK_JOURNAL_MAX_STR", _mode_limit("max_str", 4000)))
 
 
 def _max_list() -> int:
-    return max(10, _env_int("BK_JOURNAL_MAX_LIST", 80))
+    return max(10, _env_int("BK_JOURNAL_MAX_LIST", _mode_limit("max_list", 80)))
 
 
 def _max_receipt() -> int:
-    return max(2000, _env_int("BK_JOURNAL_MAX_RECEIPT", 16000))
+    return max(2000, _env_int("BK_JOURNAL_MAX_RECEIPT", _mode_limit("max_receipt", 16000)))
 
 
 def journal_root() -> Path:

@@ -1,0 +1,236 @@
+"""v1.9 指纹一致性自检：把页面真实信号与 profile 声明/当前运行模式逐项比对。
+
+不是「伪造更多指纹」，而是回答：这个会话对外看起来是不是自洽的？
+检查项：webdriver、UA/platform/声明的 OS、locale/languages、时区、Client Hints、屏幕/硬件、WebGL、
+canvas 可读性；输出 score + pass/warn/fail 明细，方便 Agent 判断该不该继续访问高风控站点。
+"""
+from __future__ import annotations
+
+import time
+
+SIGNALS_JS = r"""
+() => {
+  const safe = (fn, d = null) => { try { return fn(); } catch (e) { return d; } };
+  const nav = window.navigator || {};
+  const out = {
+    ua: nav.userAgent || "",
+    platform: nav.platform || "",
+    language: nav.language || "",
+    languages: Array.from(nav.languages || []),
+    webdriver: !!nav.webdriver,
+    hardwareConcurrency: nav.hardwareConcurrency || null,
+    deviceMemory: (typeof nav.deviceMemory === "undefined") ? null : nav.deviceMemory,
+    maxTouchPoints: nav.maxTouchPoints || 0,
+    timezone: safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone, null),
+    timezoneOffsetMin: safe(() => new Date().getTimezoneOffset(), null),
+    screen: {
+      width: safe(() => screen.width, 0),
+      height: safe(() => screen.height, 0),
+      availWidth: safe(() => screen.availWidth, 0),
+      availHeight: safe(() => screen.availHeight, 0),
+      colorDepth: safe(() => screen.colorDepth, 0),
+      pixelDepth: safe(() => screen.pixelDepth, 0),
+      dpr: safe(() => window.devicePixelRatio, 0),
+    },
+    uaData: nav.userAgentData ? {
+      brands: safe(() => Array.from(nav.userAgentData.brands || []), []),
+      mobile: safe(() => !!nav.userAgentData.mobile, false),
+      platform: safe(() => nav.userAgentData.platform || "", ""),
+    } : null,
+    page: { url: safe(() => location.href, ""), title: safe(() => document.title, "") },
+  };
+  out.webgl = safe(() => {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+    if (!gl) return null;
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    return {
+      vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+      renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    };
+  }, null);
+  out.canvas = safe(() => {
+    const c = document.createElement("canvas");
+    c.width = 140; c.height = 40;
+    const x = c.getContext("2d");
+    if (!x) return null;
+    x.fillStyle = "#f60"; x.fillRect(0, 0, 140, 40);
+    x.fillStyle = "#069"; x.font = "bold 14px Arial";
+    x.fillText("browserkit-fp", 8, 26);
+    const s = c.toDataURL();
+    let h = 0;
+    for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+    return String(h >>> 0);
+  }, null);
+  return out;
+}
+"""
+
+_OS_EXPECT = {
+    "windows": {"platform": {"win32"}, "ua": ("windows",)},
+    "macos": {"platform": {"macintel", "macppc", "mac68k"}, "ua": ("macintosh", "mac os x")},
+    "linux": {"platform": {"linux x86_64", "linux i686", "linux aarch64", "linux"}, "ua": ("linux",)},
+}
+
+
+def _norm(v):
+    return str(v or "").strip().lower()
+
+
+def _check(key, level, expected, actual, hint=""):
+    return {"key": key, "level": level, "ok": level != "fail",
+            "expected": expected, "actual": actual, "hint": hint}
+
+
+def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile=None):
+    """signals = SIGNALS_JS 的返回值；cfg = 生效 profile（含 mode 合并）。纯函数，可离线单测。"""
+    s = signals if isinstance(signals, dict) else {}
+    cfg = cfg or {}
+    os_name = _norm(cfg.get("os") or "windows")
+    locale = str(cfg.get("locale") or "").strip()
+    ua = str(s.get("ua") or "")
+    platform = str(s.get("platform") or "")
+    checks = []
+
+    # 1) webdriver
+    wd = bool(s.get("webdriver"))
+    checks.append(_check("webdriver", "fail" if wd else "pass", False, wd,
+                         "navigator.webdriver=true 是最高信号的自动化标记；先确认引擎启动参数。"))
+
+    # 2) UA 里的 Headless 标记
+    hl_ua = "headlesschrome" in _norm(ua)
+    checks.append(_check("ua_not_headless", "fail" if hl_ua else "pass", "no HeadlessChrome", ua[:160],
+                         "UA 带 HeadlessChrome：改用有头或 heavy/Camoufox。"))
+
+    # 3) 声明的 OS vs platform / UA
+    exp = _OS_EXPECT.get(os_name)
+    if exp:
+        plat_ok = _norm(platform) in exp["platform"]
+        checks.append(_check("platform", "pass" if plat_ok else "fail", f"os={os_name} -> {sorted(exp['platform'])}",
+                             platform, "navigator.platform 与 profile.os 不一致，风控极易命中。"))
+        ua_ok = any(tok in _norm(ua) for tok in exp["ua"])
+        checks.append(_check("ua_os", "pass" if ua_ok else "fail", f"UA 含 {exp['ua']} 之一", ua[:160],
+                             "UA 声明的系统与 profile.os 不一致。"))
+    else:
+        checks.append(_check("platform", "warn", "os=windows/macos/linux", os_name,
+                             "profile.os 不是 windows/macos/linux，跳过平台比对。"))
+
+    # 4) 手动 UA 覆盖是否生效
+    manual_ua = str(cfg.get("user_agent") or "").strip()
+    if manual_ua:
+        checks.append(_check("manual_user_agent", "pass" if ua == manual_ua else "warn", manual_ua,
+                             ua[:160], "profile.user_agent 与页面实际 UA 不一致。"))
+
+    # 5) locale / languages
+    if locale:
+        primary = locale.split("-")[0].lower()
+        lang = _norm(s.get("language"))
+        lang_ok = bool(lang) and (lang == _norm(locale) or lang.split("-")[0] == primary)
+        checks.append(_check("language", "pass" if lang_ok else "fail", locale, s.get("language"),
+                             "navigator.language 与 profile.locale 不一致。"))
+        langs = list(s.get("languages") or [])
+        langs_ok = bool(langs) and any(_norm(x) == _norm(locale) or _norm(x).split("-")[0] == primary for x in langs)
+        checks.append(_check("languages", "pass" if langs_ok else "warn", f"含 {locale}", langs[:5],
+                             "navigator.languages 缺失或不含 profile.locale，可能造成主世界/Worker 不一致。"))
+    else:
+        checks.append(_check("language", "warn", "profile.locale 未设置", s.get("language"),
+                             "建议给 profile 设置 locale（如 zh-CN）再跑自检。"))
+
+    # 6) 时区（profile.timezone > 代理出口时区）
+    expect_tz = cfg.get("timezone") or (proxy or {}).get("timezone")
+    actual_tz = s.get("timezone")
+    if expect_tz:
+        tz_ok = _norm(actual_tz) == _norm(expect_tz)
+        checks.append(_check("timezone", "pass" if tz_ok else "fail", expect_tz, actual_tz,
+                             "时区与出口/profile 不一致（常见：海外代理 + Asia/Shanghai）。"))
+    else:
+        checks.append(_check("timezone", "pass", "auto", actual_tz[-64:] if actual_tz else actual_tz,
+                             "未显式指定时区：按浏览器/系统实际值，仅记录。"))
+
+    # 7) Client Hints：Chromium 应有 uaData，Camoufox(Firefox) 不应有
+    ua_data = s.get("uaData")
+    if engine_kind == "chromium":
+        if not ua_data:
+            checks.append(_check("client_hints", "warn", "navigator.userAgentData 存在", None,
+                                 "Chromium 缺少 Client Hints，老站点/反爬可能视为异常；检查 Chrome 版本/无痕设置。"))
+        else:
+            brands = " ".join(str(b.get("brand") or "") for b in (ua_data.get("brands") or []))
+            ch_ok = ("chromium" in brands.lower()) or ("chrome" in brands.lower())
+            checks.append(_check("client_hints", "pass" if ch_ok else "warn", "brands 含 Chromium/Chrome",
+                                 brands[:120], "Client Hints 品牌列表异常。"))
+    else:
+        checks.append(_check("client_hints", "pass" if not ua_data else "warn",
+                             "Firefox/Camoufox 无 userAgentData", bool(ua_data),
+                             "Firefox 内核出现 Chromium 的 userAgentData 反而不自洽。"))
+
+    # 8) 屏幕 / 硬件
+    scr = s.get("screen") or {}
+    w, h, cd = scr.get("width") or 0, scr.get("height") or 0, scr.get("colorDepth") or 0
+    scr_ok = w > 0 and h > 0
+    checks.append(_check("screen", "pass" if scr_ok else "fail", "width/height > 0",
+                         {"width": w, "height": h, "colorDepth": cd, "dpr": scr.get("dpr")},
+                         "屏幕尺寸为 0：典型的无头/最小化窗口异常。"))
+    checks.append(_check("color_depth", "pass" if cd >= 24 else "warn", ">= 24", cd,
+                         "色深过低不像真实桌面浏览器。"))
+    hc = s.get("hardwareConcurrency")
+    checks.append(_check("hardware_concurrency", "pass" if (isinstance(hc, (int, float)) and hc >= 1) else "warn",
+                         ">= 1", hc, "CPU 核数缺失/为 0。"))
+    dm = s.get("deviceMemory")
+    if dm is not None:
+        checks.append(_check("device_memory", "pass" if (isinstance(dm, (int, float)) and dm >= 1) else "warn",
+                             ">= 1", dm, "deviceMemory 异常。"))
+
+    # 9) WebGL（eco 主动禁 WebGL 时跳过；SwiftShader/软件渲染给出警告）
+    blocking = bool(cfg.get("block_webgl"))
+    webgl = s.get("webgl")
+    if blocking and not webgl:
+        checks.append(_check("webgl", "pass", "eco 已禁用 WebGL", None,
+                             "eco 模式主动关闭 WebGL：普通自动化没问题，高风控站点建议切 lite/heavy。"))
+    elif not webgl:
+        checks.append(_check("webgl", "warn", "可用", None,
+                             "WebGL 不可用：无头/禁用 GPU 时常见，高风控站点可能扣分。"))
+    else:
+        rend = str(webgl.get("renderer") or "")
+        soft = any(t in rend.lower() for t in ("swiftshader", "llvmpipe", "software", "basic render"))
+        checks.append(_check("webgl", "warn" if soft else "pass", "硬件渲染器", rend[:160],
+                             "检测到软件渲染器（SwiftShader/llvmpipe）：通常意味着无头或 GPU 被禁用。"))
+
+    # 10) canvas 可读性（只记录 hash，不做真实性断言）
+    canvas = s.get("canvas")
+    checks.append(_check("canvas", "pass" if canvas else "warn", "可读", canvas,
+                         "canvas 不可读或返回空：可能被隐私扩展/无头环境影响（只作提示）。"))
+
+    fails = [c for c in checks if c["level"] == "fail"]
+    warns = [c for c in checks if c["level"] == "warn"]
+    score = max(0, min(100, 100 - 20 * len(fails) - 5 * len(warns)))
+    top_hints = [c["hint"] for c in (fails + warns) if c.get("hint")][:5]
+    return {
+        "ok": len(fails) == 0,
+        "profile": profile or cfg.get("name") or cfg.get("profile"),
+        "engine": engine_kind,
+        "mode": mode or cfg.get("runtime_mode"),
+        "score": score,
+        "grade": "A" if score >= 95 else ("B" if score >= 80 else ("C" if score >= 60 else "D")),
+        "failed": len(fails),
+        "warned": len(warns),
+        "checks": checks,
+        "hints": top_hints,
+        "signals": {
+            "ua": ua,
+            "platform": platform,
+            "language": s.get("language"),
+            "languages": list(s.get("languages") or [])[:6],
+            "timezone": actual_tz,
+            "timezone_offset_min": s.get("timezoneOffsetMin"),
+            "webdriver": wd,
+            "screen": scr,
+            "hardwareConcurrency": hc,
+            "deviceMemory": dm,
+            "webgl": webgl,
+            "uaData": ua_data,
+            "canvas": canvas,
+            "page": s.get("page"),
+        },
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "hint": ("指纹自洽" if not fails else "发现硬伤：先关闭会话重开干净 profile，确认引擎/OS/locale/时区一致后再访问高风控站点。"),
+    }

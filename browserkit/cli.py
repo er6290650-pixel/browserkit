@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, modes, paths, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -56,7 +56,12 @@ def _add_profile_opt(p):
 
 
 def _doctor():
+    mode = modes.get_mode()
     res = {"ok": False, "version": __version__, "root": str(paths.ROOT),
+           "runtime_mode": {"id": mode["id"], "name": mode["name"], "source": mode.get("source"),
+                            "engine": mode.get("engine") or "profile",
+                            "blocking": [k for k in ("block_images", "block_media", "block_fonts",
+                                                     "block_webrtc", "block_webgl") if mode.get(k)]},
            "python": sys.version.split()[0], "python_exe": sys.executable, "checks": {}}
     c = res["checks"]
     c["camoufox_pkg"] = _pkg_ver("camoufox") or _pkg_ver("camoucat")
@@ -94,8 +99,12 @@ def _doctor():
         }
     except Exception as e:  # noqa: BLE001
         c["download"] = f"ERROR: {e}"
-    res["ok"] = bool(c["camoufox_pkg"] and c["patchright_pkg"] and c["camoufox_browser_installed"]
-                     and fpgen_ok and (c["chrome_exe"] or c["edge_exe"]))
+    if mode["id"] in ("eco", "lite"):
+        # 轻量档完全复用本机 Chrome/Edge：不要求 Camoufox 内核 / fpgen 指纹模型
+        res["ok"] = bool(c["patchright_pkg"] and (c["chrome_exe"] or c["edge_exe"]))
+    else:
+        res["ok"] = bool(c["camoufox_pkg"] and c["patchright_pkg"] and c["camoufox_browser_installed"]
+                         and fpgen_ok and (c["chrome_exe"] or c["edge_exe"]))
     return res
 
 
@@ -234,9 +243,21 @@ def build_parser():
     p.add_argument("--challenge-wait", dest="challenge_wait", type=float, default=12.0,
                    help="命中反爬挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
 
+    # --- v1.9 运行模式 + 指纹自检 ---
+    mp = sub.add_parser("mode", help="运行模式：eco(边缘节能) / lite(绿色轻量) / heavy(重型满配)")
+    mps = mp.add_subparsers(dest="mode_cmd")
+    mps.add_parser("show", help="查看当前模式与能力/取舍（默认）")
+    mps.add_parser("list", help="列出三档模式")
+    q = mps.add_parser("set", help="切换全局运行模式（写入 config/runtime.json）")
+    q.add_argument("mode_value", choices=list(modes.MODE_ORDER))
+    fp = sub.add_parser("fingerprint", aliases=["fp"], help="指纹一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
+    fps = fp.add_subparsers(dest="fp_cmd")
+    _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
+    _add_profile_opt(fps.add_parser("show", help="同 check"))
+
     p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
-    p.add_argument("--max-refs", type=int, default=150)
-    p.add_argument("--max-text", type=int, default=4000)
+    p.add_argument("--max-refs", type=int, default=None, help="最多返回交互元素数（默认按运行模式：eco 40 / lite 120 / heavy 400；显式传值只能收紧）")
+    p.add_argument("--max-text", type=int, default=None, help="正文最大字符数（默认按运行模式：eco 1500 / lite 3000 / heavy 12000；显式传值只能收紧）")
     p.add_argument("--no-text", action="store_true")
     p.add_argument("--ax", action="store_true", help="同时附带无障碍树（role/name 语义骨架，给 AI 省 token）")
     p.add_argument("--max-ax-nodes", type=int, default=80, help="--ax 时最多返回的无障碍节点数")
@@ -552,7 +573,8 @@ def main(argv=None):
             if args.mode in ("sniff", "sniffer") and not cli_profile:
                 cli_profile = "default"
         else:
-            cli_profile = p if cmd not in ("profile", "proxy", "fetch") else (p if cmd == "fetch" else None)
+            cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode")
+                           else (p if cmd == "fetch" else None))
         _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
                         "cmd": cmd, "t0": time.time(), "skip": False}
 
@@ -590,6 +612,20 @@ def main(argv=None):
                                  quality=args.quality, headers=args.header or None, insecure=args.insecure,
                                  engine=args.engine, dry_run=args.dry_run, timeout=args.timeout,
                                  no_cookies=args.no_cookies, use_cookies=args.use_cookies, backend=args.backend)
+            return out(res, 0 if res.get("ok") else 1)
+        if cmd == "mode":
+            mcmd = getattr(args, "mode_cmd", None) or "show"
+            if mcmd == "list":
+                return out(modes.list_modes())
+            if mcmd == "set":
+                try:
+                    return out(modes.set_active_mode(args.mode_value))
+                except Exception as e:  # noqa: BLE001
+                    return out({"ok": False, "error": str(e), "hint": "bk mode list 查看可选模式"}, 1)
+            return out(modes.describe())
+        if cmd in ("fingerprint", "fp"):
+            # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
+            res = client.api_action(p, "fingerprint")
             return out(res, 0 if res.get("ok") else 1)
         if cmd == "logs":
             return out(_cmd_logs(args))

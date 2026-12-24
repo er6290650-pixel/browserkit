@@ -7,7 +7,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, modes, paths, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -166,7 +166,14 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sticky", "round_robin", "random", "none"]}}, "required": ["mode"]}},
     {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
      "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
-    {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态。", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "browser_fingerprint",
+     "description": "指纹一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。高风控站点操作前建议跑一次。",
+     "inputSchema": {"type": "object", "properties": {"profile": S}}},
+    {"name": "browser_mode",
+     "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
+                                                       "mode": {"type": "string", "enum": ["eco", "lite", "heavy"]}}}},
+    {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
 
@@ -310,6 +317,18 @@ def call_tool(name, args):
     if name == "proxy_pull":
         return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
                                        timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
+    if name == "browser_fingerprint":
+        return client.api_action(prof, "fingerprint")
+    if name == "browser_mode":
+        act = args.get("action") or "show"
+        if act == "list":
+            return modes.list_modes()
+        if act == "set":
+            try:
+                return modes.set_active_mode(args.get("mode"))
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e), "hint": "browser_mode action=list 查看可选模式"}
+        return modes.describe()
     if name == "doctor":
         from .cli import _doctor
         return _doctor()

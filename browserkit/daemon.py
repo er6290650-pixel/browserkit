@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, journal, paths, runtime  # noqa: E402
+from browserkit import __version__, adaptive, journal, modes, paths, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -47,13 +47,14 @@ _CLOCK_ACTIONS = {
     "goto", "snapshot", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "eval", "text", "screenshot", "tabs", "back", "forward", "reload", "wait", "wait_clear",
     "challenge", "phase", "info", "captcha", "cookies", "downloads", "netlog", "dialog", "ax", "adapt", "extract",
+    "fingerprint",
 }
 # 暂存注入（staged）只随「会改变页面/发请求」的动作应用；只读查询（snap/ax/extract/adapt）不会触发它
 _STAGED_ACTIONS = {
     "goto", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "back", "forward", "reload", "wait", "wait_clear", "tabs",
 }
-_PAUSE_ALLOW = {"ack", "close", "inject", "info"}
+_PAUSE_ALLOW = {"ack", "close", "inject", "info", "fingerprint"}
 
 
 def _alive(s):
@@ -192,6 +193,16 @@ async def _handle_open_inner(payload):
                 pass
             s = None
         if s is not None:
+            active_mode = modes.active_mode_name()
+            if getattr(s, "runtime_mode", None) and s.runtime_mode != active_mode:
+                return enrich_failure({
+                    "ok": False, "code": "MODE_CHANGED", "profile": profile,
+                    "session_mode": s.runtime_mode, "active_mode": active_mode,
+                    "error": f"运行模式已从 {s.runtime_mode} 切换为 {active_mode}，当前会话仍按旧模式启动。",
+                    "hint": (f"运行模式是启动期预设：先 `bk close -p {profile}`（必要时 --force）再重新 open；"
+                             "若要继续旧会话，可 bk ack 但启动参数/资源拦截不会改变。"),
+                    "next_action": {"action": "close", "params": {"profile": profile, "force": True}},
+                })
             s.last_used = time.time()
             if payload.get("fallback") in ("off", "dallas"):
                 s.fallback = normalize_fallback(payload["fallback"])  # 当前全局强制 off（IP 回退自动关闭）
@@ -340,9 +351,12 @@ async def _dispatch(s, action, p):
     if action == "goto":
         return await s.goto(p["url"], wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
                             challenge_wait=p.get("challenge_wait", 12.0))
+    if action == "fingerprint":
+        return await s.fingerprint_check()
     if action == "snapshot":
-        res = await s.snapshot(max_refs=p.get("max_refs", 150), max_text=p.get("max_text", 4000),
-                               include_text=p.get("include_text", True), include_frames=p.get("include_frames", True))
+        res = await s.snapshot(max_refs=p.get("max_refs"), max_text=p.get("max_text"),
+                               include_text=p.get("include_text", True),
+                               include_frames=p.get("include_frames"))
         if p.get("ax"):
             try:
                 ax = await s.ax(max_nodes=p.get("max_ax_nodes", 80))

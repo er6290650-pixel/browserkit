@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, humanize, paths, runtime, state, ui
+from . import adaptive, axtree, fingerprint, humanize, modes, paths, runtime, state, ui
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
 from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
@@ -226,8 +226,12 @@ PREFIXES = ("css=", "text=", "xpath=", "role=", "placeholder=", "label=", "alt="
 
 
 class Session:
-    def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off"):
+    def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off",
+                 mode_cfg=None):
         self.profile = profile
+        # v1.9：三档运行模式（eco/lite/heavy）及本会话生效上限
+        self.mode_cfg = mode_cfg or modes.get_mode()
+        self.runtime_mode = self.mode_cfg.get("id") or modes.DEFAULT_MODE
         self.engine_kind = engine_kind
         self.handle = handle
         self.ctx = handle.ctx
@@ -251,7 +255,7 @@ class Session:
         self.dialog_prompt_text = None
         self.downloads = []
         self._pending_downloads = set()
-        self.net = collections.deque(maxlen=_NET_MAX)
+        self.net = collections.deque(maxlen=int(self.mode_cfg.get("net_max") or _NET_MAX))
         self._net_index = {}
         self._net_seq = 0
         # 验证码：最近一次探测/自动处理结果；已自动尝试过的图片验证码 key→结果（防重复扣点）
@@ -262,10 +266,16 @@ class Session:
         # v1.8.2：每回合自动注入的页面媒体嗅探摘要缓存（TTL 内复用 DOM 采集结果）
         self._media_cache = None
 
-    async def media_sniff(self, max_top: int = 3, ttl: float = 2.0):
-        """采集当前页 DOM/performance 资源 + 本会话 netlog，返回精简媒体摘要（供每回合自动注入）。"""
+    async def media_sniff(self, max_top: int | None = None, ttl: float | None = None):
+        """采集当前页 DOM/performance 资源 + 本会话 netlog，返回精简媒体摘要（供每回合自动注入）。
+        v1.9：按运行模式限额（eco top1/ttl8，lite top3/ttl2.5，heavy top6/ttl1.2）。"""
         try:
             from . import downloader as _dl
+            caps = (self.mode_cfg or {}).get("media_sniff") or {}
+            if not caps.get("auto", True):
+                return None
+            max_top = int(caps.get("max_top", max_top if max_top is not None else 3))
+            ttl = float(caps.get("ttl", ttl if ttl is not None else 2.0))
             now = time.time()
             cur_url = ""
             try:
@@ -288,6 +298,21 @@ class Session:
             return summary
         except Exception:
             return None
+
+    async def fingerprint_check(self):
+        """v1.9：指纹一致性自检（页面真实信号 vs profile 声明 / 当前模式）。"""
+        try:
+            if self.page is None:
+                self.ensure_live_page()
+            signals = await self.page.evaluate(fingerprint.SIGNALS_JS)
+            cfg = modes.effective_profile(self.profile, self.runtime_mode)
+            return fingerprint.analyze(signals if isinstance(signals, dict) else {},
+                                       cfg, self.engine_kind, mode=self.runtime_mode,
+                                       proxy=self.proxy, profile=self.profile)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "FINGERPRINT_FAILED", "profile": self.profile,
+                    "error": f"{type(e).__name__}: {e}"[:240],
+                    "hint": "先 bk open 并确认页面可用后重试；若浏览器已崩请 bk close 后重开。"}
 
     # ---------- 初始化与事件挂载 ----------
     async def init(self):
@@ -351,6 +376,9 @@ class Session:
         return {
             "profile": self.profile,
             "engine": self.engine_kind,
+            "runtime_mode": self.runtime_mode,
+            "mode_name": self.mode_cfg.get("name"),
+            "mode_features": list(self.mode_cfg.get("features") or [])[:8],
             "proxy": (self.proxy or {}).get("id") if self.proxy else None,
             "proxy_mode": self.proxy_mode,
             "fallback": self.fallback,
@@ -838,7 +866,19 @@ class Session:
         res["hint"] = wc.get("hint") or _CHALLENGE_HINT
         return res
 
-    async def snapshot(self, max_refs=150, max_text=4000, include_text=True, include_frames=True, max_frames=10):
+    async def snapshot(self, max_refs=None, max_text=None, include_text=True, include_frames=None, max_frames=None):
+        # v1.9：默认值按运行模式取（eco 40/1500/无 iframe，lite 120/3000，heavy 400/12000）；显式传参只收紧不放大
+        caps = (self.mode_cfg or {}).get("snapshot") or {}
+        cap_refs = int(caps.get("max_refs") or 150)
+        cap_text = int(caps.get("max_text") or 4000)
+        cap_frames = int(caps.get("max_frames") or 10)
+        max_refs = cap_refs if max_refs is None else min(int(max_refs), cap_refs)
+        max_text = cap_text if max_text is None else min(int(max_text), cap_text)
+        max_frames = cap_frames if max_frames is None else min(int(max_frames), cap_frames)
+        if include_frames is None:
+            include_frames = bool(caps.get("include_frames", True))
+        if caps.get("include_frames") is False:
+            include_frames = False
         max_refs = int(max_refs)
         frames = self._frames()
         if include_frames:
@@ -1440,7 +1480,8 @@ class Session:
 
 
 async def open_session(profile_name, url=None, engine=None, headless=None, proxy_override=None, fallback_override=None):
-    cfg = get_profile(profile_name)
+    mode_spec = modes.get_mode()
+    cfg = modes.effective_profile(profile_name, mode_spec["id"])
     engine_kind = engine or cfg.get("engine") or "camoufox"
     hl = bool(cfg.get("headless", False)) if headless is None else bool(headless)
     raw_fb = cfg.get("fallback", "off") if fallback_override is None else fallback_override
@@ -1451,7 +1492,8 @@ async def open_session(profile_name, url=None, engine=None, headless=None, proxy
     proxy_dict = parse_proxy_url(entry["url"]) if entry else None
     profile_data_dir = paths.PROFILES_DIR / profile_name
     handle = await open_engine(profile_name, cfg, engine_kind, proxy_dict, hl, profile_data_dir, proxy_entry=entry)
-    s = Session(profile_name, engine_kind, handle, entry, mode, profile_data_dir, headless=hl, fallback=fb)
+    s = Session(profile_name, engine_kind, handle, entry, mode, profile_data_dir, headless=hl, fallback=fb,
+                mode_cfg=mode_spec)
     await s.init()
     if url:
         try:

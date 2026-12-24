@@ -16,13 +16,14 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from . import config
+from . import config, modes
 
 STAGED_TTL_S = 120
 MAX_STAGED_OPS = 20
 
 # 变更即刹车的环境键（会话中途变化 = 换了个人/换了出口）
 CRITICAL_KINDS = {
+    "identity.mode_changed",
     "identity.engine_changed",
     "identity.headless_changed",
     "identity.humanize_changed",
@@ -34,6 +35,7 @@ CRITICAL_KINDS = {
 }
 
 HINTS = {
+    "identity.mode_changed": "运行模式（eco/lite/heavy）中途切换了，启动参数/资源拦截/限额已不一致；已阻止后续动作，请 close 后重新 open。",
     "identity.engine_changed": "会话引擎被切换（profile 配置变了），指纹档已不一致；已阻止后续动作，请 close 后重新 open。",
     "identity.headless_changed": "profile 的 headless 开关变了，浏览器窗口形态与指纹不一致；已阻止后续动作。",
     "identity.humanize_changed": "profile 的拟人输入开关变了；已阻止后续动作，确认后 ack。",
@@ -79,12 +81,16 @@ def mask_ip(ip: str | None) -> str | None:
 def build_env(session) -> dict:
     """当前会话环境指纹（内部原始值，输出前必须过 _display）。"""
     try:
-        cfg = config.get_profile(session.profile)
+        cfg = modes.effective_profile(session.profile)
     except Exception:
-        cfg = {}
+        try:
+            cfg = config.get_profile(session.profile)
+        except Exception:
+            cfg = {}
     proxy = session.proxy if isinstance(session.proxy, dict) else {}
     p_url = proxy.get("url")
     return {
+        "runtime_mode": getattr(session, "runtime_mode", None) or cfg.get("runtime_mode"),
         "engine": session.engine_kind,
         "profile_engine": cfg.get("engine"),
         "headless": bool(session.headless),
@@ -197,6 +203,7 @@ class RuntimeState:
             return []
         old, changes = self.env, []
         key_map = [
+            ("runtime_mode", "identity.mode_changed"),
             ("engine", "identity.engine_changed"),
             ("profile_engine", "identity.engine_changed"),
             ("headless", "identity.headless_changed"),

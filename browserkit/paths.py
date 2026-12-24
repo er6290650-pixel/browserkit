@@ -11,6 +11,7 @@ DOWNLOADS_DIR = DATA_DIR / "downloads"
 LOGS_DIR = DATA_DIR / "logs"
 
 CONFIG_FILE = CONFIG_DIR / "profiles.json"
+RUNTIME_FILE = CONFIG_DIR / "runtime.json"   # 全局运行设置（当前运行模式 eco/lite/heavy 等）
 PID_FILE = DATA_DIR / "daemon.pid"
 DAEMON_LOG = LOGS_DIR / "daemon.log"
 
