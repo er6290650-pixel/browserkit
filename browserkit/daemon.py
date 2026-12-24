@@ -140,6 +140,13 @@ async def _prepare_action(s, action, payload):
     ch = rt.drain()
     if ch:
         extra["changes"] = ch
+    # v1.8.2：每回合自动注入当前页面媒体嗅探摘要（带格式/来源标注的 top 候选）
+    try:
+        ms = await s.media_sniff()
+        if ms:
+            extra["media_sniff"] = ms
+    except Exception:
+        pass
     return {"clock": clock, "extra": extra}, None
 
 
@@ -202,6 +209,12 @@ async def _handle_open_inner(payload):
             ch = s.rt.drain()
             if ch:
                 snap["changes"] = ch
+            try:
+                ms = await s.media_sniff()
+                if ms:
+                    snap["media_sniff"] = ms
+            except Exception:
+                pass
             if journal.get_run(s) is None:
                 try:
                     journal.session_start(s, profile)
@@ -239,6 +252,12 @@ async def _handle_open_inner(payload):
         ch = s.rt.drain()
         if ch:
             snap["changes"] = ch
+        try:
+            ms = await s.media_sniff()
+            if ms:
+                snap["media_sniff"] = ms
+        except Exception:
+            pass
         try:
             journal.session_start(s, profile)
         except Exception:
@@ -624,6 +643,14 @@ async def _handle_action_inner(payload):
         rt.note_action(action, payload.get("target") or payload.get("url") or payload.get("selector"))
         if action in ("goto", "back", "forward", "reload", "snapshot", "tabs"):
             await runtime.inject_clock(s)
+        if action in ("goto", "back", "forward", "reload") and s.page is not None:
+            try:
+                s._media_cache = None
+                ms = await s.media_sniff()
+                if ms:
+                    ctx.setdefault("extra", {})["media_sniff"] = ms
+            except Exception:
+                pass
         if error is not None:
             raise error
         return _decorate(s, res, ctx)

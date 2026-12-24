@@ -570,11 +570,19 @@ def record_cli(argv, profile: str | None, res, duration_ms: float, cmd: str | No
         entry["result"] = {k: res[k] for k in ("ok", "error", "deleted", "created", "count", "total", "version",
                                                "closed", "stopping", "running", "purged", "name", "capability",
                                                "engine", "backend", "run_id", "out_dir", "files", "total_bytes",
-                                               "artifacts", "attempts", "proxy_mode", "dry_run")
+                                               "artifacts", "attempts", "proxy_mode", "dry_run", "login_mode",
+                                               "returned", "counts", "media_origin")
                            if k in res and res[k] is not None}
         arts = entry["result"].get("artifacts")
         if isinstance(arts, list) and len(arts) > 20:
             entry["result"]["artifacts"] = arts[:20] + [{"_truncated_items": len(arts) - 20}]
+        if isinstance(res.get("picked"), dict):
+            pk = res["picked"]
+            entry["result"]["picked"] = {"id": pk.get("id"), "rank": pk.get("rank"), "kind": pk.get("kind"),
+                                          "mode": pk.get("mode"), "format": pk.get("format"),
+                                          "label": pk.get("label"), "source": pk.get("source_label"),
+                                          "origin": pk.get("origin"),
+                                          "url": mask_url(str(pk.get("url") or ""))}
         entry["result"] = sanitize(entry["result"])
         if res.get("url"):
             entry["url"] = mask_url(str(res["url"]))

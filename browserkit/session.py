@@ -259,6 +259,35 @@ class Session:
         self._cap_auto_done = {}
         # v1.7：会话时钟 / 环境变更 / 暂存注入 / 自动刹车（daemon 与 session 共用同一份状态）
         self.rt = runtime.RuntimeState(self)
+        # v1.8.2：每回合自动注入的页面媒体嗅探摘要缓存（TTL 内复用 DOM 采集结果）
+        self._media_cache = None
+
+    async def media_sniff(self, max_top: int = 3, ttl: float = 2.0):
+        """采集当前页 DOM/performance 资源 + 本会话 netlog，返回精简媒体摘要（供每回合自动注入）。"""
+        try:
+            from . import downloader as _dl
+            now = time.time()
+            cur_url = ""
+            try:
+                cur_url = getattr(self.page, "url", "") or ""
+            except Exception:
+                cur_url = ""
+            cache = self._media_cache
+            if cache and (now - cache[0]) < ttl and (cache[1].get("url") or "") == cur_url:
+                dom = cache[1]
+            else:
+                try:
+                    r = await self.page.evaluate(_dl.SNIFF_JS)
+                    dom = r if isinstance(r, dict) else {}
+                except Exception as exc:  # noqa: BLE001
+                    dom = {"url": cur_url, "error": f"{type(exc).__name__}: {exc}"[:200]}
+                self._media_cache = (now, dom)
+            summary = _dl.summarize_resources(list(self.net), dom, max_top=max_top)
+            if summary is not None:
+                summary["at"] = round(now, 3)
+            return summary
+        except Exception:
+            return None
 
     # ---------- 初始化与事件挂载 ----------
     async def init(self):

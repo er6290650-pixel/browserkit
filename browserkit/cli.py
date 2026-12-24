@@ -89,6 +89,8 @@ def _doctor():
             "tbx_cli": str(tbx) if tbx else None,
             "tools_dir": str(downloader.tools_dir()) if downloader.tools_dir() else None,
             "engines_available": [e for e in downloader.ENGINE_LAYOUT if downloader.find_engine(e)],
+            "sniff": True,
+            "cookies_reuse_default": False,
         }
     except Exception as e:  # noqa: BLE001
         c["download"] = f"ERROR: {e}"
@@ -437,14 +439,21 @@ def build_parser():
 
     # --- v1.8.0 下载工具（包装 agent gjb 的 yt-dlp/bbdown/lux/gallery-dl/xhs/N_m3u8DL-RE/streamlink/aria2） ---
     p = sub.add_parser("download", aliases=["dl"],
-                       help="下载：视频/图库/小红书/流/直播/直链磁力（agent gjb 下载工具统一包装；auto 按 URL 路由）")
+                       help="下载：视频/图库/小红书/流/直播/直链磁力（agent gjb 下载工具统一包装；auto 按 URL 路由；sniff 嗅探已打开页面资源）")
     p.add_argument("mode", nargs="?", default="auto",
-                   help="auto（默认，按 URL 路由）/ video(media) / info / gallery / xhs / stream / record / watch / file / caps / doctor")
+                   help="auto（默认，按 URL 路由）/ video(media) / info / gallery / xhs / stream / record / watch / file / sniff / probe（本地文件格式探测）/ caps / doctor")
     p.add_argument("urls", nargs="*", help="下载链接（xhs 可多个；其余一次一个；也可省略 url 直接 bk download <url>）")
-    p.add_argument("-p", "--profile", default=None, help="从该 profile 已打开的浏览器会话导出 cookies 喂给下载引擎（需先 bk open -p P）")
-    p.add_argument("--cookies", default=None, help="Netscape cookies.txt 路径（优先于 -p 自动导出）")
-    p.add_argument("--cookie", default=None, help="Cookie 字符串（BBDown / 小红书用），如 SESSDATA=...; bili_jct=...")
-    p.add_argument("--no-cookies", action="store_true", help="配合 -p：只用该 profile 的代理/日志标记，不导出 cookies")
+    p.add_argument("-p", "--profile", default=None, help="借用该 profile 的代理/日志标记（sniff 时默认 default）；登录态复用默认关闭，加 --use-cookies 才导出该已打开会话的 cookies")
+    p.add_argument("--use-cookies", action="store_true", help="配合 -p：从该已打开的浏览器会话导出 cookies 复用登录态（默认关闭；需先 bk open -p P）")
+    p.add_argument("--cookies", default=None, help="Netscape cookies.txt 路径（显式传入优先于 --use-cookies）")
+    p.add_argument("--cookie", default=None, help="Cookie 字符串（BBDown / 小红书 / stream / file 用），如 SESSDATA=...; bili_jct=...")
+    p.add_argument("--no-cookies", action="store_true", help="配合 -p：强制不复用 cookies（默认即关闭；与 --use-cookies 同给时以 --no-cookies 为准）")
+    p.add_argument("--kind", default=None, help="sniff 过滤资源类型：stream / video / audio / image / file / page / media / any")
+    p.add_argument("--all", action="store_true", help="sniff：包含低置信/失败/分片/小图等默认被过滤的项")
+    p.add_argument("--limit", type=int, default=None, help="sniff：最多返回 N 个候选（默认 30）")
+    p.add_argument("--download", action="store_true", help="sniff：嗅探后直接下载候选资源（默认第 1 个，可配 --pick / --candidate）")
+    p.add_argument("--pick", type=int, default=None, help="sniff：选择第 N 个候选下载（rank 从 1 开始；隐含 --download）")
+    p.add_argument("--candidate", default=None, help="sniff：按候选 id（8 位）或前缀下载（比 --pick 稳定；隐含 --download）")
     p.add_argument("--proxy", default=None, help="代理：direct / auto / label:渠道 / id:节点 / 显式 URL（默认：带 -p 且 profile 配了代理则按 profile，否则直连）")
     p.add_argument("--out", default=None, help="输出目录（默认 data\\downloads\\tool\\<时间戳>）")
     p.add_argument("--format", default=None, help="视频格式选择器（media/stream，默认 bv*+ba/b）")
@@ -540,6 +549,8 @@ def main(argv=None):
     if cmd not in ("serve", "mcp", "logs"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
+            if args.mode in ("sniff", "sniffer") and not cli_profile:
+                cli_profile = "default"
         else:
             cli_profile = p if cmd not in ("profile", "proxy", "fetch") else (p if cmd == "fetch" else None)
         _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
@@ -553,6 +564,24 @@ def main(argv=None):
                 return out(downloader.caps())
             if mode == "doctor":
                 return out(downloader.doctor())
+            if mode in ("probe", "format", "magic"):
+                res = downloader.probe_files(urls)
+                return out(res, 0 if res.get("ok") else 1)
+            if mode in ("sniff", "sniffer"):
+                sn_profile = args.profile or "default"
+                if args.download or args.pick is not None or args.candidate:
+                    res = downloader.sniff_download(
+                        sn_profile, kind=args.kind, pick=args.pick or 1, candidate=args.candidate,
+                        include_all=args.all,
+                        limit=args.limit or 30, use_cookies=args.use_cookies, cookies=args.cookies,
+                        cookie=args.cookie, no_cookies=args.no_cookies, proxy=args.proxy, out=args.out,
+                        format=args.format, name=args.name, quality=args.quality,
+                        headers=args.header or None, insecure=args.insecure, engine=args.engine,
+                        dry_run=args.dry_run, timeout=args.timeout, backend=args.backend)
+                else:
+                    res = downloader.sniff(sn_profile, kind=args.kind, include_all=args.all,
+                                           limit=args.limit or 30)
+                return out(res, 0 if res.get("ok") else 1)
             if "://" in mode or mode.lower().startswith("magnet:"):
                 urls.insert(0, mode)
                 mode = "auto"
@@ -560,7 +589,7 @@ def main(argv=None):
                                  proxy=args.proxy, out=args.out, format=args.format, name=args.name,
                                  quality=args.quality, headers=args.header or None, insecure=args.insecure,
                                  engine=args.engine, dry_run=args.dry_run, timeout=args.timeout,
-                                 no_cookies=args.no_cookies, backend=args.backend)
+                                 no_cookies=args.no_cookies, use_cookies=args.use_cookies, backend=args.backend)
             return out(res, 0 if res.get("ok") else 1)
         if cmd == "logs":
             return out(_cmd_logs(args))

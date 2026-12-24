@@ -127,12 +127,13 @@ TOOLS = [
      "description": "导出 Cookie：format=netscape 生成 cookies.txt（curl/yt-dlp 可用）；format=header 生成 Cookie 请求头字符串。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "path": S, "format": {"type": "string", "enum": ["netscape", "header"]}}}},
     {"name": "browser_download",
-     "description": "下载工具统一入口（包装 agent gjb 下载引擎：yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/aria2）。mode=auto 按 URL 路由；video/media 视频；info 只看元信息；gallery 图库；xhs 小红书；stream m3u8/mpd；record 直播录制（阻塞）；file 直链/磁力。传 profile 会从已打开的浏览器会话导出 cookies 复用登录态；proxy 支持 auto/direct/label:渠道/id:节点/URL。",
+     "description": "下载工具统一入口（包装 agent gjb 下载引擎：yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/aria2）。mode=auto 按 URL 路由；video/media 视频；info 只看元信息；gallery 图库；xhs 小红书；stream m3u8/mpd；record 直播录制（阻塞）；file 直链/磁力；probe 本地文件格式探测（libmagic+puremagic+ffprobe：format/mime/streams/duration，传 url 或 urls 为文件路径）；sniff 嗅探已打开页面加载的资源（netlog+DOM+performance），候选带 id/label/format（mp4/mp3…）/origin/source_label，配 pick=N / candidate=id / download=true 直接下载（自动带 Referer，回执带 media_origin 标注）。传 profile：默认只用该 profile 的代理/日志标记，登录态复用默认关闭，需 use_cookies=true 才从已打开会话导出 cookies（需先 browser_open）。proxy 支持 auto/direct/label:渠道/id:节点/URL。",
      "inputSchema": {"type": "object", "properties": {
          "mode": S, "url": S, "urls": {"type": "array", "items": S}, "profile": S,
-         "cookies": S, "cookie": S, "no_cookies": B, "proxy": S, "out": S, "format": S,
+         "cookies": S, "cookie": S, "no_cookies": B, "use_cookies": B, "proxy": S, "out": S, "format": S,
          "name": S, "quality": S, "headers": {"type": "array", "items": S}, "insecure": B,
          "engine": S, "backend": {"type": "string", "enum": ["tbx", "native"]},
+         "kind": S, "all": B, "limit": I, "download": B, "pick": I, "candidate": S,
          "dry_run": B, "timeout": {"type": "number"}}}},
     {"name": "profile_list", "description": "列出所有指纹档案（profile）及其配置。", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "profile_create",
@@ -244,13 +245,29 @@ def call_tool(name, args):
             return downloader.caps()
         if mode == "doctor":
             return downloader.doctor()
+        if mode in ("probe", "format", "magic"):
+            return downloader.probe_files(urls)
+        if mode in ("sniff", "sniffer"):
+            sn_profile = args.get("profile") or "default"
+            sn_common = dict(kind=args.get("kind"), include_all=bool(args.get("all")),
+                             limit=args.get("limit") or 30)
+            if args.get("download") or args.get("pick") is not None or args.get("candidate"):
+                return downloader.sniff_download(
+                    sn_profile, pick=args.get("pick") or 1, candidate=args.get("candidate"),
+                    use_cookies=bool(args.get("use_cookies")),
+                    cookies=args.get("cookies"), cookie=args.get("cookie"), no_cookies=bool(args.get("no_cookies")),
+                    proxy=args.get("proxy"), out=args.get("out"), format=args.get("format"), name=args.get("name"),
+                    quality=args.get("quality"), headers=args.get("headers"), insecure=bool(args.get("insecure")),
+                    engine=args.get("engine"), dry_run=bool(args.get("dry_run")), timeout=args.get("timeout"),
+                    backend=args.get("backend"), **sn_common)
+            return downloader.sniff(sn_profile, **sn_common)
         return downloader.run(mode, urls, profile=args.get("profile"), cookies=args.get("cookies"),
                               cookie=args.get("cookie"), proxy=args.get("proxy"), out=args.get("out"),
                               format=args.get("format"), name=args.get("name"), quality=args.get("quality"),
                               headers=args.get("headers"), insecure=bool(args.get("insecure")),
                               engine=args.get("engine"), dry_run=bool(args.get("dry_run")),
                               timeout=args.get("timeout"), no_cookies=bool(args.get("no_cookies")),
-                              backend=args.get("backend"))
+                              use_cookies=bool(args.get("use_cookies")), backend=args.get("backend"))
     if name == "profile_list":
         doc = config.load_profiles_doc()
         return {"ok": True, "default_profile": doc["default_profile"], "profiles": doc["profiles"]}

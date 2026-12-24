@@ -1,4 +1,4 @@
-# browserkit v1.8.0 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志 / 下载工具统一包装
+# browserkit v1.8.2 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志 / 下载工具统一包装 / 嗅探自动注入与格式标注
 
 v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控；
 v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSONL + 复盘查询/统计/Markdown 导出）；
@@ -172,7 +172,7 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 - **auto 路由规则**：`magnet:` → `file.download`；路径以 `.m3u8/.mpd/.ism` 结尾 → `stream.download`；xiaohongshu/xhslink → `media.xhs`；pixiv/x/twitter/reddit/weibo/instagram/pinterest/tumblr/danbooru/gelbooru/deviantart/flickr/bsky/threads → `media.gallery`；其余 → `media.download`。回执 `route_reason` 写明理由；想录直播请显式 `record`。
 - **两个后端（自动选）**：`tbx`（优先：找到 `<agent gjb>/tbx/cli.py` 或 `BK_TBX_CLI`，复用 agent gjb 的引擎/代理/日志，实际命令在 `tbx_run_dir`）；`native`（找不到 tbx，或显式 `--backend native`：按同一份模板直接调用 `tools/<引擎>/...` 或 PATH 中的可执行文件，可用 `BK_DL_TOOLS_DIR` 指定 tools 目录）。两者返回同一套 JSON：`ok/capability/engine/backend/attempts/data/artifacts/out_dir/elapsed_ms/route_reason/proxy_mode`。
-- **复用已登录浏览器 cookies（核心联动）**：`bk download video <url> -p <profile>` → 先调守护进程 `export_cookies` 导出 Netscape 文件（`data/downloads/tool/_cookies/<profile>.txt`）+ 拼 Cookie 头，然后按能力喂给引擎：yt-dlp/gallery-dl `--cookies`、BBDown/xhs `--cookie`、stream `-H "Cookie: ..."`、aria2 `--header "Cookie: ..."`。会话未打开返回 `PROFILE_NOT_OPEN`（带 `next_action:{action:"open"}`）；`--no-cookies` 只保留 profile 的代理/日志标记；显式 `--cookies FILE` / `--cookie "k=v"` 优先。`--dry-run` 不真的导 cookies（用占位路径与 `<cookies-from-profile:...>`）。
+- **复用已登录浏览器 cookies（v1.8.2 改为默认关闭）**：仅给 `-p <profile>` 时只借该 profile 的代理/日志标记（`login_mode:"off"`），不再自动导出 cookies；需要复用登录态时**显式** `--use-cookies`（需先 `bk open -p P`）→ 调守护进程 `export_cookies` 导出 Netscape 文件（`data/downloads/tool/_cookies/<profile>.txt`）+ 拼 Cookie 头，喂给引擎：yt-dlp/gallery-dl `--cookies`、BBDown/xhs `--cookie`、stream `-H "Cookie: ..."`、aria2 `--header "Cookie: ..."`，`login_mode:"profile"`。会话未打开返回 `PROFILE_NOT_OPEN`；`--no-cookies` 强制关闭且优先于 `--use-cookies`；显式 `--cookies FILE` / `--cookie "k=v"` 优先（`login_mode:"explicit"`）；`--dry-run` 不真导出；给了 `-p` 但没开 `--use-cookies` 时回执带 `cookies_hint` 提醒。
 - **代理（与浏览器同一套代理池）**：`--proxy direct|auto|label:渠道|id:节点|URL`；只传 `-p profile` 且该 profile 配置了代理时，按 proxyd `/v1/select`（consumer=`bk:download:<profile>`）选出口；否则直连。失败返回 `PROXY_ERROR/BAD_PROXY` 并提示改 `--proxy direct`。
 - **产物与校验**：默认落 `data/downloads/tool/<时间戳>/`（`--out DIR` 覆盖）；回执 `artifacts[{path,bytes,kind,sha256}]`、`files/total_bytes`；已存在且未变化的旧文件不会混进 artifacts（运行前做目录快照）。落盘后可 `bk download caps` 看能力清单、`bk download doctor` 看 tbx/引擎是否就绪（`--dry-run` 打印实际 argv）。
 - **日志与复盘**：每次 `bk download` 都进 `data/logs/cli/`（`--action download` 可筛），`result` 带 `capability/engine/backend/run_id/out_dir/files/total_bytes/artifacts`，`url` 单独记录；`--cookie/--header Cookie/Authorization` 等 argv 脱敏；`-p` 自动导出的 cookies 不进入命令行与日志，但导出文件本身是敏感文件（`_cookies/<profile>.txt`，用完可删）。`bk logs tail --action download` 可直接看下载历史。
@@ -187,14 +187,41 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
   bk download video "https://youtu.be/xxx" --dry-run                   # 只看命令，不下载
   bk download caps ; bk download doctor                               # 能力清单 / 引擎体检
   ```
-- **错误码与提示**：`UNKNOWN_MODE`（列出可用模式）、`MISSING_URL`、`MULTI_URL_UNSUPPORTED`（仅 xhs 支持多 URL）、`BAD_PROXY/PROXY_ERROR`、`PROFILE_NOT_FOUND/PROFILE_NOT_OPEN`（提示 `bk open -p P` 或 `--cookies/--no-cookies`）、`TBX_NOT_FOUND/TBX_FAILED/TBX_BAD_OUTPUT`、`NO_ENGINE`、`DOWNLOAD_TIMEOUT`、`ALL_FAILED`（带 `attempts[{engine,ok,ms,error}]` 与 `hint` 分级建议）。失败也带 `next_action`。
+- **错误码与提示**：`UNKNOWN_MODE`（列出可用模式）、`MISSING_URL`、`MULTI_URL_UNSUPPORTED`（仅 xhs 支持多 URL）、`BAD_PROXY/PROXY_ERROR`、`PROFILE_NOT_FOUND/PROFILE_NOT_OPEN`（提示 `bk open -p P` 或加 `--use-cookies`/`--cookies`）、`MISSING_PROFILE`（无 `-p` 却给 `--use-cookies`）、`TBX_NOT_FOUND/TBX_FAILED/TBX_BAD_OUTPUT`、`NO_ENGINE`、`DOWNLOAD_TIMEOUT`、`ALL_FAILED`（带 `attempts[{engine,ok,ms,error}]` 与 `hint` 分级建议）。失败也带 `next_action`。
+
+---
+
+## 6.1 页面资源嗅探、每回合自动注入与格式标注（v1.8.2）
+
+> 参考市面标杆（cat-catch 扩展的 mediaExtensions 白名单 + 网络/文件头识别）后落地：候选/产物全部用短格式 token（`mp4/mp3/m3u8/jpg/pdf/bin…`）标注，并用多层识别确认真实格式。
+
+### 6.1.1 嗅探 `bk download sniff`（CLI/MCP `browser_download mode=sniff`）
+
+- **输入源合并**：守护进程 `netlog`（limit=0 全量）+ 页面 `SNIFF_JS`（DOM `<video>/<source>/<audio>`、`poster`、`<a href>`、`<img>`、`performance.getEntriesByType('resource')`、页面 URL/title 兜底）。
+- **分类与排序**：stream（m3u8/mpd/ism）→ video → audio → image → file → page → segment；按 kind/confidence/source/bytes 排序；自动过滤 blob/failed/4xx/segment/小图（<2KB）/小文件（<50KB octet-stream），`--all` 查看；`--kind` 过滤（`stream|video|audio|image|file|page|media|any`）。
+- **候选字段**：`id`（sha1(url)[:8]，稳定）、`format`（短格式）、`label`（如 `[mp4] 视频：页面标题 · clip.mp4`）、`kind`、`mode`（推荐下载模式）、`confidence`、`reason`、`sources`、`source_label`（`网络请求(media) + DOM <video>` 等）、`origin{page_url,page_title}`、`bytes/status/content_type`、`rank`。
+- **下载选中候选**：`bk download sniff -p P --candidate <id>`（比 `--pick N` 稳定，支持唯一前缀）或 `--pick N`；自动加 `Referer: 页面URL`、按 URL 文件名命名；回执追加 `picked` 与 `media_origin{id,label,format,kind,origin,source,url}`；id 不存在/不唯一返回 `CANDIDATE_NOT_FOUND`，越界 `BAD_PICK`，无候选 `NO_SNIFFED_RESOURCE`，坏过滤 `BAD_KIND`。
+
+### 6.1.2 每回合自动注入 `media_sniff`
+
+- `Session.media_sniff(max_top=3, ttl=2.0)`：页面 `SNIFF_JS` 结果按 URL+TTL 缓存，合并会话 `netlog` 后调 `downloader.summarize_resources()`。
+- daemon `_prepare_action` 在每个动作前把 `media_sniff` 放进 `extra` → `_decorate` 合并进回执（`click/fill/type/eval/snap/...` 全带）；`open` 两个分支写入 `snap`；导航类（`goto/back/forward/reload`）动作完成后清缓存重算并覆盖，保证是新页面结果。
+- 摘要字段：`{videos,audios,streams,images,files,total,formats:{mp4:1,mp3:2,…},top:[{id,kind,format,mode,label,source,origin,url}],hint,at}`；`top` 优先 stream/video/audio/已知视频站点 page，否则 file；`hint` 直接给出 `bk download sniff -p <p> --candidate <id>` 用法。Agent 不读文档也能知道当前页嗅到几个音频/视频/流/图片/文件以及下载哪个。
+
+### 6.1.3 格式标注与「最全格式工具」集成（`bk download probe`）
+
+- **库/工具**：`python-magic-bin`（libmagic，全格式魔数库）+ `puremagic`（纯 Python 兜底）+ 已有 `ffprobe`（`agent gjb/tools/ffmpeg/bin/ffprobe.exe`，可用 `BK_FFPROBE` 或 `BK_DL_TOOLS_DIR` 指定）。
+- **探测流水线 `probe_file(path)`**：libmagic MIME/描述 → 映射短格式（`FORMAT_EXT_MAP`）→ 无则 puremagic → 媒体类（MIME video/audio 或扩展名在 `MEDIA_FORMAT_EXT`）再跑 ffprobe 读容器/流/时长/码率 → 扩展名兜底；输出 `{path,size,ext,format,format_long,mime,category,methods[],streams[{type,codec,width?,height?,fps?,sample_rate?,channels?}],duration_s,bit_rate,tool}`。
+- **入口**：`bk download probe <file> [file...]`（MCP `browser_download mode=probe`，`url/urls` 传文件路径）；`bk download doctor` 增加 `format_tools{libmagic,puremagic,ffprobe}`。
+- **下载产物自动标注**：`collect_artifacts` 与 tbx 返回的产物都会补 `format/format_long/mime/category/duration_s/streams/format_tool`；候选阶段用 URL 后缀+Content-Type 预标注，落盘后用真实文件魔数复核（例如 `sample.bin` 实为 ASCII → artifact `format:"txt", mime:"text/plain"`）。
+- **格式 token 规范**：候选/产物/`label`/日志统一小写短 token（mp4/mp3/m3u8/jpg/pdf/bin/txt/exe…），配 `category`（video/audio/image/stream/document/archive/binary）。
 
 ---
 
 ## 7. 红线与安全边界
 
 - 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
-- 下载导出的 cookies 文件（`data/downloads/tool/_cookies/<profile>.txt`）等同登录态，属于敏感文件：不要提交/外发，任务结束可删；回执与日志只记路径，不落内容。
+- 下载导出的 cookies 文件（`data/downloads/tool/_cookies/<profile>.txt`）只在显式 `--use-cookies` 时生成，等同登录态，属于敏感文件：不要提交/外发，任务结束可删；回执与日志只记路径，不落内容。
 - 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。
 - 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`，**低置信度绝不自动点击**；危险按钮（支付/删除/提交）不闭眼点。
 - 全为真实时间戳与真实环境值，不伪造 `Date.now`/IP。

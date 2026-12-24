@@ -356,3 +356,16 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - 日志：每次调用写入 `data/logs/cli/`（`bk logs tail --action download` 可筛），`result` 含 `capability/engine/backend/run_id/out_dir/files/total_bytes/artifacts`，`url` 单独记录；`--cookie/--header Cookie|Authorization` 脱敏；`-p` 导出的 cookies 文件在 `data/downloads/tool/_cookies/<profile>.txt`（敏感文件，不落日志内容）。
 - 错误码：`UNKNOWN_MODE`、`MISSING_URL`、`MULTI_URL_UNSUPPORTED`、`BAD_PROXY`/`PROXY_ERROR`、`PROFILE_NOT_FOUND`/`PROFILE_NOT_OPEN`、`TBX_NOT_FOUND`/`TBX_FAILED`/`TBX_BAD_OUTPUT`、`NO_ENGINE`、`DOWNLOAD_TIMEOUT`、`ALL_FAILED`（带 `attempts[{engine,ok,ms,error}]` 与分级 `hint`）。
 - 注意：`record` / `watch` 是阻塞命令（直到流结束/停进程），可用 `--timeout` 限制；`xhs` 是唯一支持多 URL 的模式（空格分隔拼成一个 `--url`）；`file` 支持多个 `--header` 与 `--insecure`。
+
+---
+
+## v1.8.2 增补：下载资源嗅探 / 每回合自动注入 `media_sniff` / 格式标注 + `bk download probe`
+
+> 设计见 `docs/INJECTION.md` 第 6.1 节。参考 cat-catch 白名单思路，候选与产物统一用短格式 token（mp4/mp3/m3u8/jpg/pdf/bin…）标注。
+
+- **登录态复用默认关闭**：`-p <profile>` 仅借代理/日志标记（`login_mode:"off"`）；显式 `--use-cookies` 才导出已打开会话 cookies（`login_mode:"profile"`，需先 `bk open -p P`）；`--no-cookies` 强制关闭且优先；`--cookies/--cookie` 显式传入（`login_mode:"explicit"`）；无 `-p` 给 `--use-cookies` → `MISSING_PROFILE`；仅 `-p` 不含 cookies 的下载回执带 `cookies_hint`。
+- **`bk download sniff -p <profile>`**：合并 `netlog + DOM(video/source/audio/poster/a/img) + performance + 页面兜底`，返回 `candidates[{id,rank,url,kind,mode,format,label,origin{page_url,page_title},source_label,confidence,reason,sources,bytes,...}]` 与 `counts/skipped`；`--kind stream|video|audio|image|file|page|media` 过滤、`--all` 看被过滤项、`--limit` 控制数量。`label` 形如 `[mp4] 视频：页面标题 · clip.mp4`；`source_label` 标注来源（`网络请求(media)` / `DOM <video>` / `DOM <a>` / `performance` / `当前页面（站点解析）`）。
+- **选择并下载**：`bk download sniff -p P --candidate <id>`（8 位稳定 id，支持唯一前缀；比 `--pick N` 稳定）或 `--pick N`（rank 从 1 开始）→ 自动加 `Referer: 页面URL`、按 URL 命名；回执带 `picked`、`media_origin{id,label,format,kind,origin,source,url}`；错误码 `CANDIDATE_NOT_FOUND`、`BAD_PICK`、`NO_SNIFFED_RESOURCE`、`BAD_KIND`。
+- **每回合自动注入 `media_sniff`**：所有浏览器动作与 `open` 回执自带 `media_sniff{videos,audios,streams,images,files,total,formats,top[{id,kind,format,mode,label,source,origin,url}],hint,at}`；导航类动作后为新页面实时结果；Agent 无需先调 sniff 即可知道页面嗅到几个音/视频及下载哪个 id。
+- **格式标注与探测**：内置 `python-magic-bin`（libmagic）+ `puremagic` + `ffprobe`；`bk download probe <file> [file...]`（MCP `browser_download mode=probe`）返回 `files[{path,size,ext,format,format_long,mime,category,methods,streams,duration_s,bit_rate,tool}]`；`artifacts[]` 落盘后自动补真实格式（`sample.bin` 实为 ASCII → `format:"txt", mime:"text/plain"`）；`caps()`/`doctor` 增加 `sniff/probe/format_tools` 说明；`BK_FFPROBE` 可指定 ffprobe 路径。
+- **日志/脱敏**：`journal` 的下载摘取字段新增 `login_mode/returned/counts/media_origin`，`picked` 摘要含 `id/rank/kind/mode/format/label/source/origin/url(脱敏)`；日志仍不含 cookie 明文。

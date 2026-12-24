@@ -15,9 +15,10 @@
   native  找不到 tbx 时直接调用本地引擎（同级 tools/<tool>/... 或 PATH）
 
 与 browserkit 的联动：
-  -p <profile>   从已打开的浏览器会话自动导出 cookies（Netscape + Cookie 头）喂给下载引擎
+  -p <profile>   借用该 profile 的代理/日志标记；登录态复用默认关闭，加 --use-cookies 才从已打开会话导出 cookies
   --proxy auto   走 browserkit 共用代理池（proxyd /v1/select），支持 label:渠道 id:节点 direct URL
   --out DIR      默认落 data/downloads/tool/<时间戳>/，结果带 artifacts（path/bytes/kind/sha256）
+  sniff          嗅探已打开页面加载的资源（netlog + DOM + performance），推荐下载模式并可 --pick N 直接下载
   所有调用都会写入 browserkit 本地日志（bk logs tail --action download 复盘）
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import config, paths
 
@@ -315,7 +316,27 @@ def caps() -> dict:
             "examples": c.get("examples", []),
         } for cid, c in CAPABILITIES.items()],
         "hint": "用法：bk download <mode> <url> ...；mode=auto（默认）按 URL 路由。"
-                "加 -p <profile> 复用已打开浏览器的 cookies；--proxy auto 走代理池；--dry-run 只看命令。",
+                "-p <profile> 只用该 profile 的代理/日志标记，登录态复用默认关闭（需要时加 --use-cookies，需先 bk open）；"
+                "--proxy auto 走代理池；--dry-run 只看命令；"
+                "嗅探已打开页面资源：bk download sniff -p <profile> [--candidate id|--pick N|--download]；"
+                "本地文件格式探测：bk download probe <file> [file...]。",
+        "sniff": {
+            "usage": "bk download sniff -p <profile> [--kind stream|video|audio|image|file|page|media] [--all] [--limit N]",
+            "download_usage": "bk download sniff -p <profile> --candidate <id>（或 --pick N）[--use-cookies] [--out DIR] [--dry-run]",
+            "desc": "嗅探已打开页面已加载/正在播放的资源（netlog + DOM video/source/a/img + performance），"
+                    "候选带 id/label/format（mp4/mp3/m3u8…）/origin{page_url,page_title}/source_label（网络请求(media)/DOM <video>/performance/当前页面）；"
+                    "下载自动带 Referer，回执带 picked 与 media_origin 标注；登录态默认不借用，需要时加 --use-cookies",
+            "sources": ["netlog", "dom", "perf", "page"],
+            "auto_inject": "每回合回执会自动带 media_sniff 摘要（videos/audios/streams/images/files/formats/top）",
+        },
+        "probe": {
+            "usage": "bk download probe <file> [file...]",
+            "desc": "本地文件格式探测：libmagic（全格式魔数库）→ puremagic 兜底 → ffprobe（媒体容器/编码/流/时长/码率）→ 后缀兜底；"
+                    "输出 format/format_long/mime/category/streams/duration_s/bit_rate/tool",
+            "tools": {"libmagic": _try_import("magic"), "puremagic": _try_import("puremagic"),
+                      "ffprobe": str(ffprobe_exe()) if ffprobe_exe() else None},
+        },
+        "formats": {"标注": "候选与产物均带 format（短格式 token：mp4/mp3/m3u8/jpg/pdf/bin…）+ category"},
     }
 
 
@@ -323,6 +344,8 @@ def doctor(timeout: int = 60) -> dict:
     tbx = tbx_cli()
     res = {"ok": False, "backend": "tbx" if tbx else "native", "tbx_cli": str(tbx) if tbx else None,
            "tbx_python": tbx_python() if tbx else None, "tools_dir": str(tools_dir()) if tools_dir() else None,
+           "format_tools": {"libmagic": _try_import("magic"), "puremagic": _try_import("puremagic"),
+                            "ffprobe": str(ffprobe_exe()) if ffprobe_exe() else None},
            "tbx": None, "engines": {}}
     for eid in ENGINE_LAYOUT:
         p = find_engine(eid)
@@ -499,6 +522,18 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
                 entry["sha256"] = h.hexdigest()
             except Exception:
                 pass
+        try:
+            fi = probe_file(p)
+            if fi.get("ok"):
+                for k in ("format", "format_long", "mime", "category", "duration_s"):
+                    if fi.get(k) is not None:
+                        entry[k] = fi[k]
+                if fi.get("streams"):
+                    entry["streams"] = fi["streams"]
+                if fi.get("tool"):
+                    entry["format_tool"] = fi["tool"]
+        except Exception:
+            pass
         items.append(entry)
     return items
 
@@ -761,14 +796,692 @@ def _run_native(cap_id: str, cap: dict, values: dict, out_dir: Path | None, engi
 
 def _fail_hint(cap_id: str) -> str:
     hints = {
-        "media.download": "B 站/会员内容加 --cookie 或 -p <已登录 profile> 复用浏览器 cookies；网络换 --proxy auto；也可 --engine ytdlp 单测",
-        "media.gallery": "需要登录的图库加 -p <profile> 或 --cookies；被限流换 --proxy auto",
-        "media.xhs": "小红书部分内容需要网页版 Cookie：加 -p <profile> 或 --cookie \"a1=...\"",
-        "stream.download": "分片流可能需要 --header \"Referer: ...\" 或 Cookie（-p profile 自动带）",
+        "media.download": "B 站/会员内容加 --cookie 或 -p <已登录 profile> --use-cookies 复用浏览器 cookies（登录态复用默认关闭）；网络换 --proxy auto；也可 --engine ytdlp 单测",
+        "media.gallery": "需要登录的图库加 -p <profile> --use-cookies 或 --cookies；被限流换 --proxy auto",
+        "media.xhs": "小红书部分内容需要网页版 Cookie：加 -p <profile> --use-cookies 或 --cookie \"a1=...\"",
+        "stream.download": "分片流可能需要 --header \"Referer: ...\" 或 Cookie（-p profile --use-cookies 才带 cookies）",
         "stream.record": "直播录制是阻塞命令，确认流地址可访问；可用 --timeout 限制时长",
-        "file.download": "直链 403 时加 --header \"Cookie: ...\" 或 -p profile；自签证书加 --insecure；磁力需网络可连 BT",
+        "file.download": "直链 403 时加 --header \"Cookie: ...\" 或 -p profile --use-cookies；自签证书加 --insecure；磁力需网络可连 BT",
     }
     return hints.get(cap_id, "看 attempts 里的 error；可加 --dry-run 看实际命令")
+
+
+# ---------------- v1.8.1 页面资源嗅探（sniff） ----------------
+SEGMENT_EXT = {".ts", ".m4s"}
+SNIFF_SKIP_EXT = {".js", ".css", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".map", ".ico"}
+SNIFF_KIND_ORDER = {"stream": 1, "video": 3, "audio": 4, "file": 5, "image": 6, "segment": 8, "page": 9}
+FILE_EXT = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".exe", ".msi", ".apk", ".bin", ".iso", ".img", ".dmg",
+            ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub", ".torrent", ".csv", ".json", ".xml", ".txt"}
+MEDIA_PAGE_HOSTS = ("bilibili.com", "b23.tv", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "vimeo.com",
+                    "ixigua.com", "acfun.cn", "iqiyi.com", "youku.com", "mgtv.com", "kuaishou.com", "twitch.tv",
+                    "xiaohongshu.com", "xhslink.com", "pixiv.net", "twitter.com", "x.com", "weibo.com",
+                    "instagram.com", "reddit.com", "pinterest.")
+SNIFF_KINDS = ("stream", "video", "audio", "image", "file", "page", "media", "any")
+KIND_FILTERS = {
+    "stream": {"stream"},
+    "video": {"stream", "video", "page"},
+    "audio": {"audio"},
+    "image": {"image"},
+    "file": {"file"},
+    "page": {"page"},
+    "media": {"stream", "video", "audio", "page"},
+}
+SNIFF_MODE_FOR_CAP = {"media.download": "video", "media.info": "info", "media.gallery": "gallery",
+                      "media.xhs": "xhs", "stream.download": "stream", "file.download": "file"}
+
+SNIFF_JS = r"""() => {
+  const out = {url: String(location.href || ""), title: String(document.title || ""), media: [], links: [], images: [], resources: [], error: null};
+  try {
+    for (const el of Array.from(document.querySelectorAll("video,audio"))) {
+      const srcs = [];
+      if (el.currentSrc) srcs.push(el.currentSrc);
+      if (el.src) srcs.push(el.src);
+      for (const s of Array.from(el.querySelectorAll("source"))) { if (s.src) srcs.push(s.src); }
+      for (const u of Array.from(new Set(srcs))) out.media.push({url: u, tag: el.tagName.toLowerCase()});
+      if (el.poster) out.media.push({url: el.poster, tag: "poster"});
+    }
+    let n = 0;
+    for (const a of Array.from(document.querySelectorAll("a[href]"))) {
+      out.links.push({url: a.href || a.getAttribute("href") || "", text: (a.textContent || "").trim().slice(0, 80), download: a.hasAttribute("download")});
+      n += 1; if (n >= 120) break;
+    }
+    n = 0;
+    for (const img of Array.from(document.images)) {
+      const u = img.currentSrc || img.src || img.getAttribute("data-src") || img.getAttribute("data-original") || "";
+      if (u) out.images.push({url: u, alt: String(img.alt || "").slice(0, 60)});
+      n += 1; if (n >= 80) break;
+    }
+    n = 0;
+    for (const e of performance.getEntriesByType("resource")) {
+      out.resources.push({url: e.name, initiatorType: e.initiatorType || "", bytes: Math.max(e.transferSize || 0, e.encodedBodySize || 0)});
+      n += 1; if (n >= 250) break;
+    }
+  } catch (err) { out.error = String(err); }
+  return out;
+}"""
+
+
+def _filename_from_url(url: str) -> str:
+    try:
+        p = unquote(urlsplit(url).path)
+    except Exception:
+        return ""
+    nm = p.rstrip("/").rsplit("/", 1)[-1]
+    nm = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", nm).strip()
+    return nm[:120]
+
+
+def classify_resource(url: str, content_type: str = "", resource_type: str = "", source: str = "") -> tuple:
+    """按 URL 后缀 / Content-Type / 资源类型判断候选资源类别，返回 (kind, confidence, reason)；kind=None 表示不关心。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return None, "low", "empty"
+    low = raw.lower()
+    if low.startswith(("blob:", "data:", "about:", "javascript:", "chrome-extension:", "file:")):
+        return None, "low", "non_http"
+    try:
+        sp = urlsplit(raw)
+    except Exception:
+        return None, "low", "bad_url"
+    if sp.scheme not in ("http", "https"):
+        return None, "low", "non_http"
+    path = sp.path.lower()
+    base = path.rsplit("/", 1)[-1]
+    ext = ("." + base.rsplit(".", 1)[-1]) if "." in base else ""
+    ct = str(content_type or "").lower().split(";", 1)[0].strip()
+    rt = str(resource_type or "").lower()
+    if ext in (".m3u8", ".mpd", ".ism") or "mpegurl" in ct or "dash+xml" in ct or "smoothstreaming" in ct:
+        return "stream", "high", "manifest"
+    if ext in SEGMENT_EXT or re.search(r"(?:^|[/_.-])(?:seg|segment|chunk|frag)[-_]?\d+", path):
+        return "segment", "low", "media_segment"
+    if ext in VIDEO_EXT or ct.startswith("video/"):
+        return "video", "high", "video"
+    if ext in AUDIO_EXT or ct.startswith("audio/"):
+        return "audio", "high", "audio"
+    if ext in IMAGE_EXT or ct.startswith("image/"):
+        return "image", "high" if ext in IMAGE_EXT else "medium", "image"
+    if ext in SNIFF_SKIP_EXT:
+        return None, "low", "static_asset"
+    if ext in FILE_EXT:
+        return "file", "high", "file_ext"
+    if ct in ("application/octet-stream", "binary/octet-stream", "application/zip", "application/pdf",
+              "application/x-rar-compressed", "application/x-7z-compressed"):
+        return "file", "medium", "content_type"
+    if rt == "media" and not ct.startswith(("text/", "application/json", "application/javascript")):
+        return "video", "medium", "resource_type_media"
+    if rt == "image":
+        return "image", "medium", "resource_type_image"
+    return None, "low", "not_media"
+
+
+def _suggest_mode_for_kind(kind: str, url: str) -> str:
+    if kind == "stream":
+        return "stream"
+    if kind in ("video", "audio", "image", "file", "segment"):
+        return "file"
+    if kind == "page":
+        cap, _ = auto_route(url)
+        return SNIFF_MODE_FOR_CAP.get(cap, "video")
+    return "auto"
+
+
+# ---------------- v1.8.2 格式标注 + 多引擎格式探测（libmagic + puremagic + ffprobe） ----------------
+# 市面标杆做法：先看 URL 后缀 / Content-Type 给候选打格式（cat-catch 同款），
+# 落盘后对真实文件用 libmagic（主）+ puremagic（兜底）+ ffprobe（媒体容器/编码）确认真实格式。
+FORMAT_EXT_MAP = {
+    "video/mp4": "mp4", "video/x-matroska": "mkv", "video/webm": "webm", "video/quicktime": "mov",
+    "video/x-msvideo": "avi", "video/x-ms-wmv": "wmv", "video/x-flv": "flv", "video/mp2t": "ts",
+    "video/3gpp": "3gp", "video/mpeg": "mpg",
+    "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/wav": "wav",
+    "audio/x-wav": "wav", "audio/flac": "flac", "audio/x-flac": "flac", "audio/ogg": "ogg", "audio/opus": "opus",
+    "audio/webm": "weba", "audio/x-ms-wma": "wma",
+    "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp",
+    "image/svg+xml": "svg", "image/avif": "avif", "image/tiff": "tiff", "image/x-icon": "ico",
+    "application/pdf": "pdf", "application/zip": "zip", "application/x-7z-compressed": "7z",
+    "application/x-rar-compressed": "rar", "application/x-rar": "rar", "application/gzip": "gz",
+    "application/x-tar": "tar", "application/x-bittorrent": "torrent",
+    "application/vnd.apple.mpegurl": "m3u8", "application/x-mpegurl": "m3u8", "audio/mpegurl": "m3u8",
+    "application/dash+xml": "mpd", "application/vnd.ms-sstr+xml": "ism",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/epub+zip": "epub", "text/html": "html", "application/json": "json", "application/xml": "xml",
+    "text/plain": "txt", "application/x-msdownload": "exe", "application/x-dosexec": "exe",
+    "application/x-msi": "msi", "application/vnd.android.package-archive": "apk",
+    "application/x-executable": "bin", "application/x-mach-binary": "bin", "application/octet-stream": "bin",
+}
+MEDIA_FORMAT_EXT = {"mp4", "m4v", "mov", "mkv", "webm", "flv", "f4v", "avi", "wmv", "mpg", "mpeg", "ts", "m2ts",
+                    "3gp", "m3u8", "mpd", "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "weba", "wma",
+                    "aiff", "amr"}
+FORMAT_CATEGORY = {
+    "mp4": "video", "m4v": "video", "mov": "video", "mkv": "video", "webm": "video", "flv": "video", "f4v": "video",
+    "avi": "video", "wmv": "video", "mpg": "video", "mpeg": "video", "ts": "video", "m2ts": "video", "3gp": "video",
+    "m3u8": "stream", "mpd": "stream", "ism": "stream",
+    "mp3": "audio", "m4a": "audio", "aac": "audio", "wav": "audio", "flac": "audio", "ogg": "audio", "oga": "audio",
+    "opus": "audio", "weba": "audio", "wma": "audio", "aiff": "audio", "amr": "audio",
+    "jpg": "image", "jpeg": "image", "png": "image", "gif": "image", "webp": "image", "bmp": "image", "svg": "image",
+    "avif": "image", "tiff": "image", "ico": "image",
+    "pdf": "document", "doc": "document", "docx": "document", "xls": "document", "xlsx": "document",
+    "ppt": "document", "pptx": "document", "epub": "document", "txt": "document", "md": "document",
+    "html": "document", "htm": "document", "json": "document", "xml": "document", "csv": "document",
+    "srt": "document", "ass": "document",
+    "zip": "archive", "rar": "archive", "7z": "archive", "tar": "archive", "gz": "archive", "zst": "archive",
+    "bz2": "archive", "exe": "binary", "msi": "binary", "apk": "binary", "dmg": "binary", "iso": "binary",
+    "bin": "binary", "dll": "binary", "elf": "binary", "macho": "binary",
+}
+KIND_ZH = {"stream": "视频流", "video": "视频", "audio": "音频", "image": "图片", "file": "文件",
+           "page": "整页资源", "segment": "分片"}
+
+
+def _url_ext(url: str) -> str:
+    try:
+        path = urlsplit(str(url or "")).path.lower()
+    except Exception:
+        return ""
+    base = path.rstrip("/").rsplit("/", 1)[-1]
+    if "." not in base:
+        return ""
+    return base.rsplit(".", 1)[-1]
+
+
+def _format_from_url(url: str, content_type: str = "") -> str | None:
+    ext = _url_ext(url)
+    ct = str(content_type or "").lower().split(";", 1)[0].strip()
+    if ext in ("m3u8", "m3u", "mpd", "ism"):
+        return "m3u8" if ext == "m3u" else ext
+    if ct in FORMAT_EXT_MAP and (ext in ("", "php", "asp", "aspx", "jsp") or ct != "application/octet-stream"):
+        return FORMAT_EXT_MAP[ct]
+    if ext and ext not in ("html", "htm", "php", "asp", "aspx", "jsp", "do", "action"):
+        return ext
+    return FORMAT_EXT_MAP.get(ct)
+
+
+def ffprobe_exe() -> Path | None:
+    envp = os.environ.get("BK_FFPROBE")
+    if envp and Path(envp).exists():
+        return Path(envp)
+    td = tools_dir()
+    if td:
+        for rel in ("ffmpeg/bin/ffprobe.exe", "ffmpeg/ffprobe.exe", "ffmpeg/bin/ffprobe"):
+            p = td / rel
+            if p.exists():
+                return p
+    w = shutil.which("ffprobe")
+    return Path(w) if w else None
+
+
+def probe_file(path) -> dict:
+    """识别本地文件真实格式：libmagic(全格式魔数库) → puremagic 兜底 → ffprobe(媒体容器/编码/音轨字幕流) → 后缀兜底。"""
+    p = Path(path).expanduser()
+    if not p.exists() or not p.is_file():
+        return {"ok": False, "path": str(p), "error": "文件不存在"}
+    try:
+        st = p.stat()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "path": str(p), "error": str(e)[:200]}
+    ext = p.suffix.lower().lstrip(".")
+    res = {"ok": True, "path": str(p), "size": st.st_size, "ext": ext or None,
+           "format": ext or None, "format_long": None,
+           "category": FORMAT_CATEGORY.get(ext, "other" if ext else "unknown"),
+           "mime": None, "description": None, "tool": None, "methods": [],
+           "streams": [], "duration_s": None, "bit_rate": None}
+    mime = desc = None
+    try:
+        import magic  # type: ignore
+        try:
+            mime = magic.from_file(str(p), mime=True)
+        except Exception:
+            mime = None
+        try:
+            desc = magic.from_file(str(p))
+        except Exception:
+            desc = None
+        if mime or desc:
+            res["methods"].append("libmagic")
+            res["mime"] = mime
+            res["description"] = str(desc)[:300] if desc else None
+    except Exception:
+        pass
+    fmt_from_mime = FORMAT_EXT_MAP.get(str(mime or "").lower())
+    if not fmt_from_mime:
+        try:
+            import puremagic  # type: ignore
+            pm = puremagic.from_file(str(p))
+            if isinstance(pm, str) and pm:
+                pext = pm if pm.startswith("*") is False else pm
+                pext = pext.split("/")[-1].strip().lower()
+                if pext.startswith("."):
+                    pext = pext[1:]
+                if pext and pext not in ("empty", "data"):
+                    res["methods"].append("puremagic")
+                    fmt_from_mime = pext
+        except Exception:
+            pass
+    if fmt_from_mime:
+        res["format"] = fmt_from_mime
+    elif ext:
+        res["format"] = ext
+    res["format_long"] = res.get("description") or None
+    media_like = str(mime or "").startswith(("video/", "audio/")) or ext in MEDIA_FORMAT_EXT
+    if media_like and ext not in ("m3u8", "mpd", "ism"):
+        fp = ffprobe_exe()
+        if fp:
+            try:
+                r = subprocess.run([str(fp), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(p)],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+                info = _parse_json(r.stdout) if (r.stdout or "").strip() else None
+                if isinstance(info, dict) and (info.get("format") or info.get("streams")):
+                    fou = info.get("format") or {}
+                    fname = str(fou.get("format_name") or "")
+                    parts = [x for x in fname.split(",") if x]
+                    cand_fmt = None
+                    if ext and ext in parts:
+                        cand_fmt = ext
+                    elif "mp4" in parts:
+                        cand_fmt = "mp4"
+                    elif "matroska" in parts:
+                        cand_fmt = "webm" if ext == "webm" else "mkv"
+                    elif "mp3" in parts:
+                        cand_fmt = "mp3"
+                    elif parts:
+                        cand_fmt = parts[0]
+                    streams = []
+                    for s in (info.get("streams") or [])[:6]:
+                        item = {"type": s.get("codec_type"), "codec": s.get("codec_name")}
+                        if s.get("width"):
+                            item["width"] = s.get("width")
+                            item["height"] = s.get("height")
+                        if s.get("r_frame_rate"):
+                            item["fps"] = s.get("r_frame_rate")
+                        if s.get("sample_rate"):
+                            item["sample_rate"] = s.get("sample_rate")
+                            item["channels"] = s.get("channels")
+                        streams.append(item)
+                    res["streams"] = streams
+                    types = {x.get("type") for x in streams}
+                    if "video" in types:
+                        res["category"] = "video"
+                    elif "audio" in types:
+                        res["category"] = "audio"
+                    if cand_fmt:
+                        res["format"] = cand_fmt
+                    if fou.get("format_long_name"):
+                        res["format_long"] = fou.get("format_long_name")
+                    if fou.get("duration") not in (None, "N/A"):
+                        try:
+                            res["duration_s"] = round(float(fou["duration"]), 3)
+                        except Exception:
+                            pass
+                    if fou.get("bit_rate") not in (None, "N/A"):
+                        try:
+                            res["bit_rate"] = int(fou["bit_rate"])
+                        except Exception:
+                            pass
+                    res["methods"].append("ffprobe")
+            except Exception:
+                pass
+    fmt = str(res.get("format") or "").lower()
+    res["format"] = fmt or None
+    if res.get("category") not in ("video", "audio") and fmt in FORMAT_CATEGORY:
+        res["category"] = FORMAT_CATEGORY[fmt]
+    res["tool"] = "+".join(res["methods"]) or "extension"
+    return res
+
+
+def probe_files(paths) -> dict:
+    files = [probe_file(x) for x in (paths or [])]
+    if not files:
+        return {"ok": False, "code": "MISSING_PATH", "error": "缺少文件路径",
+                "hint": "用法：bk download probe <file> [file...]（或 bk dl probe <file>）"}
+    ok = all(f.get("ok") for f in files)
+    out = {"ok": ok, "count": len(files), "files": files,
+           "tools": {"libmagic": _try_import("magic"), "puremagic": _try_import("puremagic"),
+                     "ffprobe": str(ffprobe_exe()) if ffprobe_exe() else None},
+           "hint": "format=短格式（mp4/mp3/pdf…）；streams 为音视频/字幕流；libmagic 看任意文件魔数，ffprobe 看媒体容器/编码"}
+    if not ok:
+        out["error"] = "部分文件不存在或无法读取"
+    return out
+
+
+def _try_import(name: str) -> bool:
+    try:
+        __import__(name)
+        return True
+    except Exception:
+        return False
+
+
+def _make_label(kind: str, url: str, title: str, page_url: str, fmt: str | None = None) -> str:
+    zh = KIND_ZH.get(kind, kind)
+    ctx = (title or "").strip() or (urlsplit(page_url).netloc if page_url else "") or "当前页面"
+    if len(ctx) > 40:
+        ctx = ctx[:40] + "…"
+    f = str(fmt or "").lower()
+    ftag = f"[{f}] " if f else ""
+    if kind == "page":
+        return f"{ftag}{zh}：{ctx}"
+    nm = _filename_from_url(url)
+    if nm and len(nm) <= 80 and nm not in ctx:
+        return f"{ftag}{zh}：{ctx} · {nm}"
+    return f"{ftag}{zh}：{ctx}"
+
+
+def _source_detail(c: dict) -> str:
+    parts = []
+    if "netlog" in c.get("sources", []):
+        rt = c.get("resource_type") or ""
+        parts.append(f"网络请求({rt})" if rt else "网络请求")
+    if "dom" in c.get("sources", []):
+        tag = c.get("tag")
+        if tag:
+            parts.append(f"DOM <{tag}>")
+        elif c.get("alt") is not None:
+            parts.append("DOM <img>")
+        elif c.get("link_text") is not None:
+            parts.append("DOM <a>")
+        else:
+            parts.append("DOM")
+    if "perf" in c.get("sources", []):
+        parts.append("performance")
+    if "page" in c.get("sources", []):
+        parts.append("当前页面（站点解析）")
+    return " + ".join(parts) or "页面"
+
+
+def _annotate_candidate(c: dict, page_url: str, title: str) -> None:
+    kind = c.get("kind") or ""
+    fmt = "page" if kind == "page" else _format_from_url(c.get("url", ""), c.get("content_type", ""))
+    if not fmt:
+        fmt = "bin" if kind in ("file", "video", "audio", "image") else kind
+    c["id"] = hashlib.sha1(str(c.get("url") or "").encode("utf-8")).hexdigest()[:8]
+    c["format"] = fmt
+    c["origin"] = {"page_url": page_url or None, "page_title": title or None}
+    c["source_label"] = _source_detail(c)
+    c["label"] = _make_label(kind, c.get("url", ""), title, page_url, fmt)
+
+
+def analyze_resources(net_entries, dom=None, *, include_all: bool = False) -> dict:
+    """合并 netlog + DOM/performance 为带标注候选（id/label/format/origin/source_label），按优先级排序。"""
+    dom = dom if isinstance(dom, dict) else {}
+    page_url = str(dom.get("url") or "").strip()
+    title = str(dom.get("title") or "").strip()
+    raw_items = []
+    for e in (net_entries or []):
+        raw_items.append({"url": e.get("url") or "", "source": "netlog",
+                          "resource_type": e.get("resource_type") or "", "status": e.get("status"),
+                          "failed": e.get("failed"), "content_type": e.get("content_type") or "",
+                          "bytes": e.get("bytes") or 0, "at": e.get("at")})
+    for m in (dom.get("media") or []):
+        raw_items.append({"url": m.get("url") or "", "source": "dom", "resource_type": "media",
+                          "tag": m.get("tag"), "bytes": 0, "content_type": "", "status": None, "failed": None})
+    for l in (dom.get("links") or []):
+        raw_items.append({"url": l.get("url") or "", "source": "dom", "resource_type": "link",
+                          "link_text": l.get("text"), "bytes": 0, "content_type": "", "status": None, "failed": None})
+    for im in (dom.get("images") or []):
+        raw_items.append({"url": im.get("url") or "", "source": "dom", "resource_type": "image",
+                          "alt": im.get("alt"), "bytes": 0, "content_type": "", "status": None, "failed": None})
+    for r in (dom.get("resources") or []):
+        raw_items.append({"url": r.get("url") or "", "source": "perf",
+                          "resource_type": r.get("initiatorType") or "", "bytes": r.get("bytes") or 0,
+                          "content_type": "", "status": None, "failed": None})
+
+    skipped = {"total": 0, "blob": 0, "failed": 0, "tiny": 0, "segment": 0, "ignored": 0}
+    tiny_urls = set()
+    for e in (net_entries or []):
+        try:
+            eb = int(e.get("bytes") or 0)
+        except Exception:
+            eb = 0
+        if 0 < eb < 2048:
+            tiny_urls.add(str(e.get("url") or "").split("#", 1)[0])
+    tiny_counted = set()
+    merged = {}
+    for it in raw_items:
+        u = str(it.get("url") or "").strip()
+        if not u:
+            continue
+        skipped["total"] += 1
+        if u.lower().startswith("blob:"):
+            skipped["blob"] += 1
+            continue
+        kind_, conf, why = classify_resource(u, it.get("content_type", ""), it.get("resource_type", ""), it.get("source", ""))
+        if kind_ is None:
+            skipped["ignored"] += 1
+            continue
+        if not include_all:
+            if it.get("failed") or (isinstance(it.get("status"), int) and it["status"] >= 400):
+                skipped["failed"] += 1
+                continue
+        if kind_ == "segment" and not include_all:
+            skipped["segment"] += 1
+            continue
+        b = int(it.get("bytes") or 0)
+        norm = u.split("#", 1)[0]
+        if not include_all and kind_ == "image" and ((0 < b < 2048) or norm in tiny_urls):
+            if norm not in tiny_counted:
+                skipped["tiny"] += 1
+                tiny_counted.add(norm)
+            continue
+        if (not include_all and it.get("source") == "netlog" and kind_ == "file" and why == "content_type"
+                and 0 < b < 51200):
+            skipped["tiny"] += 1
+            continue
+        cur = merged.get(norm)
+        if cur is None:
+            cur = {"url": norm, "kind": kind_, "confidence": conf, "reason": why,
+                   "mode": _suggest_mode_for_kind(kind_, norm), "sources": [],
+                   "resource_type": it.get("resource_type") or "", "status": it.get("status"),
+                   "content_type": it.get("content_type") or "", "bytes": b, "at": it.get("at")}
+            for kk in ("link_text", "alt", "tag"):
+                if it.get(kk):
+                    cur[kk] = it[kk]
+            merged[norm] = cur
+        else:
+            if SNIFF_KIND_ORDER.get(kind_, 9) < SNIFF_KIND_ORDER.get(cur["kind"], 9):
+                cur.update({"kind": kind_, "confidence": conf, "reason": why,
+                            "mode": _suggest_mode_for_kind(kind_, norm)})
+            if b > int(cur.get("bytes") or 0):
+                cur["bytes"] = b
+            if it.get("status") is not None and cur.get("status") is None:
+                cur["status"] = it["status"]
+            if it.get("content_type") and not cur.get("content_type"):
+                cur["content_type"] = it["content_type"]
+            if it.get("resource_type") and not cur.get("resource_type"):
+                cur["resource_type"] = it["resource_type"]
+        if it["source"] not in cur["sources"]:
+            cur["sources"].append(it["source"])
+
+    if page_url:
+        normp = page_url.split("#", 1)[0]
+        if normp not in merged:
+            host = urlsplit(normp).netloc.lower()
+            known = any(h in host for h in MEDIA_PAGE_HOSTS)
+            cap, route_reason = auto_route(normp)
+            merged[normp] = {"url": normp, "kind": "page", "confidence": "medium" if known else "low",
+                             "reason": "media_page" if known else "page_self", "mode": SNIFF_MODE_FOR_CAP.get(cap, "video"),
+                             "sources": ["page"], "resource_type": "document", "status": None,
+                             "content_type": "text/html", "bytes": 0, "name": title or "", "at": None,
+                             "_known_page": known, "route_reason": route_reason}
+    for c in merged.values():
+        _annotate_candidate(c, page_url, title)
+
+    def _rank(c):
+        k = c["kind"]
+        base = 2 if (k == "page" and c.get("_known_page")) else SNIFF_KIND_ORDER.get(k, 9)
+        conf_rank = 0 if c.get("confidence") == "high" else (1 if c.get("confidence") == "medium" else 2)
+        src_rank = 0 if any(s in c["sources"] for s in ("netlog", "dom")) else 1
+        return (base, conf_rank, src_rank, -int(c.get("bytes") or 0), c["url"])
+
+    cands = sorted(merged.values(), key=_rank)
+    counts = {}
+    for c in cands:
+        counts[c["kind"]] = counts.get(c["kind"], 0) + 1
+    return {"page": {"url": page_url, "title": title}, "candidates": cands, "counts": counts, "skipped": skipped}
+
+
+def summarize_resources(net_entries, dom=None, *, max_top: int = 3) -> dict | None:
+    """给每回合自动注入/下载回执用的精简嗅探摘要：各类型计数 + 格式分布 + 前 N 个带标注候选。"""
+    try:
+        info = analyze_resources(net_entries, dom, include_all=False)
+    except Exception:
+        return None
+    page, cands, counts = info["page"], info["candidates"], info["counts"]
+    if not page.get("url") and not cands:
+        return None
+    formats = {}
+    for c in cands:
+        fmt = str(c.get("format") or "bin")
+        formats[fmt] = formats.get(fmt, 0) + 1
+    summary = {"videos": counts.get("video", 0), "audios": counts.get("audio", 0),
+               "streams": counts.get("stream", 0), "images": counts.get("image", 0),
+               "files": counts.get("file", 0), "total": len(cands), "formats": formats}
+    av = [c for c in cands if c["kind"] in ("stream", "video", "audio")
+          or (c["kind"] == "page" and c.get("_known_page"))]
+    if not av:
+        av = [c for c in cands if c["kind"] == "file"]
+    top = []
+    for c in av[:max_top]:
+        top.append({"id": c["id"], "kind": c["kind"], "format": c.get("format"), "mode": c.get("mode"),
+                    "label": c.get("label"), "source": c.get("source_label"), "origin": c.get("origin"),
+                    "url": str(c.get("url") or "")[:200]})
+    if top:
+        summary["top"] = top
+        summary["hint"] = ("下载其中某个：bk download sniff -p <profile> --candidate <id>（或 --pick <rank>）；"
+                           "自动带 Referer；登录态默认不借用，需要时加 --use-cookies")
+    return summary
+
+
+def sniff(profile: str = "default", *, kind: str | None = None, include_all: bool = False,
+          limit: int = 30) -> dict:
+    """嗅探已打开页面加载/正在播放的资源：netlog + DOM（video/source/a/img）+ performance + 页面自身兜底。"""
+    from . import client
+    prof = str(profile or "default")
+    kf = str(kind or "").strip().lower()
+    if kf and kf not in SNIFF_KINDS:
+        return {"ok": False, "code": "BAD_KIND", "error": f"未知资源类型过滤: {kind}",
+                "hint": "可用：stream / video / audio / image / file / page / media / any"}
+    hint_open = (f"先打开目标页面：bk open -p {prof} --url <页面>（需要先让资源加载/播放），"
+                 f"再执行 bk download sniff -p {prof}")
+    try:
+        net = client.api_action(prof, "netlog", limit=0)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "PROFILE_NOT_OPEN", "error": f"无法连接浏览器会话 '{prof}': {e}"[:300],
+                "hint": hint_open, "next_action": {"action": "open", "params": {"profile": prof}}}
+    if not isinstance(net, dict) or not net.get("ok"):
+        code = "PROFILE_NOT_OPEN" if (isinstance(net, dict) and net.get("code") in ("NOT_OPEN", "NO_SESSION")) else "SNIFF_FAILED"
+        err = (net or {}).get("error") if isinstance(net, dict) else "守护进程返回异常"
+        return {"ok": False, "code": code, "error": f"profile '{prof}' 资源嗅探失败: {err}"[:300],
+                "hint": hint_open, "next_action": {"action": "open", "params": {"profile": prof}}}
+    dom = {}
+    try:
+        ev = client.api_action(prof, "eval", script=SNIFF_JS)
+        if isinstance(ev, dict) and ev.get("ok") and isinstance(ev.get("result"), dict):
+            dom = ev["result"]
+    except Exception:  # noqa: BLE001
+        dom = {}
+    page_url = str(dom.get("url") or "").strip()
+    title = str(dom.get("title") or "").strip()
+    info = analyze_resources(net.get("entries") or [], dom, include_all=include_all)
+    page = info["page"]
+    page_url = page.get("url") or page_url
+    title = page.get("title") or title
+    cands = list(info["candidates"])
+    counts = dict(info["counts"])
+    if kf and kf not in ("any", "all"):
+        allowed = KIND_FILTERS.get(kf, {kf})
+        cands = [c for c in cands if c["kind"] in allowed]
+    try:
+        lim = int(limit) if limit else 30
+    except Exception:
+        lim = 30
+    lim = max(1, min(lim, 200))
+    total = len(cands)
+    shown = []
+    for i, c in enumerate(cands[:lim], 1):
+        item = dict(c)
+        item.pop("_known_page", None)
+        item["rank"] = i
+        shown.append(item)
+    res = {"ok": True, "profile": prof, "page": {"url": page_url, "title": title},
+           "count": total, "returned": len(shown), "counts": counts, "candidates": shown,
+           "skipped": info["skipped"],
+           "hint": ("下载某个候选：bk download sniff -p %s --candidate <id>（或 --pick <rank>；自动带 Referer；"
+                    "登录态默认不借用，需要时加 --use-cookies）；过滤：--kind stream|video|audio|image|file|page|media" % prof)
+           if total else ("没嗅探到可下载资源：先播放/滚动页面让请求发生（或等几秒）；"
+                          "可加 --all 看被过滤项（blob/failed/segment 不可或不宜直接下载）；"
+                          "也可直接 bk download <页面URL> 走站点解析")}
+    if dom.get("error"):
+        res["warnings"] = [f"DOM/performance 采集异常: {dom['error']}"[:200]]
+    return res
+
+
+def sniff_download(profile: str = "default", *, kind: str | None = None, pick: int = 1,
+                   candidate: str | None = None,
+                   include_all: bool = False, limit: int = 30, use_cookies: bool = False,
+                   cookies: str | None = None, cookie: str | None = None, proxy: str | None = None,
+                   out: str | None = None, format: str | None = None, name: str | None = None,
+                   quality: str | None = None, headers=None, insecure: bool = False,
+                   engine: str | None = None, dry_run: bool = False, timeout: float | None = None,
+                   no_cookies: bool = False, backend: str | None = None) -> dict:
+    """先嗅探页面资源，再按 --candidate <id> / --pick N 选候选交给 downloader.run 下载（自动带 Referer）。"""
+    prof = str(profile or "default")
+    sn = sniff(prof, kind=kind, include_all=include_all, limit=limit)
+    if not sn.get("ok"):
+        return sn
+    cands = sn.get("candidates") or []
+    brief = {"page": sn.get("page"), "count": sn.get("count"), "returned": sn.get("returned"),
+             "counts": sn.get("counts"), "skipped": sn.get("skipped")}
+    if not cands:
+        return {"ok": False, "code": "NO_SNIFFED_RESOURCE", "error": "当前页面没有嗅探到可下载资源",
+                "hint": sn.get("hint"), "sniff": brief}
+    if candidate:
+        cid = str(candidate).strip().lower()
+        matches = [c for c in cands if str(c.get("id") or "").lower() == cid]
+        if not matches:
+            matches = [c for c in cands if str(c.get("id") or "").lower().startswith(cid)]
+        if len(matches) != 1:
+            return {"ok": False, "code": "CANDIDATE_NOT_FOUND",
+                    "error": f"未找到候选 id={candidate}（当前 {len(cands)} 个候选）" if not matches
+                    else f"候选 id={candidate} 不唯一，请写完整 8 位 id",
+                    "hint": "先用 bk download sniff -p <profile> 看候选的 id / label / format / origin",
+                    "sniff": {**brief, "candidates": cands[:10]}}
+        cand = matches[0]
+    else:
+        try:
+            idx = int(pick if pick is not None else 1)
+        except Exception:
+            idx = 1
+        if idx < 1 or idx > len(cands):
+            return {"ok": False, "code": "BAD_PICK",
+                    "error": f"--pick {idx} 超出范围（当前候选共 {len(cands)} 个，rank 从 1 开始）",
+                    "hint": "先用 bk download sniff -p <profile> 查看候选列表",
+                    "sniff": {**brief, "candidates": cands[:10]}}
+        cand = cands[idx - 1]
+    hdrs = [str(h) for h in (headers or []) if str(h).strip()]
+    page_url = (sn.get("page") or {}).get("url")
+    if page_url and not any(h.lower().startswith("referer:") for h in hdrs):
+        hdrs.append(f"Referer: {page_url}")
+    nm = name
+    if not nm and cand.get("kind") in ("video", "audio", "image", "file", "segment"):
+        nm = _filename_from_url(cand.get("url", ""))
+        if nm and "." not in nm:
+            nm = None
+    dl = run(cand["mode"], [cand["url"]], profile=profile, cookies=cookies, cookie=cookie,
+             proxy=proxy, out=out, format=format, name=nm, quality=quality,
+             headers=hdrs or None, insecure=insecure, engine=engine, dry_run=dry_run,
+             timeout=timeout, no_cookies=no_cookies, backend=backend, use_cookies=use_cookies)
+    res = dict(dl)
+    res["sniff"] = {**brief, "candidates": cands[:10]}
+    res["picked"] = cand
+    res["media_origin"] = {"id": cand.get("id"), "label": cand.get("label"), "format": cand.get("format"),
+                           "kind": cand.get("kind"), "origin": cand.get("origin"),
+                           "source": cand.get("source_label"), "url": cand.get("url")}
+    if not res.get("ok") and not res.get("hint") and sn.get("hint"):
+        res["hint"] = sn["hint"]
+    return res
 
 
 # ---------------- 主入口 ----------------
@@ -777,7 +1490,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
         format: str | None = None, name: str | None = None, quality: str | None = None,
         headers: list | None = None, insecure: bool = False, engine: str | None = None,
         dry_run: bool = False, timeout: float | None = None, no_cookies: bool = False,
-        backend: str | None = None) -> dict:
+        use_cookies: bool = False, backend: str | None = None) -> dict:
     t0 = time.time()
     if isinstance(urls, str):
         urls = [urls]
@@ -834,17 +1547,22 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
     if backend_l == "tbx" and tbx_cli() is None:
         return fail("TBX_NOT_FOUND", "未找到 agent gjb 的 tbx（<agent gjb>/tbx/cli.py 或 BK_TBX_CLI）",
                     "设置 BK_TBX_CLI 指向 tbx/cli.py；或用 --backend native 直接调用本地引擎")
+    if use_cookies and not profile:
+        return fail("MISSING_PROFILE", "--use-cookies 需要配合 -p <profile> 使用",
+                    "例：bk download video <url> -p <profile> --use-cookies（需先 bk open -p <profile>，登录态复用默认关闭）",
+                    {"action": "open", "params": {"profile": "default", "url": "about:blank"}})
 
     # 4) 代理
     proxy_url, proxy_mode, perr = resolve_proxy(proxy, profile)
     if perr:
         return {**perr, "capability": cap_id, "backend": backend_l}
 
-    # 5) cookies（-p profile 自动导出；显式 --cookies/--cookie 优先）
+    # 5) cookies（登录态复用默认关闭：仅显式 --use-cookies / --cookies / --cookie 才带）
     cookies_file = str(Path(cookies).expanduser().resolve()) if cookies else None
     cookie_str = cookie
     cookie_info = None
-    if profile and not no_cookies and not cookies_file and not cookie_str:
+    cookie_mode = "explicit" if (cookies_file or cookie_str) else "off"
+    if profile and use_cookies and not no_cookies and not cookies_file and not cookie_str:
         if any(k in spec for k in ("cookies", "cookie", "header")):
             if dry_run:
                 # dry-run 不碰浏览器/文件：只展示计划中的 cookies 路径与占位头
@@ -858,6 +1576,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
                 cookies_file = ex.get("cookies_file")
                 cookie_str = ex.get("cookie_header") or None
                 cookie_info = {"profile": profile, "count": ex.get("count"), "file": cookies_file}
+            cookie_mode = "profile"
 
     # 6) 输出目录
     has_out = "out" in spec
@@ -902,7 +1621,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
         else:  # stream.download: 单 header 字符串
             if len(hdrs) > 1:
                 warnings.append("stream.download 只支持 1 个 --header，已使用第一个（其余忽略）")
-            if cookie_str and not hdrs and cookie_info:
+            if cookie_str and not hdrs:
                 hdrs = [f"Cookie: {cookie_str}"]
             if hdrs:
                 values["header"] = hdrs[0]
@@ -930,11 +1649,27 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
     res["url"] = url_val
     res["out_dir"] = str(out_dir) if out_dir else None
     res["proxy_mode"] = proxy_mode
+    res["login_mode"] = cookie_mode
     res["elapsed_ms"] = int((time.time() - t0) * 1000)
     if profile:
         res["profile"] = profile
+    if url_val and cap_id != "media.info" and "media_origin" not in res:
+        _cap_kind = {"media.download": "video", "media.gallery": "image", "media.xhs": "file",
+                     "stream.download": "stream", "stream.record": "stream", "stream.watch": "stream",
+                     "file.download": "file"}
+        _fmt = "magnet" if str(url_val).lower().startswith("magnet:") else _format_from_url(url_val)
+        res["media_origin"] = {"id": None, "label": _make_label(_cap_kind.get(cap_id, "file"), url_val, "", "", _fmt),
+                               "format": _fmt, "kind": _cap_kind.get(cap_id, "file"),
+                               "origin": {"page_url": None, "page_title": None},
+                               "source": "命令行直接传入 URL", "url": url_val}
     if cookie_info:
         res["cookies_from"] = cookie_info
+    elif (profile and not no_cookies and not use_cookies and not cookies_file and not cookie_str
+          and any(k in spec for k in ("cookies", "cookie", "header"))):
+        res["cookies_hint"] = ("登录态复用默认关闭：-p 只借该 profile 的代理/日志标记；"
+                               "需要复用该浏览器登录态请加 --use-cookies（需先 bk open -p <profile>）或 --cookies/--cookie")
+    if no_cookies and use_cookies:
+        warnings.append("--no-cookies 优先：已忽略 --use-cookies，不导出登录态")
     if warnings:
         res["warnings"] = list(res.get("warnings") or []) + warnings
     if ok and url_val and not dry_run and isinstance(res.get("data"), dict) and "url" not in res["data"]:
@@ -963,6 +1698,20 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
         if out_dir is not None and not arts:
             arts = collect_artifacts(out_dir, before)
             res["artifacts"] = arts
+        for a in arts:
+            if a.get("path") and not a.get("format"):
+                try:
+                    fi = probe_file(a["path"])
+                    if fi.get("ok"):
+                        for k in ("format", "format_long", "mime", "category", "duration_s"):
+                            if fi.get(k) is not None:
+                                a[k] = fi[k]
+                        if fi.get("streams"):
+                            a["streams"] = fi["streams"]
+                        if fi.get("tool"):
+                            a["format_tool"] = fi["tool"]
+                except Exception:
+                    pass
         total = sum(int(a.get("bytes") or 0) for a in arts)
         res["files"] = len(arts)
         res["total_bytes"] = total
