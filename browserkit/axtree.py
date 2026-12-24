@@ -115,20 +115,20 @@ def _flatten_cdp(nodes: list[dict], max_nodes: int) -> list[dict]:
         role = ((n.get("role") or {}).get("value") or "").strip()
         name = ((n.get("name") or {}).get("value") or "").strip().replace("\n", " ")[:100]
         ignored = bool(n.get("ignored"))
-        if not ignored and role and role not in ("none", "generic", "InlineTextBox", "StaticText") or (role in ("StaticText",) and name):
-            if role and (role != "StaticText" or name):
-                item = {"role": role, "name": name, "depth": depth}
-                props = {p.get("name"): (p.get("value") or {}).get("value") for p in (n.get("properties") or [])}
-                if role == "heading" and props.get("level"):
-                    item["level"] = props.get("level")
-                if props.get("modal"):
-                    item["modal"] = True
-                if props.get("disabled"):
-                    item["disabled"] = True
-                out.append(item)
+        SKIP = {"none", "generic", "InlineTextBox", "StaticText", "LabelText", "LineBreak", "ListMarker"}
+        keep = bool(not ignored and role and role not in SKIP)
+        if keep:
+            item = {"role": role, "name": name, "depth": depth}
+            props = {p.get("name"): (p.get("value") or {}).get("value") for p in (n.get("properties") or [])}
+            if role == "heading" and props.get("level"):
+                item["level"] = props.get("level")
+            if props.get("modal"):
+                item["modal"] = True
+            if props.get("disabled"):
+                item["disabled"] = True
+            out.append(item)
         for cid in (n.get("childIds") or []):
-            w = (depth + 1) if (not ignored and role not in ("none", "generic", "StaticText")) else depth
-            walk(by_id.get(cid), w)
+            walk(by_id.get(cid), (depth + 1) if keep else depth)
 
     walk(root, 0)
     return out[:max_nodes]
