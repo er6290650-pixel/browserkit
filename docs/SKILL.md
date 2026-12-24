@@ -5,7 +5,7 @@ description: 操控带指纹隔离的隐身浏览器（Camoufox/Patchright 双�
 
 # browserkit —— 指纹浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.6.4，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.10.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -384,3 +384,15 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **`doctor` 模式感知**：eco/lite 只要求 patchright + 本机 Chrome/Edge，`ok:true`；heavy 仍要求 Camoufox 内核 + fpgen 模型。
 - **绿色免安装包**：`scripts/build_lite.py` 默认内嵌 Python 3.12.9 嵌入式运行时 + patchright/greenlet/requests/puremagic/libmagic，不含浏览器内核；解压即用（约 50MB zip），默认 lite，支持 `bk mode set` 覆盖。
 - **未做/边界**：nokk/Obscura 未接入（Alpha 0.1.x，需要另行适配会话协议）；便携包未含 Scrapling/tbx 外部下载器（`fetch` 会提示 PROVIDER_MISSING，`download` 走 native）。
+
+---
+
+## v1.10.0 增补：信任模式（默认关闭）+ 每回合自动注入新上下文
+
+> 设计见 `docs/MODES.md` 第 6、7 节。
+
+- **信任模式默认关闭**：`bk trust show|list|on [--hide a,b]|off|set --hide a,b`（MCP `browser_trust`）。默认不信任=7 类隐私（`secrets/cookies/credentials/personal/payment/form/url`）全部隐藏；显式 `bk trust on` 后才放开，`--hide` 可勾选仍要隐藏的类别（如 `--hide personal,payment`）。配置写 `config/runtime.json`，`BK_TRUST` / `BK_TRUST_HIDE` 环境变量可覆盖。
+- **隐私过滤范围**：所有 CLI/MCP/REST 回执、自动注入、`download sniff` 结果统一经过 `privacy.apply_action_result`；不信任时 `export-state`/`export-cookies` 直接 `TRUST_REQUIRED` 且不落盘；`eval` 访问 cookie/storage 整段结果 `***`；含明文隐私的回执带 `privacy:{trusted,hidden,redacted,hint}`。边界：Agent 回执层护栏，非系统沙箱；截图、下载文件内容、真实页面操作不在文本过滤内；journal 日志仍永久脱敏。
+- **每回合自动注入扩展**：`open` 与所有动作回执自动带 `page_state{url,title,ready,loading,frames,nav,rev}`、`trust`、`blockers`（captcha/login_form/cookie_consent/modal/rate_limit/error_page/paywall，带 confidence/text/ref）、`media_sniff`（`top[].place{area,selector,playing/paused,duration_s,width/height,visible}`，iframe 按模式合并并标 `iframe[i]:url`）、`net_digest{requests,failed,apis[]}`、`errors_digest{count,new,items[]}`、`downloads_digest`、`auto_meta{ms,bytes}`。
+- **模式预算**：`eco` ≤1KB / iframe 0 / 无 API 与错误明细；`lite` ≤2.5KB / iframe 1 / API、错误各 2 条；`heavy` ≤6KB / iframe 3 / API、错误各 5 条。超预算自动裁剪明细，保留计数与核心候选；绝不注入完整 DOM/无障碍树/原始 netlog/Cookie/密码/带 token URL。
+- **错误捕获**：Chromium 经 CDP `Runtime.consoleAPICalled`/`Runtime.exceptionThrown` 捕获页面 `console.error` 与未捕获异常（补丁版 page.on 不透出），资源加载失败仍由 page.on('console') 记录；`errors_digest` 只报自上次注入以来新增项。

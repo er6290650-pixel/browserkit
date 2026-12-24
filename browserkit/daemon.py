@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, journal, modes, paths, runtime  # noqa: E402
+from browserkit import __version__, adaptive, journal, modes, paths, privacy, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -141,14 +141,25 @@ async def _prepare_action(s, action, payload):
     ch = rt.drain()
     if ch:
         extra["changes"] = ch
-    # v1.8.2：每回合自动注入当前页面媒体嗅探摘要（带格式/来源标注的 top 候选）
+    return {"clock": clock, "extra": extra}, None
+
+
+# v1.10：自动注入上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust）
+_AUTO_SKIP = {"netlog", "cookies", "fingerprint", "downloads", "export_state", "export_cookies",
+              "phase", "info", "close", "ack", "inject"}
+
+
+async def _attach_auto(s, res, action):
+    """把本回合自动观察上下文合并进回执；失败绝不影响主流程。"""
+    if action in _AUTO_SKIP or not isinstance(res, dict):
+        return res
     try:
-        ms = await s.media_sniff()
-        if ms:
-            extra["media_sniff"] = ms
+        auto = await s.context_summary(action=action)
+        if isinstance(auto, dict):
+            res.update(auto)
     except Exception:
         pass
-    return {"clock": clock, "extra": extra}, None
+    return res
 
 
 def _run_id(s):
@@ -220,12 +231,7 @@ async def _handle_open_inner(payload):
             ch = s.rt.drain()
             if ch:
                 snap["changes"] = ch
-            try:
-                ms = await s.media_sniff()
-                if ms:
-                    snap["media_sniff"] = ms
-            except Exception:
-                pass
+            await _attach_auto(s, snap, "open")
             if journal.get_run(s) is None:
                 try:
                     journal.session_start(s, profile)
@@ -263,12 +269,7 @@ async def _handle_open_inner(payload):
         ch = s.rt.drain()
         if ch:
             snap["changes"] = ch
-        try:
-            ms = await s.media_sniff()
-            if ms:
-                snap["media_sniff"] = ms
-        except Exception:
-            pass
+        await _attach_auto(s, snap, "open")
         try:
             journal.session_start(s, profile)
         except Exception:
@@ -284,6 +285,8 @@ async def handle_open(payload):
     res = None
     try:
         res = await _handle_open_inner(payload)
+        if isinstance(res, dict):
+            res = privacy.apply_action_result(res, action="open", params=params, profile=profile)
         return res
     finally:
         try:
@@ -590,6 +593,9 @@ async def _handle_action_inner(payload):
     if action == "fetch":
         # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
         return enrich_failure(await _handle_fetch(payload), context="/action")
+    # v1.10：不信任模式（默认）下，导出登录态会写出 Cookie/Storage 明文文件，直接拦截（不落盘）
+    if action in ("export_state", "export_cookies") and privacy.blocks_export():
+        return enrich_failure(privacy.trust_required(action, profile), context="/action")
     s = SESSIONS.get(profile)
     if s is None:
         return enrich_failure({"ok": False, "code": "NOT_OPEN", "profile": profile,
@@ -660,13 +666,11 @@ async def _handle_action_inner(payload):
         if action in ("goto", "back", "forward", "reload") and s.page is not None:
             try:
                 s._media_cache = None
-                ms = await s.media_sniff()
-                if ms:
-                    ctx.setdefault("extra", {})["media_sniff"] = ms
             except Exception:
                 pass
         if error is not None:
             raise error
+        await _attach_auto(s, res, action)
         return _decorate(s, res, ctx)
 
 
@@ -680,6 +684,8 @@ async def handle_action(payload):
     err = None
     try:
         res = await _handle_action_inner(dict(payload))
+        if isinstance(res, dict):
+            res = privacy.apply_action_result(res, action=action, params=params, profile=profile)
         return res
     except Exception as e:  # noqa: BLE001
         err = e
@@ -759,6 +765,8 @@ async def handle_v1(kind, payload):
     res = None
     try:
         res = await _handle_v1_inner(kind, dict(payload))
+        if isinstance(res, dict):
+            res = privacy.apply_action_result(res, action="v1_" + str(kind), params=params, profile=profile)
         return res
     finally:
         try:

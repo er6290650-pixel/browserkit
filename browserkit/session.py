@@ -1,6 +1,7 @@
 """会话层：统一封装两个引擎的页面操作，对上层（CLI/REST/MCP）暴露一致的 action。"""
 import asyncio
 import collections
+import hashlib
 import json
 import random
 import re
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, humanize, modes, paths, runtime, state, ui
+from . import adaptive, axtree, fingerprint, humanize, modes, paths, privacy, runtime, state, ui
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
 from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
@@ -89,6 +90,61 @@ PHASE_JS = r"""
   };
 }
 """
+
+
+# v1.10：每回合自动注入用的轻量页面上下文（页面状态 + 阻塞项；不替代 snap/ax）
+CONTEXT_JS = r"""
+() => {
+  const vis = (el) => {
+    try {
+      const st = window.getComputedStyle(el);
+      if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 2 && r.height >= 2;
+    } catch (e) { return false; }
+  };
+  const clean = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n || 120);
+  const textOf = (el) => clean(el ? (el.innerText || el.textContent || '') : '', 120);
+  const out = {url: String(location.href || ''), title: String(document.title || ''), ready: String(document.readyState || ''), frames: window.frames ? window.frames.length : 0, blockers: [], js_errors: []};
+  const add = (type, confidence, text, el) => {
+    if (out.blockers.some(b => b.type === type)) return;
+    const item = {type: type, confidence: confidence, text: clean(text, 120)};
+    if (el) { try { const ref = el.getAttribute && el.getAttribute('data-bk-ref'); if (ref) item.ref = ref; } catch (e) {} }
+    out.blockers.push(item);
+  };
+  try {
+    const capSel = 'iframe[src*="captcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, .cf-turnstile, [id*="captcha" i], [class*="captcha" i], input[name*="captcha" i]';
+    for (const el of Array.from(document.querySelectorAll(capSel))) {
+      if (vis(el)) { add('captcha', 0.9, textOf(el) || '检测到验证码元素', el); break; }
+    }
+    const pwd = Array.from(document.querySelectorAll('input[type="password"]')).find(vis);
+    if (pwd) add('login_form', 0.8, textOf(pwd.form || pwd.parentElement) || '页面包含密码输入框', pwd);
+    const consentSel = '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[class*="privacy" i],[id*="privacy" i]';
+    for (const el of Array.from(document.querySelectorAll(consentSel))) {
+      if (!vis(el)) continue;
+      const txt = textOf(el);
+      if (txt.length < 8 || txt.length > 500) continue;
+      if (!/(cookie|隐私|同意|接受|accept|consent|privacy)/i.test(txt)) continue;
+      const r = el.getBoundingClientRect();
+      const vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+      if ((r.width * r.height) > vw * vh * 0.75) continue;
+      add('cookie_consent', 0.65, txt, el); break;
+    }
+    const modal = Array.from(document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')).find(el => vis(el) && textOf(el).length > 0);
+    if (modal) add('modal', 0.7, textOf(modal), modal);
+    const title = String(document.title || '');
+    const body = clean((document.body && document.body.innerText) || '', 1200);
+    if (/(429|too many requests|请求过于频繁|访问太频繁)/i.test(title + ' ' + body.slice(0, 400))) {
+      add('rate_limit', 0.7, title || '请求过于频繁', null);
+    } else if (/^(403|404|500|502|503|504)\b/.test(title.trim()) || /(access denied|禁止访问|拒绝访问|页面不存在|not found|internal server error)/i.test(title + ' ' + body.slice(0, 300))) {
+      add('error_page', 0.6, title || body.slice(0, 80), null);
+    }
+    if (/(paywall|subscribe to continue|订阅后查看|付费阅读)/i.test(title + ' ' + body.slice(0, 300))) {
+      add('paywall', 0.55, title || '付费墙', null);
+    }
+  } catch (e) {}
+  return out;
+}"""
 
 
 def _frame_name(fr):
@@ -225,6 +281,60 @@ PREFIXES = ("css=", "text=", "xpath=", "role=", "placeholder=", "label=", "alt="
             "title=", "data-testid=", "id=")
 
 
+def _json_size(obj) -> int:
+    try:
+        return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
+    except Exception:
+        return 0
+
+
+def _fit_auto_context(out: dict, max_bytes: int) -> dict:
+    """v1.10：按运行模式的注入 JSON 预算裁剪（先丢细节，保留 counts / top 核心）。"""
+    if not max_bytes or _json_size(out) <= max_bytes:
+        return out
+    # 1) net API 明细 -> 只留计数
+    nd = out.get("net_digest")
+    if isinstance(nd, dict) and nd.get("apis"):
+        nd.pop("apis", None)
+        if _json_size(out) <= max_bytes:
+            return out
+    # 2) errors 明细
+    ed = out.get("errors_digest")
+    if isinstance(ed, dict) and ed.get("items"):
+        ed.pop("items", None)
+        if _json_size(out) <= max_bytes:
+            return out
+    # 3) media top 从后往前删（至少留 1 个候选）
+    ms = out.get("media_sniff")
+    if isinstance(ms, dict) and isinstance(ms.get("top"), list):
+        while len(ms["top"]) > 1 and _json_size(out) > max_bytes:
+            ms["top"].pop()
+        if _json_size(out) <= max_bytes:
+            return out
+        ms.pop("hint", None)
+    # 4) blockers 从后往前删
+    bl = out.get("blockers")
+    if isinstance(bl, list):
+        while len(bl) > 1 and _json_size(out) > max_bytes:
+            bl.pop()
+    # 5) 丢弃可选块
+    for key in ("downloads_digest", "errors_digest", "net_digest", "blockers"):
+        if _json_size(out) <= max_bytes:
+            break
+        if key in out:
+            out.pop(key, None)
+    # 6) media top 只留 id/kind/format/label/source 精简字段
+    if isinstance(ms, dict) and isinstance(ms.get("top"), list):
+        slim = []
+        for c in ms["top"][:1]:
+            slim.append({k: c.get(k) for k in ("id", "kind", "format", "mode", "label", "source") if c.get(k) is not None})
+        ms["top"] = slim
+        ms.pop("hint", None)
+    if _json_size(out) > max_bytes and isinstance(ms, dict) and "top" in ms:
+        ms.pop("top", None)
+    return out
+
+
 class Session:
     def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off",
                  mode_cfg=None):
@@ -265,6 +375,13 @@ class Session:
         self.rt = runtime.RuntimeState(self)
         # v1.8.2：每回合自动注入的页面媒体嗅探摘要缓存（TTL 内复用 DOM 采集结果）
         self._media_cache = None
+        # v1.10：自动注入上下文（页面/阻塞/网络/错误/下载）状态
+        self._errors = collections.deque(maxlen=60)
+        self._error_seq = 0
+        self._error_seen = 0
+        self._last_context_url = ""
+        self._cdp = []
+        self._cdp_attaching = set()
 
     async def media_sniff(self, max_top: int | None = None, ttl: float | None = None):
         """采集当前页 DOM/performance 资源 + 本会话 netlog，返回精简媒体摘要（供每回合自动注入）。
@@ -291,6 +408,30 @@ class Session:
                     dom = r if isinstance(r, dict) else {}
                 except Exception as exc:  # noqa: BLE001
                     dom = {"url": cur_url, "error": f"{type(exc).__name__}: {exc}"[:200]}
+                # v1.10：按模式限额合并 iframe 里的媒体/资源（eco 0 / lite 1 / heavy 3）
+                try:
+                    mf = int(caps.get("max_frames", 0) or 0)
+                except Exception:
+                    mf = 0
+                if mf > 0:
+                    for idx, fr in enumerate(self._frames()[1:mf + 1], start=1):
+                        try:
+                            if fr.is_detached():
+                                continue
+                            fd = await fr.evaluate(_dl.SNIFF_JS)
+                        except Exception:
+                            continue
+                        if not isinstance(fd, dict):
+                            continue
+                        farea = f"iframe[{idx}]:{str(fd.get('url') or '')[:120]}"
+                        for m in (fd.get("media") or []):
+                            if isinstance(m, dict):
+                                pl = dict(m.get("place") or {})
+                                pl["area"] = farea
+                                m["place"] = pl
+                                dom.setdefault("media", []).append(m)
+                        for r2 in (fd.get("resources") or []):
+                            dom.setdefault("resources", []).append(r2)
                 self._media_cache = (now, dom)
             summary = _dl.summarize_resources(list(self.net), dom, max_top=max_top)
             if summary is not None:
@@ -298,6 +439,156 @@ class Session:
             return summary
         except Exception:
             return None
+
+    # ---------- v1.10：每回合自动注入上下文 ----------
+    def _inject_caps(self):
+        return (self.mode_cfg or {}).get("inject") or {}
+
+    def net_digest(self):
+        """网络摘要：请求数/失败数 + 去重后的 JSON/XHR API（按模式限额）。"""
+        caps = self._inject_caps()
+        try:
+            limit = int(caps.get("net_apis", 2))
+        except Exception:
+            limit = 2
+        entries = list(self.net)
+        failed = 0
+        for e in entries:
+            st = e.get("status")
+            if e.get("failed") or (isinstance(st, int) and st >= 400):
+                failed += 1
+        out = {"requests": len(entries), "failed": failed}
+        if limit > 0:
+            apis, seen = [], set()
+            for e in reversed(entries):
+                rt = str(e.get("resource_type") or "").lower()
+                ct = str(e.get("content_type") or "").lower()
+                if rt not in ("xhr", "fetch") and "json" not in ct:
+                    continue
+                try:
+                    u = urlsplit(str(e.get("url") or ""))
+                except Exception:
+                    continue
+                method = str(e.get("method") or "GET").upper()
+                key = (method, u.netloc, u.path or "/")
+                if key in seen:
+                    continue
+                seen.add(key)
+                apis.append({"m": method, "host": u.netloc, "path": u.path or "/",
+                             "status": e.get("status"),
+                             "mime": ct.split(";", 1)[0].strip() or None,
+                             "size": int(e.get("bytes") or 0)})
+                if len(apis) >= limit:
+                    break
+            if apis:
+                out["apis"] = apis
+        return out
+
+    def errors_digest(self):
+        """自上次注入以来新增的 console/page error（按模式限额）。"""
+        caps = self._inject_caps()
+        try:
+            limit = int(caps.get("errors", 2))
+        except Exception:
+            limit = 2
+        items = [e for e in self._errors if int(e.get("seq") or 0) > self._error_seen]
+        if not items:
+            return None
+        self._error_seen = self._error_seq
+        out = {"count": self._error_seq, "new": len(items)}
+        if limit > 0:
+            out["items"] = [{"type": e.get("type"), "text": str(e.get("text") or "")[:200]}
+                            for e in items[-limit:]]
+        return out
+
+    def downloads_digest(self):
+        if not self.downloads and not self._pending_downloads:
+            return None
+        out = {"pending": len(self._pending_downloads), "count": len(self.downloads)}
+        if self.downloads:
+            last = self.downloads[-1]
+            out["last"] = {"name": last.get("name"), "status": last.get("status"), "size": last.get("size")}
+        return out
+
+    async def context_summary(self, action: str | None = None):
+        """v1.10：每回合自动注入的统一上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust）。"""
+        t0 = time.perf_counter()
+        try:
+            ctx = await self.page.evaluate(CONTEXT_JS)
+            if not isinstance(ctx, dict):
+                ctx = {}
+        except Exception as exc:  # noqa: BLE001
+            try:
+                cur = getattr(self.page, "url", "") or ""
+            except Exception:
+                cur = ""
+            ctx = {"url": cur, "title": "", "ready": "unknown", "frames": 1, "blockers": [],
+                   "error": f"{type(exc).__name__}: {exc}"[:120]}
+        cur_url = str(ctx.get("url") or "")
+        prev_url = self._last_context_url
+        nav = bool(action in ("goto", "back", "forward", "reload", "open") or
+                   (prev_url and cur_url and cur_url.split("#", 1)[0] != prev_url.split("#", 1)[0]))
+        self._last_context_url = cur_url
+        title = str(ctx.get("title") or "")
+        ready = str(ctx.get("ready") or "")
+        try:
+            frames = int(ctx.get("frames") or 1)
+        except Exception:
+            frames = 1
+        rev = hashlib.sha1(f"{cur_url}|{title}|{ready}|{frames}".encode("utf-8", "replace")).hexdigest()[:8]
+        out = {
+            "page_state": {"url": cur_url, "title": title, "ready": ready, "loading": ready == "loading",
+                           "frames": frames, "nav": nav, "rev": rev},
+        }
+        try:
+            out["trust"] = privacy.compact()
+        except Exception:
+            pass
+        try:
+            blocks = [b for b in (ctx.get("blockers") or []) if isinstance(b, dict)]
+            if blocks:
+                try:
+                    blim = int(self._inject_caps().get("blockers", 3))
+                except Exception:
+                    blim = 3
+                out["blockers"] = blocks[:max(1, blim)]
+        except Exception:
+            pass
+        try:
+            ms = await self.media_sniff()
+            if ms:
+                out["media_sniff"] = ms
+        except Exception:
+            pass
+        try:
+            nd = self.net_digest()
+            if nd and (nd.get("requests") or nd.get("failed")):
+                out["net_digest"] = nd
+        except Exception:
+            pass
+        try:
+            ed = self.errors_digest()
+            if ed:
+                out["errors_digest"] = ed
+        except Exception:
+            pass
+        try:
+            dd = self.downloads_digest()
+            if dd:
+                out["downloads_digest"] = dd
+        except Exception:
+            pass
+        try:
+            mb = int(self._inject_caps().get("max_bytes", 0) or 0)
+        except Exception:
+            mb = 0
+        out = _fit_auto_context(out, mb)
+        try:
+            out["auto_meta"] = {"ms": round((time.perf_counter() - t0) * 1000, 1),
+                                "bytes": _json_size(out)}
+        except Exception:
+            pass
+        return out
 
     async def fingerprint_check(self):
         """v1.9：指纹一致性自检（页面真实信号 vs profile 声明 / 当前模式）。"""
@@ -323,22 +614,71 @@ class Session:
         pages = self.ctx.pages
         self.page = pages[0] if pages else await self.ctx.new_page()
         for p in list(self.ctx.pages):
-            self._attach_page(p)
+            self._attach_page(p, attach_cdp=False)
+        await self._attach_cdp(self.page)
         try:
             await self.page.bring_to_front()
         except Exception:
             pass
 
-    def _attach_page(self, page):
+    def _attach_page(self, page, attach_cdp=True):
         try:
-            if any(p is page for p in self._attached):
+            if not any(p is page for p in self._attached):
+                self._attached.append(page)
+                page.on("dialog", self._on_dialog_event)
+                page.on("download", self._on_download_event)
+                page.on("request", self._on_request)
+                page.on("response", self._on_response)
+                page.on("requestfailed", self._on_request_failed)
+                page.on("console", self._on_console_event)
+                page.on("pageerror", self._on_page_error)
+            if attach_cdp:
+                self._spawn(self._attach_cdp(page))
+        except Exception:
+            pass
+
+    async def _attach_cdp(self, page):
+        """v1.10：补丁版 Chromium 的 page.on('console'/'pageerror') 不透出页面 console.* / 未捕获异常，
+        通过 CDP Runtime 通道补齐（不启用 Log.entryAdded，避免与 page.on('console') 的资源错误重复）。"""
+        try:
+            if any(p is page for p, _ in self._cdp) or id(page) in self._cdp_attaching:
                 return
-            self._attached.append(page)
-            page.on("dialog", self._on_dialog_event)
-            page.on("download", self._on_download_event)
-            page.on("request", self._on_request)
-            page.on("response", self._on_response)
-            page.on("requestfailed", self._on_request_failed)
+            self._cdp_attaching.add(id(page))
+            try:
+                cdp = await self.ctx.new_cdp_session(page)
+                cdp.on("Runtime.consoleAPICalled", self._on_cdp_console)
+                cdp.on("Runtime.exceptionThrown", self._on_cdp_exception)
+                await cdp.send("Runtime.enable")
+                self._cdp.append((page, cdp))
+            finally:
+                self._cdp_attaching.discard(id(page))
+        except Exception:
+            pass
+
+    def _on_cdp_console(self, ev):
+        try:
+            if str((ev or {}).get("type") or "").lower() != "error":
+                return
+            parts = []
+            for a in (ev.get("args") or []):
+                if not isinstance(a, dict):
+                    continue
+                val = a.get("value")
+                if val is None:
+                    val = a.get("description")
+                if val is not None:
+                    parts.append(str(val))
+            if parts:
+                self._record_error("console", " ".join(parts))
+        except Exception:
+            pass
+
+    def _on_cdp_exception(self, ev):
+        try:
+            d = (ev or {}).get("exceptionDetails") or {}
+            ex = d.get("exception") or {}
+            txt = ex.get("description") or d.get("text") or "Uncaught exception"
+            self._record_error("pageerror", str(txt).splitlines()[0] if str(txt) else "pageerror")
         except Exception:
             pass
 
@@ -396,6 +736,31 @@ class Session:
             return ""
 
     # ---------- 事件：弹窗 / 下载 / 网络 ----------
+    def _record_error(self, kind, text):
+        try:
+            t = str(text or "").strip()
+            if not t:
+                return
+            self._error_seq += 1
+            self._errors.append({"seq": self._error_seq, "type": kind, "text": t[:300],
+                                 "at": time.strftime("%H:%M:%S")})
+        except Exception:
+            pass
+
+    def _on_console_event(self, msg):
+        try:
+            if str(getattr(msg, "type", "") or "").lower() != "error":
+                return
+            txt = getattr(msg, "text", None)
+            if callable(txt):
+                txt = txt()
+            self._record_error("console", txt or str(msg))
+        except Exception:
+            pass
+
+    def _on_page_error(self, err):
+        self._record_error("pageerror", err)
+
     def _on_dialog_event(self, dialog):
         self._spawn(self._handle_dialog(dialog))
 

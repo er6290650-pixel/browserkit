@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "browserkit-agent"
-version = "1.9.0"
+version = "1.10.0"
 description = "Fingerprint-aware browser automation for AI agents: ref-driven snapshots, humanized input, proxy pool, captcha auto-handling. CLI + MCP + REST."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -20,6 +20,8 @@
 | Runtime modes (v1.9) | `eco` edge/低内存节能 · `lite` 绿色复用本机 Chrome/Edge · `heavy` 满配；`bk mode set eco\|lite\|heavy` |
 | Fingerprint self-check (v1.9) | `bk fp check -p <profile>`：webdriver/UA/platform/locale/时区/Client Hints/WebGL 一致性 → score |
 | Portable lite zip (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核） |
+| Trust mode (v1.10) | `bk trust show\|on [--hide a,b]\|off`；默认关闭=隐藏全部隐私；MCP `browser_trust` |
+| Auto-injection (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
 
 ## Quick start
 
@@ -45,6 +47,15 @@ bk close -p demo
 ```
 
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.
+
+### Trust mode & auto-injection (v1.10)
+
+```bash
+bk trust show                       # default: untrusted, all 7 privacy categories hidden
+bk trust on --hide personal,payment # allow secrets/cookies for debugging, keep PII masked
+bk trust off                        # back to untrusted (recommended after debugging)
+bk open demo --url https://example.com # reply includes page_state/trust/blockers/media_sniff.place/net_digest/errors_digest
+```
 
 ### Runtime modes & portable lite zip (v1.9)
 

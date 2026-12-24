@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, modes, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, modes, paths, privacy, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -250,6 +250,17 @@ def build_parser():
     mps.add_parser("list", help="列出三档模式")
     q = mps.add_parser("set", help="切换全局运行模式（写入 config/runtime.json）")
     q.add_argument("mode_value", choices=list(modes.MODE_ORDER))
+    # v1.10 信任模式（默认关闭）：控制 Agent 可见回执/自动注入是否隐藏隐私
+    tp = sub.add_parser("trust", help="信任模式（默认关闭）：不信任=隐藏全部隐私；on 后可自定义仍隐藏的类别")
+    tps = tp.add_subparsers(dest="trust_cmd")
+    tps.add_parser("show", help="查看当前信任模式、隐藏类别与来源（默认）")
+    tps.add_parser("list", help="列出隐私类别")
+    ton = tps.add_parser("on", help="开启信任模式（允许 Agent 接触密钥/隐私，便于调试）")
+    ton.add_argument("--hide", default=None, help="仍要隐藏的类别，逗号分隔，如 personal,payment（默认不隐藏任何类别）")
+    ton.add_argument("--reason", default="", help="开启原因（写入日志，便于审计）")
+    tps.add_parser("off", help="关闭信任模式（恢复不信任：全部隐私类别隐藏）")
+    tset = tps.add_parser("set", help="自定义仍要隐藏的类别（不改变开关状态）")
+    tset.add_argument("--hide", required=True, help="要隐藏的类别，逗号分隔；传空字符串表示不隐藏任何类别")
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="指纹一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
     _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
@@ -573,7 +584,7 @@ def main(argv=None):
             if args.mode in ("sniff", "sniffer") and not cli_profile:
                 cli_profile = "default"
         else:
-            cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode")
+            cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode", "trust")
                            else (p if cmd == "fetch" else None))
         _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
                         "cmd": cmd, "t0": time.time(), "skip": False}
@@ -603,6 +614,7 @@ def main(argv=None):
                 else:
                     res = downloader.sniff(sn_profile, kind=args.kind, include_all=args.all,
                                            limit=args.limit or 30)
+                res = privacy.apply_action_result(res, action="download_sniff", params={"mode": mode}, profile=sn_profile)
                 return out(res, 0 if res.get("ok") else 1)
             if "://" in mode or mode.lower().startswith("magnet:"):
                 urls.insert(0, mode)
@@ -612,6 +624,8 @@ def main(argv=None):
                                  quality=args.quality, headers=args.header or None, insecure=args.insecure,
                                  engine=args.engine, dry_run=args.dry_run, timeout=args.timeout,
                                  no_cookies=args.no_cookies, use_cookies=args.use_cookies, backend=args.backend)
+            res = privacy.apply_action_result(res, action="download_" + str(mode),
+                                              params={"mode": mode}, profile=args.profile)
             return out(res, 0 if res.get("ok") else 1)
         if cmd == "mode":
             mcmd = getattr(args, "mode_cmd", None) or "show"
@@ -623,6 +637,27 @@ def main(argv=None):
                 except Exception as e:  # noqa: BLE001
                     return out({"ok": False, "error": str(e), "hint": "bk mode list 查看可选模式"}, 1)
             return out(modes.describe())
+        if cmd == "trust":
+            tcmd = getattr(args, "trust_cmd", None) or "show"
+            try:
+                if tcmd == "on":
+                    res = privacy.set_trust(enabled=True, hide=args.hide if args.hide is not None else [])
+                    if getattr(args, "reason", ""):
+                        res["reason"] = str(args.reason)[:200]
+                    return out(res)
+                if tcmd == "off":
+                    res = privacy.set_trust(enabled=False)
+                    return out(res)
+                if tcmd == "set":
+                    return out(privacy.set_trust(enabled=None, hide=args.hide))
+                desc = privacy.describe()
+                if tcmd == "list":
+                    desc.pop("usage", None)
+                    desc["ok"] = True
+                return out(desc)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "error": str(e),
+                            "hint": f"类别可选: {', '.join(privacy.CATEGORY_ORDER)}；例：bk trust on --hide personal,payment"})
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
             res = client.api_action(p, "fingerprint")

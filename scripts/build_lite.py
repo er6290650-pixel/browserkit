@@ -1,4 +1,4 @@
-"""v1.9 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
+"""v1.10 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
 
 默认（--embed-python）：
   bundle/ 内嵌 Windows 嵌入式 Python 3.12 + patchright/greenlet/requests/puremagic/libmagic
@@ -108,6 +108,21 @@ bk.cmd close -p default
 | `heavy` | 重型武器（满配） | profile 引擎（默认 Camoufox） | 深快照 400 refs、netlog 1500、媒体嗅探 top6·ttl1.2、全量日志 |
 
 `bk mode set eco|lite|heavy` 写入 `config/runtime.json`；`BK_MODE` 环境变量优先；已打开的会话在切换后会被环境刹车拦下，请 `bk close` 后重开。
+
+## 信任模式（v1.10，默认关闭）
+
+默认不信任：回执/自动注入里的密钥、Cookie、密码、邮箱手机号、银行卡、表单值和 URL 参数全部隐藏。
+调试确需查看时：
+
+```bat
+bk.cmd trust show
+bk.cmd trust on --hide personal,payment
+bk.cmd trust off
+```
+
+## 自动注入（v1.10）
+
+`open` 与每个动作回执自带 `page_state`、`trust`、`blockers`、`media_sniff`（含 `place` 选择器/iframe 位置）、`net_digest`、`errors_digest`、`downloads_digest`，按 eco/lite/heavy 预算自动裁剪。
 
 ## 指纹自检
 

@@ -831,14 +831,44 @@ SNIFF_MODE_FOR_CAP = {"media.download": "video", "media.info": "info", "media.ga
 
 SNIFF_JS = r"""() => {
   const out = {url: String(location.href || ""), title: String(document.title || ""), media: [], links: [], images: [], resources: [], error: null};
+  const selOf = (el) => {
+    try {
+      if (!el || !el.tagName) return "";
+      const tag = el.tagName.toLowerCase();
+      if (el.id) {
+        try { return tag + "#" + CSS.escape(el.id); } catch (e) { return tag + "#" + el.id; }
+      }
+      let i = 1, s = el;
+      while ((s = s.previousElementSibling)) { if (s.tagName === el.tagName) i += 1; }
+      return tag + ":nth-of-type(" + i + ")";
+    } catch (e) { return ""; }
+  };
+  const placeOf = (el, extra) => {
+    const p = Object.assign({area: "main", selector: selOf(el)}, extra || {});
+    try {
+      if (el && el.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        p.visible = !!(r.width >= 2 && r.height >= 2);
+      }
+    } catch (e) {}
+    return p;
+  };
   try {
     for (const el of Array.from(document.querySelectorAll("video,audio"))) {
+      const tag = el.tagName.toLowerCase();
+      const place = placeOf(el, {
+        playing: !!(!el.paused && !el.ended && el.readyState >= 2),
+        paused: !!el.paused,
+        duration_s: (isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration * 10) / 10 : null,
+        width: el.videoWidth ? el.videoWidth : null,
+        height: el.videoHeight ? el.videoHeight : null
+      });
       const srcs = [];
       if (el.currentSrc) srcs.push(el.currentSrc);
       if (el.src) srcs.push(el.src);
       for (const s of Array.from(el.querySelectorAll("source"))) { if (s.src) srcs.push(s.src); }
-      for (const u of Array.from(new Set(srcs))) out.media.push({url: u, tag: el.tagName.toLowerCase()});
-      if (el.poster) out.media.push({url: el.poster, tag: "poster"});
+      for (const u of Array.from(new Set(srcs))) out.media.push({url: u, tag, place});
+      if (el.poster) out.media.push({url: el.poster, tag: "poster", place});
     }
     let n = 0;
     for (const a of Array.from(document.querySelectorAll("a[href]"))) {
@@ -1216,7 +1246,8 @@ def analyze_resources(net_entries, dom=None, *, include_all: bool = False) -> di
                           "bytes": e.get("bytes") or 0, "at": e.get("at")})
     for m in (dom.get("media") or []):
         raw_items.append({"url": m.get("url") or "", "source": "dom", "resource_type": "media",
-                          "tag": m.get("tag"), "bytes": 0, "content_type": "", "status": None, "failed": None})
+                          "tag": m.get("tag"), "place": m.get("place"), "bytes": 0,
+                          "content_type": "", "status": None, "failed": None})
     for l in (dom.get("links") or []):
         raw_items.append({"url": l.get("url") or "", "source": "dom", "resource_type": "link",
                           "link_text": l.get("text"), "bytes": 0, "content_type": "", "status": None, "failed": None})
@@ -1275,7 +1306,7 @@ def analyze_resources(net_entries, dom=None, *, include_all: bool = False) -> di
                    "mode": _suggest_mode_for_kind(kind_, norm), "sources": [],
                    "resource_type": it.get("resource_type") or "", "status": it.get("status"),
                    "content_type": it.get("content_type") or "", "bytes": b, "at": it.get("at")}
-            for kk in ("link_text", "alt", "tag"):
+            for kk in ("link_text", "alt", "tag", "place"):
                 if it.get(kk):
                     cur[kk] = it[kk]
             merged[norm] = cur
@@ -1291,6 +1322,11 @@ def analyze_resources(net_entries, dom=None, *, include_all: bool = False) -> di
                 cur["content_type"] = it["content_type"]
             if it.get("resource_type") and not cur.get("resource_type"):
                 cur["resource_type"] = it["resource_type"]
+            # DOM 播放器位置信息比 netlog 更具体：有则覆盖/补齐
+            if it.get("place"):
+                cur["place"] = it["place"]
+            if not cur.get("tag") and it.get("tag"):
+                cur["tag"] = it["tag"]
         if it["source"] not in cur["sources"]:
             cur["sources"].append(it["source"])
 
@@ -1344,9 +1380,18 @@ def summarize_resources(net_entries, dom=None, *, max_top: int = 3) -> dict | No
         av = [c for c in cands if c["kind"] == "file"]
     top = []
     for c in av[:max_top]:
-        top.append({"id": c["id"], "kind": c["kind"], "format": c.get("format"), "mode": c.get("mode"),
-                    "label": c.get("label"), "source": c.get("source_label"), "origin": c.get("origin"),
-                    "url": str(c.get("url") or "")[:200]})
+        item = {"id": c["id"], "kind": c["kind"], "format": c.get("format"), "mode": c.get("mode"),
+                "label": c.get("label"), "source": c.get("source_label"), "origin": c.get("origin"),
+                "url": str(c.get("url") or "")[:300]}
+        if c.get("place"):
+            pl = c["place"]
+            item["place"] = {k: pl.get(k) for k in ("area", "selector", "playing", "paused", "duration_s",
+                                                      "width", "height", "visible") if pl.get(k) is not None}
+        if c.get("bytes"):
+            item["bytes"] = int(c["bytes"])
+        if isinstance(c.get("status"), int):
+            item["status"] = c["status"]
+        top.append(item)
     if top:
         summary["top"] = top
         summary["hint"] = ("下载其中某个：bk download sniff -p <profile> --candidate <id>（或 --pick <rank>）；"

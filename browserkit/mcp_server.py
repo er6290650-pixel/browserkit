@@ -7,7 +7,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, modes, paths, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, modes, paths, privacy, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -173,6 +173,12 @@ TOOLS = [
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
                                                        "mode": {"type": "string", "enum": ["eco", "lite", "heavy"]}}}},
+    {"name": "browser_trust",
+     "description": "信任模式（默认关闭=不信任）：不信任时所有隐私内容（密钥/令牌、Cookie/登录态、账号密码/验证码、个人身份信息、支付/银行卡、表单输入值、URL 参数）在回执与自动注入中全部隐藏，导出登录态会被拦截。action=show(默认)/list/on/off/set；on 后可给 hide 指定仍要隐藏的类别（留空=全部可见）；set 只改 hide 不改开关。仅供调试，用完请 off。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "on", "off", "set"]},
+                                                       "hide": {"type": "array", "items": {"type": "string",
+                                                                                           "enum": list(privacy.CATEGORY_ORDER)}},
+                                                       "reason": S}}},
     {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -329,6 +335,22 @@ def call_tool(name, args):
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e), "hint": "browser_mode action=list 查看可选模式"}
         return modes.describe()
+    if name == "browser_trust":
+        act = args.get("action") or "show"
+        try:
+            if act == "on":
+                res = privacy.set_trust(enabled=True, hide=args.get("hide") or [])
+                if args.get("reason"):
+                    res["reason"] = str(args["reason"])[:200]
+                return res
+            if act == "off":
+                return privacy.set_trust(enabled=False)
+            if act == "set":
+                return privacy.set_trust(enabled=None, hide=args.get("hide") if args.get("hide") is not None else [])
+            return privacy.describe()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e),
+                    "hint": f"类别可选: {', '.join(privacy.CATEGORY_ORDER)}；例：browser_trust action=on hide=[\"personal\",\"payment\"]"}
     if name == "doctor":
         from .cli import _doctor
         return _doctor()
@@ -376,6 +398,8 @@ def serve():
                 targs = params.get("arguments") or {}
                 try:
                     data = call_tool(tname, targs)
+                    if isinstance(data, dict) and tname != "browser_trust":
+                        data = privacy.apply_action_result(data, action=str(tname), params=targs)
                     is_err = isinstance(data, dict) and data.get("ok") is False
                 except Exception as e:  # noqa: BLE001
                     data = {"ok": False, "error": f"{type(e).__name__}: {e}"}

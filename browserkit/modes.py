@@ -33,7 +33,8 @@ MODES = {
         "block_fonts": True,
         "net_max": 200,
         "snapshot": {"max_refs": 40, "max_text": 1500, "include_frames": False, "max_frames": 1},
-        "media_sniff": {"auto": True, "max_top": 1, "ttl": 8.0},
+        "media_sniff": {"auto": True, "max_top": 1, "ttl": 8.0, "max_frames": 0},
+        "inject": {"blockers": 2, "net_apis": 0, "errors": 0, "max_bytes": 1024},
         "journal": {"max_str": 1500, "max_list": 30, "max_receipt": 6000},
         "chromium": {
             "args": [
@@ -73,7 +74,8 @@ MODES = {
         "block_fonts": None,
         "net_max": 500,
         "snapshot": {"max_refs": 120, "max_text": 3000, "include_frames": True, "max_frames": 6},
-        "media_sniff": {"auto": True, "max_top": 3, "ttl": 2.5},
+        "media_sniff": {"auto": True, "max_top": 3, "ttl": 2.5, "max_frames": 1},
+        "inject": {"blockers": 4, "net_apis": 2, "errors": 2, "max_bytes": 2560},
         "journal": {"max_str": 3000, "max_list": 80, "max_receipt": 14000},
         "chromium": {"args": []},
         "features": [
@@ -101,7 +103,8 @@ MODES = {
         "block_fonts": None,
         "net_max": 1500,
         "snapshot": {"max_refs": 400, "max_text": 12000, "include_frames": True, "max_frames": 20},
-        "media_sniff": {"auto": True, "max_top": 6, "ttl": 1.2},
+        "media_sniff": {"auto": True, "max_top": 6, "ttl": 1.2, "max_frames": 3},
+        "inject": {"blockers": 6, "net_apis": 5, "errors": 5, "max_bytes": 6144},
         "journal": {"max_str": 8000, "max_list": 200, "max_receipt": 32000},
         "chromium": {"args": []},
         "features": [
@@ -200,6 +203,7 @@ def mode_caps(mode_or_name=None):
         "name": m["name"],
         "snapshot": dict(m.get("snapshot") or {}),
         "media_sniff": dict(m.get("media_sniff") or {}),
+        "inject": dict(m.get("inject") or {}),
         "journal": dict(m.get("journal") or {}),
         "net_max": int(m.get("net_max") or 1000),
     }
@@ -227,6 +231,7 @@ def describe_mode(spec=None):
             "net_max": m.get("net_max"),
             "snapshot": m.get("snapshot"),
             "media_sniff": m.get("media_sniff"),
+            "inject": m.get("inject"),
             "journal": m.get("journal"),
             "features": m.get("features"),
             "tradeoffs": m.get("tradeoffs"),
@@ -260,6 +265,7 @@ def list_modes():
                 "summary": MODES[mid]["summary"],
                 "engine": MODES[mid].get("engine") or "profile",
                 "headless": MODES[mid].get("headless"),
+                "inject": MODES[mid].get("inject"),
                 "features": MODES[mid].get("features"),
                 "active": mid == active,
             }
