@@ -256,6 +256,13 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     for extra_arg in (cfg.get("mode_chromium_args") or []):
         if extra_arg and extra_arg not in args:
             args.append(str(extra_arg))
+    # v1.14：第三方 Chromium 扩展（仅会话内加载，不改系统 Chrome；由 profile.extensions attach 后注入）
+    ext_dirs = list(cfg.get("_extension_dirs") or [])
+    if ext_dirs:
+        from .plugins import extension_launch_args
+        for a in extension_launch_args(ext_dirs):
+            if a not in args:
+                args.append(a)
     kwargs = {
         "user_data_dir": str(user_dir),
         "headless": bool(headless),

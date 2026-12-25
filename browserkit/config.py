@@ -25,6 +25,9 @@ DEFAULT_PROFILE = {
     "fallback": "off",        # 网络回退：已全局自动关闭（防止同一账号出口 IP 跨国跳变）
     "channel": None,          # chromium 引擎的 channel（默认自动寻找 Chrome/Edge）
     "user_agent": None,       # chromium 引擎可选手动 UA
+    # v1.14：第三方生态适配（Chromium 扩展 / 用户脚本），由 bk plugin extension/userscript 管理
+    "extensions": [],         # 已 attach 的 Chrome/Edge 扩展插件 id（仅 chromium 引擎生效）
+    "userscripts": [],        # 已 attach 的 Tampermonkey/Greasemonkey 用户脚本插件 id
     # v1.7：把会话时钟冻结写进页面 window.__bkClock（不篡改 Date.now；false=不注入）
     "clock_inject": True,
     # v1.7.1：Scrapling 自适应定位

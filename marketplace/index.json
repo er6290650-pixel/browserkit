@@ -2,7 +2,7 @@
  "schema": 1,
  "name": "browserkit Community Marketplace / 社区插件市场",
  "description": "Local-first curated index. Entries prefer adapting existing open-source tools/scripts already installed in the agent gjb ecosystem. No code is downloaded automatically; install requires explicit confirmation for remote sources.",
- "version": "1.0.0",
+ "version": "1.1.0",
  "updated_at": "2026-12-25",
  "homepage": "https://github.com/er6290650-pixel/browserkit/tree/main/marketplace",
  "submit": "Open a PR adding an entry to marketplace/index.json (see marketplace/CONTRIBUTING.md).",
@@ -659,6 +659,145 @@
     "kind": "existing-tool"
    },
    "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "cat-catch-ext",
+   "name": "Cat Catch 浏览器扩展适配",
+   "version": "2.7.4",
+   "description": "现有 agent gjb 生态自带的 Web 媒体嗅探扩展（Manifest V3）；适配为 Chromium 扩展插件，会话内通过 --load-extension 加载。",
+   "category": "extension",
+   "author": "xifangczy",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/xifangczy/cat-catch",
+   "tags": [
+    "extension",
+    "chromium",
+    "media",
+    "sniff",
+    "ecosystem"
+   ],
+   "permissions": [
+    "browser",
+    "network"
+   ],
+   "type": "extension",
+   "compat": {
+    "toolkit_id": "cat-catch",
+    "kind": "browser-extension",
+    "manifest_version": 3
+   },
+   "install_hint": "bk plugin extension install cat-catch --enable → bk plugin extension attach cat-catch-ext -p chrome",
+   "bk_min_version": "1.14.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "singlefile-ext",
+   "name": "SingleFile 扩展适配",
+   "version": "1.22.0",
+   "description": "开源整页离线保存扩展（Manifest V3）；用 bk plugin extension install <解包目录|zip|crx> 导入，适合本地留档与阅读。",
+   "category": "extension",
+   "author": "gildas-lormeau",
+   "license": "AGPL-3.0",
+   "homepage": "https://github.com/gildas-lormeau/SingleFile",
+   "tags": [
+    "extension",
+    "chromium",
+    "capture",
+    "save-page"
+   ],
+   "permissions": [
+    "browser",
+    "network"
+   ],
+   "type": "extension",
+   "compat": {
+    "kind": "browser-extension",
+    "manifest_version": 3
+   },
+   "install_hint": "bk plugin extension install <本地解包目录|zip|crx> --enable；再 attach 到 engine=chromium 的 profile",
+   "bk_min_version": "1.14.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "ublock-origin-ext",
+   "name": "uBlock Origin 扩展适配",
+   "version": "1.60.0",
+   "description": "开源内容过滤扩展（MV2/MV3 版本视来源）；browserkit 只读检查权限并在 Chromium 会话内加载，不改变系统 Chrome。",
+   "category": "extension",
+   "author": "gorhill",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/gorhill/uBlock",
+   "tags": [
+    "extension",
+    "chromium",
+    "filter",
+    "privacy"
+   ],
+   "permissions": [
+    "browser",
+    "network"
+   ],
+   "type": "extension",
+   "compat": {
+    "kind": "browser-extension"
+   },
+   "install_hint": "从官方发布页/本机已装扩展复制解包目录或 crx：bk plugin extension list --browser → bk plugin extension install chrome:<extid>",
+   "bk_min_version": "1.14.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "violentmonkey-ext",
+   "name": "Violentmonkey 扩展适配",
+   "version": "2.31.0",
+   "description": "开源用户脚本管理器扩展；可作为 Chromium 会话扩展加载，配合 browserkit 内置 userscript 适配覆盖常用场景。",
+   "category": "extension",
+   "author": "Violentmonkey",
+   "license": "MIT",
+   "homepage": "https://github.com/violentmonkey/violentmonkey",
+   "tags": [
+    "extension",
+    "chromium",
+    "userscript"
+   ],
+   "permissions": [
+    "browser",
+    "network"
+   ],
+   "type": "extension",
+   "compat": {
+    "kind": "browser-extension",
+    "manifest_version": 3
+   },
+   "install_hint": "bk plugin extension install <本地解包目录|zip|crx>；或直接用 bk plugin userscript install <file.user.js>",
+   "bk_min_version": "1.14.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "tampermonkey-ext",
+   "name": "Tampermonkey 扩展适配",
+   "version": "5.3.0",
+   "description": "主流用户脚本管理器扩展（Chrome Web Store）；本地解包/CRX 可导入为扩展插件，browserkit 也内置轻量 userscript 注入以适配 .user.js。",
+   "category": "extension",
+   "author": "Jan Biniok",
+   "license": "see upstream",
+   "homepage": "https://www.tampermonkey.net/",
+   "tags": [
+    "extension",
+    "chromium",
+    "userscript"
+   ],
+   "permissions": [
+    "browser",
+    "network"
+   ],
+   "type": "extension",
+   "compat": {
+    "kind": "browser-extension",
+    "manifest_version": 3
+   },
+   "install_hint": "bk plugin extension install <本地解包目录|zip|crx>；或 bk plugin userscript install <file.user.js>",
+   "bk_min_version": "1.14.0",
    "source": "marketplace"
   }
  ]

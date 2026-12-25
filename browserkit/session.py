@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, humanize, modes, paths, privacy, runtime, state, ui
+from . import adaptive, axtree, fingerprint, humanize, modes, paths, plugins, privacy, runtime, state, ui
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
 from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
@@ -355,6 +355,11 @@ class Session:
         self.opened_at = time.time()
         self.last_used = self.opened_at
         self.lock = asyncio.Lock()
+        # v1.14：本次会话加载的第三方扩展 / 用户脚本及生态告警
+        self.extensions_info = []
+        self.userscripts_info = []
+        self.userscript_warnings = []
+        self.ecosystem_warnings = []
         # 快照 ref -> 所在 Frame（支持 iframe 内元素直接按 ref 操作）
         self._ref_map = {}
         # 事件监听
@@ -713,7 +718,15 @@ class Session:
             pass
 
     def info(self):
+        extra = {}
+        if getattr(self, "extensions_info", None):
+            extra["extensions"] = list(self.extensions_info)
+        if getattr(self, "userscripts_info", None):
+            extra["userscripts"] = list(self.userscripts_info)
+        if getattr(self, "ecosystem_warnings", None):
+            extra["ecosystem_warnings"] = list(self.ecosystem_warnings)
         return {
+            **extra,
             "profile": self.profile,
             "engine": self.engine_kind,
             "runtime_mode": self.runtime_mode,
@@ -1856,10 +1869,32 @@ async def open_session(profile_name, url=None, engine=None, headless=None, proxy
     entry, mode = select_proxy(profile_name, cfg, forced=proxy_override)
     proxy_dict = parse_proxy_url(entry["url"]) if entry else None
     profile_data_dir = paths.PROFILES_DIR / profile_name
-    handle = await open_engine(profile_name, cfg, engine_kind, proxy_dict, hl, profile_data_dir, proxy_entry=entry)
+    # v1.14：解析 profile.extensions（仅 chromium 生效；目录/启用状态校验后有告警不回滚会话）
+    ext_cfg = dict(cfg)
+    ext_cfg["engine"] = engine_kind
+    ext_info = plugins.resolve_extensions(ext_cfg) if engine_kind == "chromium" else {
+        "ids": [], "dirs": [], "warnings": (list(plugins.resolve_extensions(ext_cfg).get("warnings") or [])
+                                            if cfg.get("extensions") else []),
+    }
+    engine_cfg = dict(cfg)
+    engine_cfg["_extension_dirs"] = list(ext_info.get("dirs") or [])
+    handle = await open_engine(profile_name, engine_cfg, engine_kind, proxy_dict, hl, profile_data_dir, proxy_entry=entry)
     s = Session(profile_name, engine_kind, handle, entry, mode, profile_data_dir, headless=hl, fallback=fb,
                 mode_cfg=mode_spec)
+    s.extensions_info = list(ext_info.get("ids") or [])
+    s.ecosystem_warnings = list(ext_info.get("warnings") or [])
     await s.init()
+    # v1.14：注入 profile.userscripts（context.add_init_script，脚本内自带 @match/@exclude/@run-at 守卫）
+    try:
+        us_info = plugins.resolve_userscripts(cfg)
+        for inj in us_info.get("scripts") or []:
+            await s.ctx.add_init_script(script=inj["code"])
+        s.userscripts_info = list(us_info.get("ids") or [])
+        s.userscript_warnings = list(us_info.get("warnings") or [])
+        if s.userscript_warnings:
+            s.ecosystem_warnings.extend(s.userscript_warnings)
+    except Exception as e:  # noqa: BLE001
+        s.ecosystem_warnings.append(f"用户脚本注入失败: {type(e).__name__}: {e}")
     if url:
         try:
             await s.goto(url)

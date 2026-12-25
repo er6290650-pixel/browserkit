@@ -193,12 +193,13 @@ TOOLS = [
          "refresh": B, "include_signals": B, "yes": B, "mode": {"type": "string", "enum": ["eco", "lite", "heavy"]},
          "half_life_days": {"type": "number"}, "window_days": {"type": "number"}, "out": S}}},
     {"name": "browser_plugin",
-     "description": "插件生态与本地优先插件市场（v1.13）：优先适配 agent gjb 现有工具/脚本（tbx 下载引擎、cat-catch、trafilatura、chaojiying/yescaptcha 等），支持社区注册表 JSON 索引。action=status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry_list/registry_add/registry_remove/registry_update。安全：不自动下载/执行；远程安装需 yes=true 且默认禁用；hooks 默认关闭（hooks 动作用 on=true 开启）；run 仅能运行已启用插件，输出 JSON 包装 stdout/stderr。",
+     "description": "插件生态与本地优先插件市场（v1.14）：适配 agent gjb 现有工具/脚本 + 第三方 Chromium 扩展（Manifest V2/V3，本地目录/zip/crx/生态 id/chrome:extid）+ Userscripts（Tampermonkey/Greasemonkey .user.js）。action=status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry_*/extension_list/extension_discover/extension_inspect/extension_install/extension_attach/extension_detach/userscript_list/userscript_discover/userscript_inspect/userscript_install/userscript_attach/userscript_detach/ecosystem。扩展 attach 后仅在 chromium profile 会话内通过 --load-extension 加载；userscript attach 后通过 add_init_script 按 @match/@run-at 注入。安全：不自动下载/执行；远程安装需 yes=true 且默认禁用；hooks 默认关闭；扩展/脚本只从你信任的来源安装。",
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["status", "list", "search", "index", "info", "install", "remove", "enable", "disable", "run", "new", "validate", "doctor", "hooks", "hook", "registry_list", "registry_add", "registry_remove", "registry_update"]},
+         "action": {"type": "string", "enum": ["status", "list", "search", "index", "info", "install", "remove", "enable", "disable", "run", "new", "validate", "doctor", "hooks", "hook", "registry_list", "registry_add", "registry_remove", "registry_update", "ecosystem", "extension_list", "extension_discover", "extension_inspect", "extension_install", "extension_attach", "extension_detach", "userscript_list", "userscript_discover", "userscript_inspect", "userscript_install", "userscript_attach", "userscript_detach"]},
          "id": S, "source": S, "query": S, "category": S, "tag": S, "limit": I, "include_ecosystem": B, "all": B, "enabled": B,
          "yes": B, "force": B, "enable": B, "args": {"type": "array", "items": S}, "timeout": {"type": "number"},
-         "stdin": S, "event": S, "payload": {"type": "object"}, "on": B, "url": S, "kind": S, "out": S, "description": S, "path": S}}},
+         "stdin": S, "event": S, "payload": {"type": "object"}, "on": B, "url": S, "kind": S, "out": S, "description": S, "path": S,
+         "browser": B, "no_browser": B, "profile": S, "detach": B}}},
     {"name": "doctor", "description": "环境自检：引擎、内核、环境参数模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -494,6 +495,39 @@ def call_tool(name, args):
                 return plugins.registry_remove(args.get("url") or args.get("id"))
             if act == "registry_update":
                 return plugins.registry_update()
+            if act == "ecosystem":
+                return plugins.ecosystem_overview()
+            if act == "extension_list":
+                return plugins.extension_list(include_browser=bool(args.get("browser")),
+                                              limit=int(args.get("limit") or 150))
+            if act == "extension_discover":
+                return plugins.discover_local_extensions(include_browser=not bool(args.get("no_browser")),
+                                                         limit=int(args.get("limit") or 150))
+            if act == "extension_inspect":
+                return plugins.extension_inspect(args.get("source") or args.get("path") or args.get("id"))
+            if act == "extension_install":
+                return plugins.extension_install(args.get("source") or args.get("id"),
+                                                 pid=args.get("id") if args.get("source") else None,
+                                                 enable=bool(args.get("enable")), force=bool(args.get("force")),
+                                                 yes=bool(args.get("yes")))
+            if act in ("extension_attach", "extension_detach"):
+                return plugins.extension_attach(args.get("id"), profile=args.get("profile") or "default",
+                                                detach=(act == "extension_detach" or bool(args.get("detach"))))
+            if act == "userscript_list":
+                return plugins.userscript_list(include_ecosystem=not bool(args.get("no_ecosystem")))
+            if act == "userscript_discover":
+                found = plugins.discover_ecosystem_userscripts(limit=int(args.get("limit") or 80))
+                return {"ok": True, "count": len(found), "userscripts": found}
+            if act == "userscript_inspect":
+                return plugins.inspect_userscript(args.get("source") or args.get("path") or args.get("id"))
+            if act == "userscript_install":
+                return plugins.userscript_install(args.get("source") or args.get("id"),
+                                                   pid=args.get("id") if args.get("source") else None,
+                                                   enable=bool(args.get("enable")), force=bool(args.get("force")),
+                                                   yes=bool(args.get("yes")))
+            if act in ("userscript_attach", "userscript_detach"):
+                return plugins.userscript_attach(args.get("id"), profile=args.get("profile") or "default",
+                                                 detach=(act == "userscript_detach" or bool(args.get("detach"))))
             return {"ok": False, "code": "PLUGIN_UNKNOWN_ACTION", "error": f"未知 browser_plugin action: {act}"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "code": "PLUGIN_MCP_ERROR", "error": f"{type(e).__name__}: {e}",

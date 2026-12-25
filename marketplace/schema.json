@@ -34,7 +34,9 @@
     "media",
     "storage",
     "workflow",
-    "utility"
+    "utility",
+    "extension",
+    "userscript"
    ]
   },
   "author": {
@@ -72,7 +74,9 @@
     "hook",
     "adapter",
     "bundle",
-    "module"
+    "module",
+    "extension",
+    "userscript"
    ]
   },
   "entry": {

@@ -7,7 +7,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
 > 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像与插件生态/插件市场。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.13.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> **Version 版本：v1.14.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -34,7 +34,8 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Auto-injection / 自动注入 (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
 | Privacy vault / 隐私引用库 (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
 | Local preference profile / 本地偏好画像 (v1.12) | `bk pref status/show/learn/apply/export/reset`；离线学习本地日志中的非隐私使用信号（动作/引擎/模式/下载类型/时段），输出可解释建议与免责声明；MCP `browser_preferences` |
-| Plugin ecosystem & marketplace / 插件生态与市场 (v1.13) | `bk plugin search/install/enable/disable/run/new/validate/hooks/registry ...`；自动适配 agent gjb 60+ 现有工具/脚本、精选 25 条社区索引、JSON registry 聚合；MCP `browser_plugin` |
+| Plugin ecosystem & marketplace / 插件生态与市场 (v1.14) | `bk plugin search/install/enable/disable/run/new/validate/hooks/registry ...`；自动适配 agent gjb 60+ 现有工具/脚本、精选 30 条社区索引、JSON registry 聚合；MCP `browser_plugin` |
+| Third-party browser ecosystem / 第三方浏览器生态 (v1.14) | 适配 Chrome/Edge 扩展（MV2/MV3 本地目录/zip/crx/本机已装 `chrome:<extid>`，chromium profile 会话内 `--load-extension` 加载）与 Tampermonkey/Greasemonkey `.user.js`（`add_init_script` + @match/@run-at 守卫）；`bk plugin extension/userscript/ecosystem`；MCP `browser_plugin` 对应 action |
 
 ## Quick start / 快速开始
 
@@ -112,7 +113,7 @@ bk pref reset --yes          # delete data/preferences.json
 Privacy contract: `network=false`, `telemetry=false`, `reads_raw_content=false`, `stores_raw_values=false`; allowlist = action, ts, duration_ms, ok, engine, runtime_mode, download_mode, format, hour.  
 Disclaimer: for personal workflow tuning only — not for profiling third parties, surveillance, or violating site terms; full text in `bk pref status`, [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-### Plugin ecosystem & marketplace / 插件生态与插件市场 (v1.13)
+### Plugin ecosystem & marketplace / 插件生态与插件市场 (v1.14)
 
 Local-first plugin system that **adapts existing community tools/scripts first** (auto-discovers `agent gjb/registry.json` CLI tools as adapters) and aggregates community wisdom through a curated index + remote registry JSON. No auto-download / no auto-execute: remote installs require `--yes`, third-party plugins start disabled, hooks are off by default.  
 本地优先插件生态：**优先适配已有社区工具/脚本**（自动读取 `agent gjb/registry.json` 包装为 adapter），通过精选索引 + 远程 registry JSON 聚合社区贡献；不自动下载/执行，远程安装需 `--yes`，第三方插件默认禁用，hooks 默认关闭。
@@ -123,6 +124,12 @@ bk plugin search download --limit 8       # existing ecosystem adapters first, t
 bk plugin index                           # curated community index (offline)
 bk plugin install cat-catch               # adapt existing tool as plugin (no code copied)
 bk plugin run cat-catch -- --help         # JSON-wrapped run
+bk plugin ecosystem                       # external ecosystem matrix (extensions / userscripts / MCP / CLI)
+bk plugin extension discover              # discover ecosystem extensions (e.g. cat-catch-ext) + local Chrome/Edge installs
+bk plugin extension install cat-catch --enable
+bk plugin extension attach cat-catch-ext -p chrome   # chromium profile; loaded via --load-extension
+bk plugin userscript install demo.user.js --enable
+bk plugin userscript attach us-demo -p default       # auto-injected on matching URLs
 bk plugin new my-plugin --kind script     # scaffold plugin.json + main.py + README.md
 bk plugin hooks on                        # opt-in after_action hooks (safe metadata only)
 bk plugin registry add <community-index.json-url> && bk plugin registry update

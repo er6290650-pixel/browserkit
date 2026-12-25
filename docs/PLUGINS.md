@@ -1,4 +1,4 @@
-# browserkit Plugin Ecosystem & Marketplace / 插件生态与本地优先插件市场（v1.13）
+# browserkit Plugin Ecosystem & Marketplace / 插件生态与本地优先插件市场（v1.14）
 
 > 目标：让 browserkit 从一个工具包长成一个**生态入口**——优先适配 agent gjb 里已有的开源工具/脚本，社区贡献以标准 `plugin.json` + JSON 索引聚合，所有第三方代码默认不自动下载、不自动执行。
 
@@ -75,8 +75,18 @@ daemon after_action / on_open / on_close ─▶ dispatch() ─▶ hook plugins (
 | `bk plugin hooks [show|on|off]` | hooks 自动触发总开关（默认关闭），展示已注册 hook 插件。 |
 | `bk plugin hook <event> --payload '{...}' [--timeout 5]` | 手动触发该事件的所有 hook 插件。 |
 | `bk plugin registry list|add <url>|remove <url|idx>|update [--update]` | 社区索引管理：只拉/缓存 JSON 元数据（≤4MB），不安装不执行代码。 |
+| `bk plugin ecosystem` | 外部生态适配矩阵：Chromium 扩展 / Userscripts / agent gjb CLI / Playwright / MCP / 注册表，含接入方式与已知边界。 |
+| `bk plugin extension list [--browser]` / `discover [--no-browser]` | 已安装扩展插件 + agent gjb 生态扩展（如 `cat-catch-ext`）；`--browser` 只读扫描本机 Chrome/Edge 已装扩展。 |
+| `bk plugin extension inspect <dir|zip|crx|id>` | 只读查看扩展 manifest：名称/版本/MV2orV3/权限/站点权限/内容脚本/告警。 |
+| `bk plugin extension install <src> [--id X] [--enable] [--force] [--yes]` | 安装 Chromium 扩展为插件：支持解包目录、`.zip`、`.crx`、生态 id（`cat-catch`/`cat-catch-ext`）、`chrome:<extid>`；远程 URL 需 `--yes`；默认禁用。 |
+| `bk plugin extension attach|detach <id> -p <profile>` | 写入/移除 `profile.extensions`；仅 `engine=chromium` 的 profile 会通过 `--load-extension` 加载（会话内加载，不改系统 Chrome）。 |
+| `bk plugin userscript list [--no-ecosystem]` / `discover` | 已安装用户脚本插件 + 扫描 agent gjb 工具目录内已有 `.user.js`。 |
+| `bk plugin userscript inspect <file.user.js>` | 解析 `==UserScript==` 元数据：`@match/@include/@exclude/@run-at/@grant/@require`。 |
+| `bk plugin userscript install <file|url> [--id X] [--enable] [--force] [--yes]` | 安装 `.user.js` 为插件；URL 需 `--yes`；默认禁用；体积上限 2MB。 |
+| `bk plugin userscript attach|detach <id> -p <profile>` | 写入/移除 `profile.userscripts`；打开会话时用 `context.add_init_script` 按 `@match/@run-at` 注入。 |
+| `bk profile create|set <name> --extensions a,b --userscripts x,y` | 也可以直接通过 profile 命令维护挂载列表（空字符串清空）。 |
 
-MCP 工具：`browser_plugin`（action 同上：status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry_list/registry_add/registry_remove/registry_update）。
+MCP 工具：`browser_plugin`（action 同上，另含 `ecosystem`、`extension_list/extension_discover/extension_inspect/extension_install/extension_attach/extension_detach`、`userscript_list/userscript_discover/userscript_inspect/userscript_install/userscript_attach/userscript_detach`）。
 
 ## 5. Lifecycle examples / 典型流程
 
@@ -125,3 +135,76 @@ bk plugin enable <id>
 - 远程插件分发仅支持 zip（HTTPS 或本地文件），不支持 git clone / npm / pip 自动安装依赖；插件自带依赖需在 README 说明并自行准备。
 - 远程 registry 只缓存元数据，不做签名校验（仅 `sha256` 校验下载包）；社区索引可信度由用户选择的 registry 决定。
 - 生态适配器依赖 agent gjb `registry.json` 里的 CLI 路径；工具未安装/被禁用时 `install` 返回 `ADAPTER_TOOL_MISSING`，`doctor` 会报 issue。
+
+
+## 8. Third-party browser ecosystem (v1.14) / 第三方浏览器生态适配
+
+目标是**直接适配别人已经成规模的插件/脚本生态**，不闭门造车：Chrome Web Store / Edge Add-ons 扩展（Manifest V2/V3）、Tampermonkey / Greasemonkey / Violentmonkey 用户脚本，以及已有的 agent gjb CLI 工具、Playwright/Patchright 引擎与 MCP。
+
+### 8.1 Chromium extensions / Chrome/Edge 扩展
+
+支持来源：
+
+- 本地解包扩展目录（含 `manifest.json`，可带 `_locales`）；
+- 本地 `.zip` / `.crx`（CRX 仅从 PK 头解包，**不校验发布者签名**）；
+- agent gjb 工具自带扩展：`bk plugin extension discover` 可发现 `tools/cat-catch/extension` → `cat-catch-ext`；
+- 本机 Chrome/Edge/Chromium/Brave 已安装扩展：`bk plugin extension list --browser` 只读扫描各 profile 的 `Extensions/<id>/<version>/manifest.json`，可用 `chrome:<extid>` 安装。
+
+接入流程（本地优先 + 显式授权）：
+
+```bash
+bk plugin extension discover                     # 看可适配的扩展来源
+bk plugin extension inspect "C:\path\to\ext"   # 先核对权限 / host_permissions / content_scripts
+bk plugin extension install "C:\path\to\ext" --id my-ext --enable
+bk plugin extension attach my-ext -p chrome      # profile 需 engine=chromium
+bk profile set chrome --engine chromium          # 如尚未切换引擎
+bk open -p chrome https://example.com            # 会话内通过 --load-extension 加载
+```
+
+运行时行为：
+
+- 仅对 `engine=chromium` 的 profile 生效；`bk open` 启动 Patchright/Chrome 时追加 `--disable-extensions-except=<dirs>` 与 `--load-extension=<dirs>`，**不写入系统 Chrome 配置**。
+- Camoufox(Firefox) profile 不加载 Chromium 扩展；`attach` 返回告警，`open` 回执的 `ecosystem_warnings` 会说明。
+- `open` 回执会显示 `extensions: ["my-ext"]`（已加载扩展插件 id）；扩展本身在浏览器内运行，browserkit 不提供沙箱。
+- `profile.headless=true` 时部分 Chrome 版本旧无头模式不加载扩展，建议有头运行或确认支持 `--headless=new`。
+- 扩展 Manifest 的权限会被展示：`permissions`（API 权限）、`host_permissions`（站点权限，`<all_urls>` / `*://*/*` 会额外告警）、`content_scripts` 数量与匹配。安装后默认禁用，核对来源与权限后 `bk plugin enable <id>`。
+
+### 8.2 Userscripts / 用户脚本
+
+支持 `.user.js` 的 Tampermonkey / Greasemonkey / Violentmonkey 元数据：`@name`、`@namespace`、`@version`、`@description`、`@match`、`@include`、`@exclude`、`@exclude-match`、`@run-at`、`@grant`、`@require`、`@connect`。
+
+```bash
+bk plugin userscript discover                    # 扫描 agent gjb 工具目录已有 .user.js
+bk plugin userscript inspect demo.user.js        # 看 @match/@run-at/@grant 与不兼容提示
+bk plugin userscript install demo.user.js --enable
+bk plugin userscript attach us-demo -p default   # 写入 profile.userscripts
+bk open -p default https://example.com           # 按 @match 自动注入
+```
+
+运行时行为：
+
+- `open` 时把已挂载且已启用的用户脚本用 `context.add_init_script` 注册，脚本外壳内置 URL 正则守卫（`@match/@include` 命中、`@exclude` 排除）和 `@run-at` 调度（`document-start` / `document-end` / `document-idle`）。
+- 内置最小兼容层：`GM_addStyle`、`GM_log`、`GM_info`、`unsafeWindow`；其他 `GM_*` API 会在 `inspect`/`install`/`open` 告警中明确列出。
+- `@require` / `@resource` **不会自动联网加载**（避免隐式下载第三方代码）；需要时把依赖内置进脚本。
+- 任意引擎（camoufox / chromium）都可用；`open` 回执显示 `userscripts: ["us-demo"]`。
+
+### 8.3 生态矩阵 / Ecosystem matrix
+
+`bk plugin ecosystem`（MCP `browser_plugin action=ecosystem`）返回当前可接生态：
+
+| Ecosystem / 生态 | Status / 状态 | Integration / 接入方式 |
+|---|---|---|
+| Chrome/Edge extensions (MV2/MV3) | 支持（chromium） | `bk plugin extension ...` + `profile.extensions` + `--load-extension` |
+| Userscripts (.user.js) | 支持（任意引擎） | `bk plugin userscript ...` + `profile.userscripts` + `add_init_script` |
+| agent gjb CLI tools / scripts | 支持（60+ adapter） | `bk plugin search/install/run`（自动发现 `registry.json`） |
+| Playwright / Patchright scripts | 原生 / 可包装 | browserkit 运行在 Patchright/Camoufox；外部脚本可用 `type=script` 插件包装 |
+| MCP | 支持 | `bk mcp` 暴露 `browser_plugin` 等工具；外部 MCP server 可在 Agent 侧并行接入 |
+| Community marketplace / registry | 支持 | `marketplace/index.json` + 远程 registry JSON（只读元数据，zip 安装需 `--yes`） |
+
+### 8.4 Limits / 已知边界（v1.14）
+
+- 不绕过 Chrome Web Store / Edge Add-ons 的在线安装与账号同步；需要本地解包目录、`.zip`/`.crx` 或本机已安装扩展。
+- `.crx` 不校验发布者签名；只从可信来源解包安装。
+- Camoufox(Firefox) 不加载 Chromium 扩展；Firefox `.xpi` 暂无适配。
+- 用户脚本不自动加载 `@require/@resource`，不实现全部 `GM_*` API。
+- 远程扩展/用户脚本安装需要 `--yes`，安装后默认禁用；attach 需先 enable。

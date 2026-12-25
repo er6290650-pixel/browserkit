@@ -46,6 +46,21 @@ def _pkg_ver(name):
         return None
 
 
+def _csv(value):
+    """逗号分隔字符串 -> 去重列表（None 返回 None，空串返回 []）。"""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        items = [str(x).strip() for x in value]
+    else:
+        items = [x.strip() for x in str(value).split(",")]
+    out = []
+    for x in items:
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
 def _profile(args):
     return getattr(args, "profile", None) or "default"
 
@@ -360,6 +375,35 @@ def build_parser():
     q.add_argument("reg_cmd", nargs="?", choices=["list", "add", "remove", "update"], default="list")
     q.add_argument("url", nargs="?", default=None)
     q.add_argument("--update", action="store_true", help="add 后立即拉取")
+    # v1.14：第三方浏览器生态（Chromium 扩展 + Userscripts）
+    q = pls.add_parser("extension", aliases=["ext"], help="Chromium 扩展适配：list/discover/inspect/install/attach/detach")
+    qs = q.add_subparsers(dest="ext_cmd", required=True)
+    qq = qs.add_parser("list", help="已安装扩展插件 + 生态扩展；--browser 同时扫描本机 Chrome/Edge 扩展")
+    qq.add_argument("--browser", action="store_true"); qq.add_argument("--limit", type=int, default=150)
+    qq = qs.add_parser("discover", help="发现 agent gjb 生态扩展与本机已安装的 Chrome/Edge 扩展")
+    qq.add_argument("--no-browser", action="store_true"); qq.add_argument("--limit", type=int, default=150)
+    qq = qs.add_parser("inspect", help="只读查看扩展 manifest（名称/版本/权限/站点权限/内容脚本）")
+    qq.add_argument("source", help="扩展目录/.zip/.crx 或扩展 id")
+    qq = qs.add_parser("install", help="安装扩展为插件（本地目录/zip/crx、生态 id、chrome:extid；远程 URL 需 --yes）")
+    qq.add_argument("source"); qq.add_argument("--id", dest="pid", default=None)
+    qq.add_argument("--enable", action="store_true"); qq.add_argument("--force", action="store_true"); qq.add_argument("--yes", action="store_true")
+    qq = qs.add_parser("attach", help="把已启用扩展挂到 profile（仅 chromium 引擎生效）")
+    qq.add_argument("id"); qq.add_argument("-p", "--profile", default="default")
+    qq = qs.add_parser("detach", help="从 profile 移除扩展")
+    qq.add_argument("id"); qq.add_argument("-p", "--profile", default="default")
+    q = pls.add_parser("userscript", aliases=["us"], help="Tampermonkey/Greasemonkey 用户脚本适配：list/discover/inspect/install/attach/detach")
+    qs = q.add_subparsers(dest="us_cmd", required=True)
+    qq = qs.add_parser("list", help="已安装用户脚本插件 + 生态内发现"); qq.add_argument("--no-ecosystem", action="store_true")
+    qq = qs.add_parser("discover", help="扫描 agent gjb 工具目录已有 .user.js"); qq.add_argument("--limit", type=int, default=80)
+    qq = qs.add_parser("inspect", help="只读解析 .user.js 元数据（@match/@run-at/@grant）"); qq.add_argument("path")
+    qq = qs.add_parser("install", help="安装 .user.js 为插件（URL 需 --yes；装后默认禁用）")
+    qq.add_argument("source"); qq.add_argument("--id", dest="pid", default=None)
+    qq.add_argument("--enable", action="store_true"); qq.add_argument("--force", action="store_true"); qq.add_argument("--yes", action="store_true")
+    qq = qs.add_parser("attach", help="把已启用用户脚本挂到 profile（打开会话时按 @match 自动注入）")
+    qq.add_argument("id"); qq.add_argument("-p", "--profile", default="default")
+    qq = qs.add_parser("detach", help="从 profile 移除用户脚本")
+    qq.add_argument("id"); qq.add_argument("-p", "--profile", default="default")
+    pls.add_parser("ecosystem", help="外部生态适配矩阵（能接什么、怎么接、已知边界）")
 
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="环境一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
@@ -624,9 +668,9 @@ def build_parser():
     psub = p.add_subparsers(dest="action", required=True)
     psub.add_parser("list")
     q = psub.add_parser("show"); q.add_argument("name")
-    q = psub.add_parser("create"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"], default=None); q.add_argument("--os", default=None); q.add_argument("--locale", default=None); q.add_argument("--timezone", default=None); q.add_argument("--proxy", default=None); q.add_argument("--fallback", choices=["off", "dallas"], default=None); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--user-agent", default=None)
+    q = psub.add_parser("create"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"], default=None); q.add_argument("--os", default=None); q.add_argument("--locale", default=None); q.add_argument("--timezone", default=None); q.add_argument("--proxy", default=None); q.add_argument("--fallback", choices=["off", "dallas"], default=None); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--user-agent", default=None); q.add_argument("--extensions", default=None, help="逗号分隔的扩展插件 id"); q.add_argument("--userscripts", default=None, help="逗号分隔的用户脚本插件 id")
     q = psub.add_parser("delete"); q.add_argument("name"); q.add_argument("--purge", action="store_true", help="同时删除该 profile 的浏览器数据目录")
-    q = psub.add_parser("set"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"]); q.add_argument("--os"); q.add_argument("--locale"); q.add_argument("--timezone"); q.add_argument("--proxy"); q.add_argument("--fallback", choices=["off", "dallas"]); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--headed", dest="headless", action="store_false"); q.add_argument("--block-webrtc", dest="block_webrtc", action="store_true", default=None); q.add_argument("--user-agent"); q.add_argument("--notes")
+    q = psub.add_parser("set"); q.add_argument("name"); q.add_argument("--engine", choices=["camoufox", "chromium"]); q.add_argument("--os"); q.add_argument("--locale"); q.add_argument("--timezone"); q.add_argument("--proxy"); q.add_argument("--fallback", choices=["off", "dallas"]); q.add_argument("--headless", dest="headless", action="store_true", default=None); q.add_argument("--headed", dest="headless", action="store_false"); q.add_argument("--block-webrtc", dest="block_webrtc", action="store_true", default=None); q.add_argument("--user-agent"); q.add_argument("--notes"); q.add_argument("--extensions", default=None, help="逗号分隔的扩展插件 id（空字符串清空）"); q.add_argument("--userscripts", default=None, help="逗号分隔的用户脚本插件 id（空字符串清空）")
 
     # --- 代理池 ---
     p = sub.add_parser("proxy", help="代理池：list / add / import / remove / enable / disable / test / rotate / mode / pull")
@@ -719,6 +763,40 @@ def _cmd_plugin(args):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "code": "PLUGIN_BAD_PAYLOAD", "error": f"payload 不是合法 JSON: {e}"}
         return plugins.dispatch(args.event, payload=payload, timeout=args.timeout, force=True)
+    if scmd in ("extension", "ext"):
+        ecmd = getattr(args, "ext_cmd", None) or "list"
+        if ecmd == "list":
+            return plugins.extension_list(include_browser=bool(getattr(args, "browser", False)), limit=getattr(args, "limit", 150))
+        if ecmd == "discover":
+            return plugins.discover_local_extensions(include_browser=not bool(getattr(args, "no_browser", False)), limit=getattr(args, "limit", 150))
+        if ecmd == "inspect":
+            return plugins.extension_inspect(args.source)
+        if ecmd == "install":
+            return plugins.extension_install(args.source, pid=args.pid, enable=bool(args.enable), force=bool(args.force), yes=bool(args.yes))
+        if ecmd == "attach":
+            return plugins.extension_attach(args.id, profile=args.profile, detach=False)
+        if ecmd == "detach":
+            return plugins.extension_attach(args.id, profile=args.profile, detach=True)
+        return {"ok": False, "code": "PLUGIN_UNKNOWN_CMD", "error": f"未知 extension 子命令: {ecmd}"}
+    if scmd in ("userscript", "us"):
+        ucmd = getattr(args, "us_cmd", None) or "list"
+        if ucmd == "list":
+            return plugins.userscript_list(include_ecosystem=not bool(getattr(args, "no_ecosystem", False)))
+        if ucmd == "discover":
+            found = plugins.discover_ecosystem_userscripts(limit=getattr(args, "limit", 80))
+            return {"ok": True, "count": len(found), "userscripts": found,
+                    "hint": "用 bk plugin userscript inspect <path> 查看元数据，bk plugin userscript install <path> 安装。"}
+        if ucmd == "inspect":
+            return plugins.inspect_userscript(args.path)
+        if ucmd == "install":
+            return plugins.userscript_install(args.source, pid=args.pid, enable=bool(args.enable), force=bool(args.force), yes=bool(args.yes))
+        if ucmd == "attach":
+            return plugins.userscript_attach(args.id, profile=args.profile, detach=False)
+        if ucmd == "detach":
+            return plugins.userscript_attach(args.id, profile=args.profile, detach=True)
+        return {"ok": False, "code": "PLUGIN_UNKNOWN_CMD", "error": f"未知 userscript 子命令: {ucmd}"}
+    if scmd == "ecosystem":
+        return plugins.ecosystem_overview()
     if scmd == "registry":
         rcmd = args.reg_cmd or "list"
         if rcmd == "add":
@@ -1152,7 +1230,8 @@ def main(argv=None):
             if args.action == "create":
                 prof = config.create_profile(args.name, engine=args.engine, os=args.os, locale=args.locale,
                                              timezone=args.timezone,
-                                             proxy=args.proxy, fallback=args.fallback, headless=args.headless, user_agent=args.user_agent)
+                                             proxy=args.proxy, fallback=args.fallback, headless=args.headless, user_agent=args.user_agent,
+                                             extensions=_csv(args.extensions), userscripts=_csv(args.userscripts))
                 return out({"ok": True, "created": args.name, "config": prof})
             if args.action == "delete":
                 return out(config.delete_profile(args.name, purge=args.purge))
@@ -1162,6 +1241,10 @@ def main(argv=None):
                     v = getattr(args, k, None)
                     if v is not None:
                         changes[k] = v
+                for k in ("extensions", "userscripts"):
+                    v = getattr(args, k, None)
+                    if v is not None:
+                        changes[k] = _csv(v)
                 if not changes:
                     return out({"ok": False, "error": "没有要修改的字段"}, 1)
                 return out({"ok": True, "updated": args.name, "config": config.update_profile(args.name, **changes)})
