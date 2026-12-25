@@ -1,10 +1,13 @@
 """双引擎启动器：camoufox（Camoucat/Camoufox Firefox 内核）与 chromium（Patchright + 系统 Chrome/Edge）。"""
+import asyncio
 import json
 import platform
 import re
 import sys
 import warnings
 from pathlib import Path
+
+from . import hostinfo
 
 warnings.filterwarnings("ignore")
 
@@ -55,6 +58,145 @@ def _headless_user_agent(channel):
         plat = "X11; Linux x86_64"
     return (f"Mozilla/5.0 ({plat}) AppleWebKit/537.36 (KHTML, like Gecko) "
             f"Chrome/{major}.0.0.0 Safari/537.36")
+
+
+def _chrome_full_version(channel):
+    """从 Chrome/Edge 安装目录读取完整版本号（如 159.0.8154.113），用于 UA-CH 元数据兜底。"""
+    try:
+        d = _chrome_app_dir(channel)
+        if d is None:
+            return None
+        vers = []
+        for sub in d.iterdir():
+            if sub.is_dir():
+                m = _VER_DIR_RE.match(sub.name)
+                if m:
+                    vers.append((tuple(int(x) for x in m.groups()), sub.name))
+        return max(vers)[1] if vers else None
+    except Exception:
+        return None
+
+
+def _host_platform_string():
+    sysname = platform.system()
+    if sysname == "Windows":
+        return "Win32"
+    if sysname == "Darwin":
+        return "MacIntel"
+    return "Linux x86_64"
+
+
+def _fallback_ua_metadata(channel, clean_ua):
+    full = _chrome_full_version(channel)
+    m = re.search(r"Chrome/(\d+)", clean_ua or "")
+    major = m.group(1) if m else ((full or "0").split(".")[0])
+    brand = "Microsoft Edge" if channel == "msedge" else "Google Chrome"
+    full = full or f"{major}.0.0.0"
+    sysname = platform.system()
+    plat = "Windows" if sysname == "Windows" else ("macOS" if sysname == "Darwin" else "Linux")
+    pv = "10.0.0" if plat == "Windows" else ("14.0.0" if plat == "macOS" else "6.0.0")
+    return {"brands": [{"brand": brand, "version": major}, {"brand": "Not/A)Brand", "version": "8"},
+                       {"brand": "Chromium", "version": major}],
+            "fullVersionList": [{"brand": brand, "version": full}, {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+                                {"brand": "Chromium", "version": full}],
+            "fullVersion": full, "platform": plat, "platformVersion": pv, "architecture": "x86",
+            "model": "", "mobile": False, "bitness": "64", "wow64": False}
+
+
+_NATIVE_UA_META_JS = r"""async () => {
+  if (!navigator.userAgentData || typeof navigator.userAgentData.getHighEntropyValues !== "function") return null;
+  const h = await navigator.userAgentData.getHighEntropyValues(["architecture","bitness","brands","fullVersionList","mobile","model","platform","platformVersion","uaFullVersion","wow64"]);
+  return {brands: Array.from(h.brands || []), fullVersionList: Array.from(h.fullVersionList || []),
+          fullVersion: h.uaFullVersion || "", platform: h.platform || "", platformVersion: h.platformVersion || "",
+          architecture: h.architecture || "", model: h.model || "", mobile: !!h.mobile,
+          bitness: h.bitness || "", wow64: !!h.wow64};
+}"""
+
+
+async def _native_ua_metadata(ctx):
+    """从同版本真实 Chrome 的 chrome://version 读取原生 UA-CH 元数据（离线、无网络）。"""
+    page = None
+    try:
+        page = await ctx.new_page()
+        await page.goto("chrome://version", timeout=10000)
+        meta = await page.evaluate(_NATIVE_UA_META_JS)
+        if isinstance(meta, dict) and meta.get("platformVersion") and meta.get("brands"):
+            return meta
+    except Exception:
+        pass
+    finally:
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:
+                pass
+    return None
+
+
+async def _install_headless_overrides(ctx, channel, clean_ua, locale, screen):
+    """v1.20.1：无头 Chromium 真机对齐（逐 page 的 CDP 覆盖）。
+
+    - UA：去掉 HeadlessChrome，但保留同版本 Chrome 原生 UA-CH 元数据
+      （Playwright 的 user_agent 参数会把 platformVersion 降级成 10.0，CDP 只改 UA 会清空元数据）。
+    - 屏幕：按本机主屏逻辑尺寸与 DPR 设置 screen/devicePixelRatio，保留 no_viewport 下的真实窗口外框，
+      避免无头默认 800x600 / dpr=1 的高信号异常。
+    只作用于当前会话，不写入 profile，不改系统设置，不联网。
+    """
+    meta = await _native_ua_metadata(ctx) if clean_ua else None
+    if clean_ua and not meta:
+        meta = _fallback_ua_metadata(channel, clean_ua)
+    accept_lang = _locale_accept_chain(locale) if locale else None
+    ua_params = None
+    if clean_ua and meta:
+        ua_params = {"userAgent": clean_ua, "platform": _host_platform_string(), "userAgentMetadata": meta}
+        if accept_lang:
+            ua_params["acceptLanguage"] = accept_lang
+    screen_params = None
+    if screen:
+        screen_params = {"width": 0, "height": 0, "deviceScaleFactor": float(screen.get("dpr") or 1.0),
+                         "mobile": False, "screenWidth": int(screen["width"]), "screenHeight": int(screen["height"]),
+                         "dontSetVisibleSize": True}
+    if not ua_params and not screen_params:
+        return []
+    sessions = []
+    tasks = set()
+
+    async def _apply(page):
+        try:
+            cdp = await ctx.new_cdp_session(page)
+            try:
+                if ua_params:
+                    await cdp.send("Emulation.setUserAgentOverride", ua_params)
+                if screen_params:
+                    await cdp.send("Emulation.setDeviceMetricsOverride", screen_params)
+            except Exception:
+                pass
+            sessions.append(cdp)
+        except Exception:
+            pass
+
+    for page in list(ctx.pages):
+        await _apply(page)
+
+    def _on_page(page):
+        try:
+            t = asyncio.create_task(_apply(page))
+            tasks.add(t)
+            t.add_done_callback(tasks.discard)
+        except Exception:
+            pass
+
+    try:
+        ctx.on("page", _on_page)
+    except Exception:
+        pass
+    # 保留引用，防止 CDP session 被提前回收；随 ctx 一起关闭
+    try:
+        setattr(ctx, "_bk_headless_cdp_sessions", sessions)
+        setattr(ctx, "_bk_headless_cdp_tasks", tasks)
+    except Exception:
+        pass
+    return sessions
 
 
 def _merge_chromium_prefs(user_dir: Path, updates: dict) -> None:
@@ -256,6 +398,23 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     for extra_arg in (cfg.get("mode_chromium_args") or []):
         if extra_arg and extra_arg not in args:
             args.append(str(extra_arg))
+    headless_screen = None
+    if headless:
+        try:
+            headless_screen = hostinfo.screen_metrics()
+        except Exception:
+            headless_screen = None
+        if headless_screen:
+            try:
+                sw = int(headless_screen["width"])
+                sh = int(headless_screen["height"])
+                ah = int(headless_screen.get("availHeight") or sh)
+                # 无头默认窗口 780x580（800x600 屏幕减边框）本身是常见无头特征；按本机主屏给一个真实桌面大小的窗口
+                win_w = max(800, min(sw, int(round(sw * 0.62))))
+                win_h = max(600, min(ah, int(round(sh * 0.94))))
+                args.append(f"--window-size={win_w},{win_h}")
+            except Exception:
+                pass
     # v1.14：第三方 Chromium 扩展（仅会话内加载，不改系统 Chrome；由 profile.extensions attach 后注入）
     ext_dirs = list(cfg.get("_extension_dirs") or [])
     if ext_dirs:
@@ -279,8 +438,9 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     tz = cfg.get("timezone") or (proxy_entry or {}).get("timezone")
     if isinstance(tz, str) and tz.strip():
         kwargs["timezone_id"] = tz.strip()
-    if cfg.get("user_agent"):
-        kwargs["user_agent"] = cfg["user_agent"]
+    manual_ua = str(cfg.get("user_agent") or "").strip()
+    if manual_ua:
+        kwargs["user_agent"] = manual_ua
     channel = cfg.get("channel")
     if channel:
         kwargs["channel"] = channel
@@ -290,10 +450,6 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     elif any(Path(p).exists() for p in EDGE_CANDIDATES):
         kwargs["channel"] = "msedge"
         channel = "msedge"
-    if headless and not cfg.get("user_agent"):
-        clean_ua = _headless_user_agent(channel)
-        if clean_ua:
-            kwargs["user_agent"] = clean_ua
     try:
         ctx = await pw.chromium.launch_persistent_context(**kwargs)
     except Exception as e:  # noqa: BLE001
@@ -304,6 +460,14 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         raise RuntimeError(
             f"Chromium(Patchright) 引擎启动失败: {e}。需本机安装 Chrome/Edge，或执行 `python -m patchright install chromium`"
         ) from e
+    # v1.20.1：无头 Chromium 真机对齐（去掉 HeadlessChrome 且保留原生 UA-CH；屏幕/DPR 对齐本机主屏）
+    if headless:
+        clean_ua = _headless_user_agent(channel) if not manual_ua else None
+        if clean_ua or headless_screen:
+            try:
+                await _install_headless_overrides(ctx, channel, clean_ua, locale, headless_screen)
+            except Exception:
+                pass
     # v1.9 eco 节能：按资源类型拦截图片/媒体/字体（Route 级拦截，不依赖页面配合；不影响 HTML/JS/CSS/XHR）
     blocked_types = set()
     if cfg.get("block_images"):

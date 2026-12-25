@@ -1,18 +1,22 @@
 """v1.9 指纹一致性自检：把页面真实信号与 profile 声明/当前运行模式逐项比对。
 
-不是「伪造更多指纹」，而是回答：这个会话对外看起来是不是自洽的？
+v1.20.1 增补：对齐真机屏幕/DPR、保留原生 UA-CH、增加主世界/Worker/iframe 一致性与真机屏幕基线对照。
+不是「伪造更多指纹」，而是回答：这个会话对外看起来是不是自洽、是否与真机一致？
 检查项：webdriver、UA/platform/声明的 OS、locale/languages、时区、Client Hints、屏幕/硬件、WebGL、
-canvas 可读性；输出 score + pass/warn/fail 明细，方便 Agent 判断该不该继续访问强校验站点。
+canvas、Worker/iframe 一致性、UA-CH 高熵元数据、窗口外框；输出 score + pass/warn/fail 明细。
 """
 from __future__ import annotations
 
+import re
 import time
 
 SIGNALS_JS = r"""
-() => {
+async () => {
   const safe = (fn, d = null) => { try { return fn(); } catch (e) { return d; } };
+  const safeAsync = async (fn, d = null) => { try { return await fn(); } catch (e) { return d; } };
   const nav = window.navigator || {};
   const out = {
+    secureContext: !!window.isSecureContext,
     ua: nav.userAgent || "",
     platform: nav.platform || "",
     language: nav.language || "",
@@ -32,6 +36,12 @@ SIGNALS_JS = r"""
       pixelDepth: safe(() => screen.pixelDepth, 0),
       dpr: safe(() => window.devicePixelRatio, 0),
     },
+    window: {
+      innerWidth: safe(() => window.innerWidth, 0),
+      innerHeight: safe(() => window.innerHeight, 0),
+      outerWidth: safe(() => window.outerWidth, 0),
+      outerHeight: safe(() => window.outerHeight, 0),
+    },
     uaData: nav.userAgentData ? {
       brands: safe(() => Array.from(nav.userAgentData.brands || []), []),
       mobile: safe(() => !!nav.userAgentData.mobile, false),
@@ -39,6 +49,49 @@ SIGNALS_JS = r"""
     } : null,
     page: { url: safe(() => location.href, ""), title: safe(() => document.title, "") },
   };
+  out.uaHigh = await safeAsync(async () => {
+    if (!window.isSecureContext || !nav.userAgentData || typeof nav.userAgentData.getHighEntropyValues !== "function") return null;
+    const h = await nav.userAgentData.getHighEntropyValues(["architecture", "bitness", "brands", "fullVersionList", "mobile", "model", "platform", "platformVersion", "uaFullVersion", "wow64"]);
+    return {
+      brands: Array.from(h.brands || []),
+      fullVersionList: Array.from(h.fullVersionList || []),
+      fullVersion: h.uaFullVersion || "",
+      platform: h.platform || "",
+      platformVersion: h.platformVersion || "",
+      architecture: h.architecture || "",
+      model: h.model || "",
+      mobile: !!h.mobile,
+      bitness: h.bitness || "",
+      wow64: !!h.wow64,
+    };
+  }, null);
+  out.worker = await safeAsync(() => new Promise((resolve) => {
+    try {
+      const src = "self.onmessage=()=>postMessage({language:navigator.language,languages:Array.from(navigator.languages||[]),ua:navigator.userAgent,platform:navigator.platform,hardwareConcurrency:navigator.hardwareConcurrency});";
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      let done = false;
+      const fin = (v) => { if (done) return; done = true; try { w.terminate(); } catch (e) {} resolve(v); };
+      w.onmessage = (e) => fin((e && e.data) || null);
+      w.onerror = () => fin(null);
+      w.postMessage(1);
+      setTimeout(() => fin(null), 1200);
+    } catch (e) { resolve(null); }
+  }), null);
+  out.iframe = await safeAsync(() => {
+    const f = document.createElement("iframe");
+    f.style.display = "none";
+    (document.body || document.documentElement).appendChild(f);
+    const n = f.contentWindow.navigator;
+    const o = {
+      language: n.language || "",
+      languages: Array.from(n.languages || []),
+      ua: n.userAgent || "",
+      platform: n.platform || "",
+      webdriver: !!n.webdriver,
+    };
+    f.remove();
+    return o;
+  }, null);
   out.webgl = safe(() => {
     const c = document.createElement("canvas");
     const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
@@ -67,9 +120,9 @@ SIGNALS_JS = r"""
 """
 
 _OS_EXPECT = {
-    "windows": {"platform": {"win32"}, "ua": ("windows",)},
-    "macos": {"platform": {"macintel", "macppc", "mac68k"}, "ua": ("macintosh", "mac os x")},
-    "linux": {"platform": {"linux x86_64", "linux i686", "linux aarch64", "linux"}, "ua": ("linux",)},
+    "windows": {"platform": {"win32"}, "ua": ("windows",), "ch": "windows"},
+    "macos": {"platform": {"macintel", "macppc", "mac68k"}, "ua": ("macintosh", "mac os x"), "ch": "macos"},
+    "linux": {"platform": {"linux x86_64", "linux i686", "linux aarch64", "linux"}, "ua": ("linux",), "ch": "linux"},
 }
 
 
@@ -82,8 +135,16 @@ def _check(key, level, expected, actual, hint=""):
             "expected": expected, "actual": actual, "hint": hint}
 
 
-def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile=None):
-    """signals = SIGNALS_JS 的返回值；cfg = 生效 profile（含 mode 合并）。纯函数，可离线单测。"""
+def _same_langs(a, b):
+    return [_norm(x) for x in (a or [])] == [_norm(x) for x in (b or [])]
+
+
+def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile=None, host_screen=None):
+    """signals = SIGNALS_JS 的返回值；cfg = 生效 profile（含 mode 合并）。
+
+    host_screen（可选，v1.20.1）：本机主屏逻辑尺寸/DPR（来自 hostinfo.screen_metrics()）；
+    传入后对 Chromium 增加真机屏幕基线比对；纯函数，可离线单测。
+    """
     s = signals if isinstance(signals, dict) else {}
     cfg = cfg or {}
     os_name = _norm(cfg.get("os") or "windows")
@@ -163,6 +224,96 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
                              "Firefox/Camoufox 无 userAgentData", bool(ua_data),
                              "Firefox 内核出现 Chromium 的 userAgentData 反而不自洽。"))
 
+    # 7b) 高熵 Client Hints（v1.20.1）：版本/平台/移动端标记与 UA 自洽
+    ua_high = s.get("uaHigh")
+    if isinstance(ua_high, dict) and ua_high:
+        hplat = _norm(ua_high.get("platform"))
+        exp_ch = (exp or {}).get("ch", "")
+        pf_ok = (not exp_ch) or (exp_ch in hplat) or (exp_ch == "macos" and "mac" in hplat)
+        mob_ok = not bool(ua_high.get("mobile"))
+        chrome_ver = ""
+        for b in (ua_high.get("fullVersionList") or []):
+            if isinstance(b, dict) and _norm(b.get("brand")) in ("google chrome", "chromium", "microsoft edge"):
+                chrome_ver = str(b.get("version") or "")
+                break
+        m = re.search(r"(?:Chrome|Chromium)/(\d+)", ua)
+        ua_major = m.group(1) if m else ""
+        ver_ok = True if not (ua_major and chrome_ver) else (chrome_ver.split(".")[0] == ua_major)
+        pv_ok = bool(str(ua_high.get("platformVersion") or "").strip())
+        high_ok = pf_ok and mob_ok and ver_ok and pv_ok
+        why = []
+        if not pf_ok:
+            why.append("UA-CH platform 与 profile.os 不一致")
+        if not mob_ok:
+            why.append("桌面端出现 mobile=true")
+        if not ver_ok:
+            why.append("UA 主版本与 fullVersionList 不一致")
+        if not pv_ok:
+            why.append("platformVersion 为空")
+        checks.append(_check("client_hints_high", "pass" if high_ok else "fail",
+                             "UA-CH 高熵元数据与 UA/OS 一致",
+                             {"platform": ua_high.get("platform"), "platformVersion": ua_high.get("platformVersion"),
+                              "fullVersionList": ua_high.get("fullVersionList"), "mobile": ua_high.get("mobile")},
+                             "；".join(why) or "高熵 Client Hints 与主 UA/OS 自洽。"))
+    elif engine_kind == "chromium" and ua_data and s.get("secureContext"):
+        checks.append(_check("client_hints_high", "warn", "高熵 Client Hints 可读", None,
+                             "高熵 Client Hints 不可用（可能被浏览器策略/扩展拦截）。"))
+
+    # 7c) Worker 一致性（v1.20.1）：主世界与 Web Worker 的 navigator 必须一致
+    worker = s.get("worker")
+    if isinstance(worker, dict):
+        issues = []
+        if _norm(worker.get("language")) != _norm(s.get("language")):
+            issues.append("language")
+        if not _same_langs(worker.get("languages"), s.get("languages")):
+            issues.append("languages")
+        if str(worker.get("ua") or "") != ua:
+            issues.append("userAgent")
+        if _norm(worker.get("platform")) != _norm(platform):
+            issues.append("platform")
+        if worker.get("hardwareConcurrency") != s.get("hardwareConcurrency"):
+            issues.append("hardwareConcurrency")
+        checks.append(_check("worker_consistency", "pass" if not issues else "fail",
+                             "主世界与 Worker 的 navigator 一致",
+                             {"issues": issues, "worker": worker},
+                             "主世界与 Web Worker 不一致（常见于只覆盖页面 navigator 的伪装有；" +
+                             ("不一致项：" + ", ".join(issues) if issues else "已一致") + "）。"))
+
+    # 7d) iframe 一致性（v1.20.1）：同源 iframe 的 navigator 必须与主世界一致
+    iframe = s.get("iframe")
+    if isinstance(iframe, dict):
+        issues = []
+        if _norm(iframe.get("language")) != _norm(s.get("language")):
+            issues.append("language")
+        if not _same_langs(iframe.get("languages"), s.get("languages")):
+            issues.append("languages")
+        if str(iframe.get("ua") or "") != ua:
+            issues.append("userAgent")
+        if _norm(iframe.get("platform")) != _norm(platform):
+            issues.append("platform")
+        if bool(iframe.get("webdriver")):
+            issues.append("webdriver")
+        checks.append(_check("iframe_consistency", "pass" if not issues else "fail",
+                             "同源 iframe 的 navigator 与主世界一致",
+                             {"issues": issues, "iframe": iframe},
+                             "同源 iframe 与主世界不一致（常见于只对顶层页面注入的伪装）：" + (", ".join(issues) or "已一致")))
+
+    # 7e) 窗口外框/内容区（v1.20.1）：outer == inner 且无边框，是固定 viewport/无头模拟的高信号
+    win = s.get("window")
+    if isinstance(win, dict):
+        iw, ih = win.get("innerWidth") or 0, win.get("innerHeight") or 0
+        ow, oh = win.get("outerWidth") or 0, win.get("outerHeight") or 0
+        win_ok = iw > 0 and ih > 0 and ow >= iw and oh >= ih
+        same_box = ow == iw and oh == ih
+        if not win_ok:
+            checks.append(_check("window_metrics", "fail", "outer >= inner > 0", win,
+                                 "窗口尺寸异常（inner/outer 为 0 或 outer < inner），可能是无头/固定 viewport 模拟。"))
+        elif same_box:
+            checks.append(_check("window_metrics", "warn", "有浏览器外框（outer > inner）", win,
+                                 "outerWidth/outerHeight 与 innerWidth/innerHeight 完全相等：真实桌面浏览器通常有标签栏/边框。" ))
+        else:
+            checks.append(_check("window_metrics", "pass", "outer >= inner > 0", win))
+
     # 8) 屏幕 / 硬件
     scr = s.get("screen") or {}
     w, h, cd = scr.get("width") or 0, scr.get("height") or 0, scr.get("colorDepth") or 0
@@ -180,7 +331,19 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
         checks.append(_check("device_memory", "pass" if (isinstance(dm, (int, float)) and dm >= 1) else "warn",
                              ">= 1", dm, "deviceMemory 异常。"))
 
-    # 9) WebGL（eco 主动禁 WebGL 时跳过；SwiftShader/软件渲染给出警告）
+    # 8b) 真机屏幕基线对照（v1.20.1）：Chromium 应保持本机主屏逻辑尺寸/DPR
+    if engine_kind == "chromium" and isinstance(host_screen, dict) and host_screen.get("width") and host_screen.get("height"):
+        hw, hh = int(host_screen["width"]), int(host_screen["height"])
+        hdpr = float(host_screen.get("dpr") or 1.0)
+        sdpr = float(scr.get("dpr") or 0)
+        host_ok = int(w or 0) == hw and int(h or 0) == hh and abs(sdpr - hdpr) <= 0.02
+        checks.append(_check("host_screen", "pass" if host_ok else "fail",
+                             {"width": hw, "height": hh, "dpr": hdpr},
+                             {"width": w, "height": h, "dpr": sdpr},
+                             "页面屏幕与真机主屏不一致：无头默认 800x600/dpr=1 或固定 viewport 属于高信号模拟；" +
+                             ("已对齐本机真机基线。" if host_ok else "可关闭会话后重开（v1.20.1 无头会自动对齐）或改用有头模式。")))
+
+    # 9) WebGL（eco 主动禁 WebGL 时跳过；SwiftShader/llvmpipe/软件渲染给出警告）
     blocking = bool(cfg.get("block_webgl"))
     webgl = s.get("webgl")
     if blocking and not webgl:
@@ -191,9 +354,10 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
                              "WebGL 不可用：无头/禁用 GPU 时常见，强校验站点可能扣分。"))
     else:
         rend = str(webgl.get("renderer") or "")
-        soft = any(t in rend.lower() for t in ("swiftshader", "llvmpipe", "software", "basic render"))
+        soft = any(t in rend.lower() for t in ("swiftshader", "llvmpipe", "software"))
         checks.append(_check("webgl", "warn" if soft else "pass", "硬件渲染器", rend[:160],
-                             "检测到软件渲染器（SwiftShader/llvmpipe）：通常意味着无头或 GPU 被禁用。"))
+                             "检测到软件渲染器（SwiftShader/llvmpipe/Software）：无头或禁用 GPU 时常见；"
+                             "若本机正常 Chrome 同为 Basic Render Driver 等真机特征则无需伪造 GPU。"))
 
     # 10) canvas 可读性（只记录 hash，不做真实性断言）
     canvas = s.get("canvas")
@@ -224,13 +388,18 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
             "timezone_offset_min": s.get("timezoneOffsetMin"),
             "webdriver": wd,
             "screen": scr,
+            "window": win,
             "hardwareConcurrency": hc,
             "deviceMemory": dm,
             "webgl": webgl,
             "uaData": ua_data,
+            "uaHigh": ua_high,
+            "worker": worker,
+            "iframe": iframe,
             "canvas": canvas,
             "page": s.get("page"),
         },
+        "host_screen": host_screen if isinstance(host_screen, dict) else None,
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "hint": ("环境配置自洽" if not fails else "发现硬伤：先关闭会话重开干净 profile，确认引擎/OS/locale/时区一致后再访问强校验站点。"),
     }

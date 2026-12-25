@@ -176,3 +176,77 @@ def test_fingerprint_eco_blocked_webgl_and_camoufox_hints():
     rep2 = fingerprint.analyze(ff, cfg, "camoufox", mode="eco", profile="p4")
     ch = next(c for c in rep2["checks"] if c["key"] == "client_hints")
     assert ch["level"] == "warn"
+# ---- v1.20.1: 真机对齐 / 宿主屏幕基线 / Worker/iframe/UA-CH/窗口 检查 ----
+from browserkit import hostinfo  # noqa: E402
+
+
+def test_hostinfo_env_override(monkeypatch):
+    monkeypatch.setenv("BK_HOST_SCREEN", "1707x1067@1.5")
+    m = hostinfo.screen_metrics()
+    assert m == {"width": 1707, "height": 1067, "availWidth": 1707, "availHeight": 1067,
+                 "dpr": 1.5, "source": "env"}
+    monkeypatch.setenv("BK_HOST_SCREEN", "bad")
+    monkeypatch.setattr(hostinfo.sys, "platform", "linux")
+    assert hostinfo.screen_metrics() is None
+
+
+def test_fingerprint_host_screen_baseline_compare():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    host = {"width": 1707, "height": 1067, "availWidth": 1707, "availHeight": 1027, "dpr": 1.5}
+    sig = _chrome_signals(screen={"width": 1707, "height": 1067, "availWidth": 1707, "availHeight": 1027,
+                                  "colorDepth": 24, "pixelDepth": 24, "dpr": 1.5})
+    rep = fingerprint.analyze(sig, cfg, "chromium", host_screen=host)
+    hs = next(c for c in rep["checks"] if c["key"] == "host_screen")
+    assert hs["level"] == "pass" and rep["ok"] is True
+
+    bad = _chrome_signals(screen={"width": 800, "height": 600, "availWidth": 800, "availHeight": 600,
+                                  "colorDepth": 24, "pixelDepth": 24, "dpr": 1})
+    rep2 = fingerprint.analyze(bad, cfg, "chromium", host_screen=host)
+    hs2 = next(c for c in rep2["checks"] if c["key"] == "host_screen")
+    assert hs2["level"] == "fail" and rep2["ok"] is False
+
+
+def test_fingerprint_worker_and_iframe_consistency():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    ok_worker = {"language": "zh-CN", "languages": ["zh-CN", "zh", "en-US", "en"],
+                 "ua": _chrome_signals()["ua"], "platform": "Win32", "hardwareConcurrency": 8}
+    ok_iframe = {"language": "zh-CN", "languages": ["zh-CN", "zh", "en-US", "en"],
+                 "ua": _chrome_signals()["ua"], "platform": "Win32", "webdriver": False}
+    rep = fingerprint.analyze(_chrome_signals(worker=ok_worker, iframe=ok_iframe), cfg, "chromium")
+    assert next(c for c in rep["checks"] if c["key"] == "worker_consistency")["level"] == "pass"
+    assert next(c for c in rep["checks"] if c["key"] == "iframe_consistency")["level"] == "pass"
+
+    bad_worker = {**ok_worker, "languages": ["en-US"]}
+    bad_iframe = {**ok_iframe, "webdriver": True}
+    rep2 = fingerprint.analyze(_chrome_signals(worker=bad_worker, iframe=bad_iframe), cfg, "chromium")
+    assert next(c for c in rep2["checks"] if c["key"] == "worker_consistency")["level"] == "fail"
+    assert next(c for c in rep2["checks"] if c["key"] == "iframe_consistency")["level"] == "fail"
+
+
+def test_fingerprint_ua_high_and_window_metrics():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    base = _chrome_signals()
+    good_high = {"platform": "Windows", "platformVersion": "12.0.0", "mobile": False,
+                 "fullVersionList": [{"brand": "Google Chrome", "version": "131.0.6778.86"}]}
+    rep = fingerprint.analyze({**base, "uaHigh": good_high, "secureContext": True,
+                               "window": {"innerWidth": 1200, "innerHeight": 800,
+                                          "outerWidth": 1220, "outerHeight": 900}}, cfg, "chromium")
+    assert next(c for c in rep["checks"] if c["key"] == "client_hints_high")["level"] == "pass"
+    assert next(c for c in rep["checks"] if c["key"] == "window_metrics")["level"] == "pass"
+
+    bad_high = {**good_high, "platformVersion": "", "fullVersionList": [{"brand": "Google Chrome", "version": "120.0.0.0"}]}
+    flat_win = {"innerWidth": 800, "innerHeight": 600, "outerWidth": 800, "outerHeight": 600}
+    rep2 = fingerprint.analyze({**base, "uaHigh": bad_high, "secureContext": True, "window": flat_win}, cfg, "chromium")
+    assert next(c for c in rep2["checks"] if c["key"] == "client_hints_high")["level"] == "fail"
+    assert next(c for c in rep2["checks"] if c["key"] == "window_metrics")["level"] == "warn"
+
+
+def test_fingerprint_basic_render_driver_is_not_warned():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    sig = _chrome_signals(webgl={"vendor": "Google Inc. (Microsoft)",
+                                 "renderer": "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)"})
+    rep = fingerprint.analyze(sig, cfg, "chromium")
+    assert next(c for c in rep["checks"] if c["key"] == "webgl")["level"] == "pass"
+    sig2 = _chrome_signals(webgl={"vendor": "Google Inc.", "renderer": "ANGLE (Google, SwiftShader Device (Subzero))"})
+    rep2 = fingerprint.analyze(sig2, cfg, "chromium")
+    assert next(c for c in rep2["checks"] if c["key"] == "webgl")["level"] == "warn"

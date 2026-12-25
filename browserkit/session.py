@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, humanize, modes, paths, plugins, privacy, runtime, state, ui
+from . import adaptive, axtree, fingerprint, hostinfo, humanize, modes, paths, plugins, privacy, runtime, state, ui
 from .ecosystem import sites as site_rules
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
@@ -622,9 +622,15 @@ class Session:
                 self.ensure_live_page()
             signals = await self.page.evaluate(fingerprint.SIGNALS_JS)
             cfg = modes.effective_profile(self.profile, self.runtime_mode)
+            host_screen = None
+            if self.engine_kind == "chromium":
+                try:
+                    host_screen = hostinfo.screen_metrics()
+                except Exception:
+                    host_screen = None
             return fingerprint.analyze(signals if isinstance(signals, dict) else {},
                                        cfg, self.engine_kind, mode=self.runtime_mode,
-                                       proxy=self.proxy, profile=self.profile)
+                                       proxy=self.proxy, profile=self.profile, host_screen=host_screen)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "code": "FINGERPRINT_FAILED", "profile": self.profile,
                     "error": f"{type(e).__name__}: {e}"[:240],

@@ -289,3 +289,8 @@ MCP 客户端配置（通用）：
 - **安全边界**：默认不联网；不读取/保存/打印任何 token（只调用已登录 `gh`）；不自动上传绿色包、不发布市场、不签名、不审批、不生成更新日志；`--browser` 依赖本机 Chrome/Edge 且只验证本地 `file://` 页；不是沙箱，不是绕过工具。
 - **CI**：`windows-smoke` job 在 `windows-latest` 构建 `--no-embed` 源码绿色包并执行基础冒烟与单测；真实浏览器冒烟由本地发布脚本执行。
 - 完整流程、CI 说明、已知限制与**完整中英免责声明**见 [`docs/RELEASE.md`](RELEASE.md)。测试：`tests/unit/test_release_tooling.py` 10 项离线单测。
+
+## v1.20.1 新增 / 变更：真机指纹对齐与 `bk fp check` 增强
+
+- 无头 Chromium 自动对齐本机主屏逻辑尺寸/DPR、真实桌面窗口大小、原生 UA-CH 与主世界/Worker/iframe 一致（`browserkit/hostinfo.py` + `engines.py`）；可用 `BK_HOST_SCREEN=1707x1067@1.5` 手动指定宿主屏幕基线。
+- `bk fp check -p P`（MCP `browser_fingerprint`）新增检查项：`host_screen`、`client_hints_high`、`worker_consistency`、`iframe_consistency`、`window_metrics`；`signals` 增加 `uaHigh/window/worker/iframe`，回执增加 `host_screen`。仅本地检查，不联网、不上传；完整边界与中英免责声明见 `docs/MODES.md`。
