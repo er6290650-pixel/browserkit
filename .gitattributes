@@ -1,8 +1,8 @@
 # Cross-platform deterministic text checkout: Windows CI (autocrlf=true) must not
 # rewrite JSON/py bytes, or pack sha256 checksums in site_rules/index.json break.
 * text=auto eol=lf
-*.cmd text eol=crlf
-*.bat text eol=crlf
+*.cmd -text
+*.bat -text
 *.png binary
 *.jpg binary
 *.jpeg binary
