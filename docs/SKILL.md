@@ -274,6 +274,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 ## 参考
 
 - 完整命令 / REST / MCP 工具清单：`references/reference.md`
+- 全量需求与实现状态（已实现/占位/后续）：`docs/REQUIREMENTS.md`
 - 通用韧性手册（遇盾/找接口/取密钥/止损的时间盒与判断树）：`references/resilience-playbook.md`
 - 代理源参考（apihz 付费接口 + 免登录免费源实测）：`references/proxy-sources.md`
 - 代理池独立服务（选路/导入/验活/导出/开源数据面）：`..\proxyd\SKILL.md`
