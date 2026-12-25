@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.18）
+# browserkit Architecture / 架构说明（v1.19）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -61,6 +61,7 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 | `safety.py` (v1.16) | Irreversible-action heuristic + local confirmation store (pending/one-time token bound to profile/action/payload digest) | Protocol guardrail only (not sandbox/anti-exfiltration); daemon calls it before env-brake/execution; trust mode never bypasses it. |
 | `telemetry.py` (v1.17) | Local-only, opt-in policy telemetry + self-tuning report (efficiency, failure codes, stale site-rule candidates, fingerprint trend) | Uses stdlib local modules only (no network imports); default off; writes whitelist-only `data/telemetry/events.jsonl`; never stores URL paths/queries, titles, page text, inputs, cookies, credentials; falls back to read-only journal projection when no events file; no upload/repo sync path. |
 | `batch.py` (v1.18) | Batch mode + declarative script workflow (`mode=batch|script`): spec validation/normalization, redacted plan, template/condition evaluator (no `eval`), bounded execution engine (`repeat`/`foreach`/`if`/`when`/`set`/`as`), compact receipt whitelist, aggregate result, bilingual disclaimer constants | Pure stdlib (`copy/json/re/time/typing`; no subprocess/socket/urllib/eval); each step is executed by an injected executor (daemon calls the existing pipeline), so no duplicated action logic; never allows `confirm` inside steps; confirmation brake always stops the flow even under `on_error=continue`; `dry_run` echoes no params/vars. |
+| `lightpanda.py` (v1.19) | Optional external Lightpanda backend for read-only `fetch`: local binary discovery (`BK_LIGHTPANDA_BIN` > PATH > sibling `lightpanda/`), capability/AGPL metadata, subprocess call to `lightpanda fetch --dump html --wait-until ... --wait-ms ... [--http-proxy ...] [--obey-robots] URL`, HTML result + error codes | Pure stdlib (no network/download imports); never bundled or auto-downloaded; AGPL-3.0 external process only (no code copied/linked); only GET fetch (no render/screenshot/layout/interactive/cookies/extensions/fingerprint); not imported by `engines.py`/`modes.py`/`session.py`; `adaptive.py` calls it only when `engine=lightpanda` (default remains http), `engine_health.py` registers `external_engines.lightpanda`; not a session engine and not a sandbox. |
 | `script.py` (v1.18) | Explicit opt-in local Python script runner (`bk script run <file.py> --allow-code`) + thin `Browser` wrapper over `client.api_*` | Not reachable from MCP or daemon `/batch`; runs code in a separate Python subprocess with total timeout (default 120s, max 900s); envelope explicitly reports `allow_code=true, sandbox=false`; browser actions still go through daemon pipelines. Not a sandbox. |
 
 ### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
@@ -189,6 +190,32 @@ Design rule: `batch.py` owns orchestration/validation/compaction; `daemon.py` ow
 logging; `script.py` owns only the CLI-only subprocess runner and a thin wrapper over existing client APIs. No action
 implementation is duplicated in any of them. `batch.py` never calls `script.py`; MCP imports `client.api_batch` only.
 
+### 4.5 Lightpanda external read-only fetch (v1.19)
+
+```text
+bk fetch <url> --engine lightpanda [--wait-until ...] [--wait-ms N] [--obey-robots]   (default engine=http unchanged)
+  (or MCP browser_fetch / REST action=fetch / batch fetch step with engine=lightpanda)
+  → daemon._handle_fetch() [privacy expand on url/headers/params/data/json_body; no open needed]
+      → adaptive.fetch(..., engine=lightpanda, wait_until, wait_ms, obey_robots)
+          → _fetch_lightpanda(): GET-only guard (reject method/data/json_body/headers)
+          → lightpanda.fetch():
+              binary() discovery (BK_LIGHTPANDA_BIN > PATH > sibling lightpanda/; local only, never downloads)
+              subprocess: [binary, "fetch", "--dump", "html", "--wait-until", wu, "--wait-ms", wms,
+                           ("--http-proxy", proxy), ("--obey-robots"), url]   (total timeout max(timeout+30, 45)s)
+              → HTML + engine="lightpanda(external)" / license="AGPL-3.0" / external=true / render=false / screenshot=false
+          → reuse out/title/show_html/queries:
+              Scrapling available → adaptive_helper mode=fetch_html (html_formatter="scrapling")
+              missing/failed → basic parse + warning (SCRAPLING_MISSING | SCRAPLING_EXTRACT_FAILED), HTML kept
+      → daemon marks engine="lightpanda(external)" + Lightpanda hint; errors LIGHTPANDA_* get hint/next_action
+  → engine_health.inventory()/matrix(): external_engines.lightpanda{available,binary,requires,capabilities,reason}
+```
+
+Design rule: `lightpanda.py` owns only discovery/CLI invocation/capability metadata and disclaimer; `adaptive.py` owns
+the shared fetch post-processing; `daemon.py` owns the existing fetch receipt/hints; `batch.py` already allows `fetch`
+and keeps the external markers in compact receipts. No `open`/session/plugin/fingerprint/captcha path imports or calls it.
+`lightpanda.py` is pure stdlib with no network/download imports; the repository and lite bundle contain no Lightpanda
+binary (AGPL-3.0 boundary: external process invocation only).
+
 ---
 
 ## 5. Extension rules for future contributors / 后续扩展准则
@@ -202,6 +229,7 @@ implementation is duplicated in any of them. `batch.py` never calls `script.py`;
 - Keep CLI/MCP responses JSON-serializable with `ok`, `code` on errors, actionable `hint`, and compact disclaimer when relevant.
 - Keep all new user-facing docs bilingual (Chinese + English) and update the canonical disclaimer only in `common.py` (single source).
 - Telemetry (v1.17) must remain opt-in, local-only, and free of network/upload imports; add new event fields only through the `_sanitize_event` whitelist + tests proving sensitive keys are dropped, and never persist raw receipts/URLs/titles/inputs in `telemetry.py`.
+- Lightpanda (v1.19): keep it an **optional external fetch-only backend**. Do not import `lightpanda` from `engines.py`/`modes.py`/`session.py`, do not add it to `open` engine selection/plugin/fingerprint/captcha paths, do not bundle or auto-download its binary, and do not add download/network code to `lightpanda.py`. Any new Lightpanda option must be implemented as a strict allowlist (reject rather than silently ignore), reflected in `CAPABILITIES`/README/docs and covered by offline tests using a fake binary. Keep AGPL-3.0 boundary language and the full bilingual disclaimer in `docs/LIGHTPANDA.md` + `lightpanda.py`.
 - Batch/script (v1.18): add new batchable actions to `batch.ALLOWED_ACTIONS` + compact `_ACTION_FIELDS` only when the daemon pipeline already handles them (keep `handle_action` as the single implementation). Never add `confirm`/`confirm_list` or nested `batch`/`script` to steps; never auto-approve confirmation inside a batch; never expose local Python execution via MCP or daemon `/batch`. New limits/control nodes require validation caps + runtime guards + tests. New summary logging must remain whitelist-only (no raw spec/params/URLs/variable values).
 
 ---
@@ -213,4 +241,5 @@ implementation is duplicated in any of them. `batch.py` never calls `script.py`;
 - v1.17 telemetry is a local self-tuning aid, not an anti-exfiltration/encrypted vault; `receipt_bytes` is a context-size cost proxy, not a token count; journal fallback may lack `rule_id` for old/trimmed logs; there is intentionally no upload/share path.
 - Builtin `site_rules/` is copied into the portable lite bundle by `scripts/build_lite.py`; pip-installed wheels without the top-level `site_rules/` directory will simply have no builtin rules (local/feed rules still work) — use the lite bundle or repo checkout for builtin starter rules.
 - Site rules intentionally do **not** include any bypass/anti-detection capability; requests for CAPTCHA/login/rate-limit bypass are out of scope and rejected by validator/policy.
+- v1.19 Lightpanda is an **optional external process** for read-only `fetch` only (AGPL-3.0; not bundled, never auto-downloaded; no rendering/screenshots/coordinate clicks/login state/cookies/extensions/fingerprint spoofing; not a sandbox; not an `open` engine). Its `fetch --dump html` CLI returns `status=null` (no HTTP status); custom headers/request bodies/non-GET are explicitly rejected (`LIGHTPANDA_UNSUPPORTED`) instead of silently ignored. Performance figures quoted upstream come from Lightpanda's own benchmarks and may not hold for every page. Unit tests use a fake local binary and are offline; the lite bundle ships no Lightpanda binary.
 - v1.18 batch/script is an orchestration and receipt-compaction layer, **not** a sandbox or anti-exfiltration system. `bk script run --allow-code` executes arbitrary local Python with the user's OS privileges and no isolation; it is CLI-only, opt-in, never exposed via MCP/daemon, and documented as such. Advanced anti-exfiltration policies stay a placeholder. Batch/script unit tests are offline (fake executors/daemons); the portable-bundle smoke test covers `batch validate` / `script --dry-run` / `script run --allow-code` in the lite package.

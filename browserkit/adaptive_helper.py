@@ -225,6 +225,47 @@ def mode_extract(req):
     return out
 
 
+def _apply_html_output(req, out, html, url):
+    """共用 HTML 收尾（v1.7.1 fetch 与 v1.19 fetch_html）：落盘、title、queries 提取、HTML 预览。"""
+    from scrapling import Selector
+    if req.get("out"):
+        try:
+            with open(req["out"], "w", encoding="utf-8") as f:
+                f.write(html)
+            out["out"] = os.path.abspath(req["out"])
+        except Exception as e:  # noqa: BLE001
+            out["out_error"] = f"{type(e).__name__}: {e}"
+    page = Selector(html, url=url or req.get("url") or "", adaptive=False)
+    try:
+        t = page.css("title::text")
+        out["title"] = str(t[0]).strip()[:200] if t else ""
+    except Exception:
+        pass
+    extracts = []
+    for q in (req.get("queries") or []):
+        try:
+            r = _extract_from(page, q, limit=req.get("limit", 30), include_html=False)
+            r["query"] = q
+            extracts.append(r)
+        except Exception as e:  # noqa: BLE001
+            extracts.append({"query": q, "error": f"{type(e).__name__}: {e}"[:200], "items": []})
+    if extracts:
+        out["extracts"] = extracts
+    max_chars = int(req.get("max_chars") or 0)
+    if req.get("show_html"):
+        out["html"] = html[:max_chars] if max_chars > 0 else html[:20000]
+    return out
+
+
+def mode_fetch_html(req):
+    """v1.19：对 Lightpanda 等外部后端已拿到的 HTML 做 Scrapling 标题/选择器提取。"""
+    html = req.get("html") or ""
+    out = {"ok": True, "mode": "fetch", "status": req.get("status"), "url": req.get("url") or "",
+           "method": "GET", "headers": {}, "cookies": 0, "elapsed_ms": req.get("elapsed_ms"),
+           "html_len": len(html)}
+    return _apply_html_output(req, out, html, req.get("url") or "")
+
+
 def mode_fetch(req):
     from scrapling import Fetcher, Selector
 
@@ -274,33 +315,7 @@ def mode_fetch(req):
         pass
     out = {"ok": True, "mode": "fetch", "status": resp.status, "url": resp.url, "method": method,
            "headers": headers, "cookies": cookies_n, "elapsed_ms": elapsed, "html_len": len(html)}
-    if req.get("out"):
-        try:
-            with open(req["out"], "w", encoding="utf-8") as f:
-                f.write(html)
-            out["out"] = os.path.abspath(req["out"])
-        except Exception as e:  # noqa: BLE001
-            out["out_error"] = f"{type(e).__name__}: {e}"
-    page = Selector(html, url=resp.url or req["url"], adaptive=False)
-    try:
-        t = page.css("title::text")
-        out["title"] = str(t[0]).strip()[:200] if t else ""
-    except Exception:
-        pass
-    extracts = []
-    for q in (req.get("queries") or []):
-        try:
-            r = _extract_from(page, q, limit=req.get("limit", 30), include_html=False)
-            r["query"] = q
-            extracts.append(r)
-        except Exception as e:  # noqa: BLE001
-            extracts.append({"query": q, "error": f"{type(e).__name__}: {e}"[:200], "items": []})
-    if extracts:
-        out["extracts"] = extracts
-    max_chars = int(req.get("max_chars") or 0)
-    if req.get("show_html"):
-        out["html"] = html[:max_chars] if max_chars > 0 else html[:20000]
-    return out
+    return _apply_html_output(req, out, html, resp.url or req["url"])
 
 
 def mode_db_list(req):
@@ -374,7 +389,8 @@ def main():
             except Exception as e:  # noqa: BLE001
                 print(json.dumps({"ok": False, "code": "SCRAPLING_MISSING", "error": str(e)}, ensure_ascii=False))
                 return
-            fn = {"save": mode_save, "relocate": mode_relocate, "extract": mode_extract, "fetch": mode_fetch}.get(mode)
+            fn = {"save": mode_save, "relocate": mode_relocate, "extract": mode_extract,
+                  "fetch": mode_fetch, "fetch_html": mode_fetch_html}.get(mode)
             if fn is None:
                 out = {"ok": False, "code": "BAD_MODE", "error": f"未知 mode: {mode}"}
             else:

@@ -1,6 +1,6 @@
 # browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.18.0）
+工具根目录：`<repo>\`（当前版本 1.19.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -17,6 +17,7 @@
 | 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
 | 本地策略遥测 (v1.17) | `telemetry status`（默认）、`telemetry on`、`telemetry off`、`telemetry report [--days N]`、`telemetry clear --yes`（默认关闭、纯本地、不联网、不上传仓库；`BK_TELEMETRY` / `BK_TELEMETRY_DIR` 可覆盖） |
 | 批量 / 脚本工作流 (v1.18) | `batch run <file\|-> [-p P] [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run]`、`batch validate <file\|-> [-p P]`；`script run <file\|-> [-p P] [--allow-code] [--arg K=V]... [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run] [--timeout S]`、`script validate <file\|-> [-p P] [--allow-code]`（JSON 声明式流程；`.py` 仅 `--allow-code` 显式 opt-in，本地子进程非沙箱，MCP 不暴露；详见 `BATCH.md`） |
+| 抓取 (v1.7.1/v1.19) | `fetch URL [--engine http\|lightpanda] [--method GET] [--impersonate chrome] [--proxy P] [--timeout 25] [--wait-until load\|domcontentloaded\|networkidle\|done] [--wait-ms N] [--obey-robots] [--header K:V]... [--param K=V]... [--data S\|--json S] [--out FILE] [--extract-css\|--extract-xpath\|--extract-text\|--extract-regex]... [--limit 30] [--show-html] [--max-chars 20000]`（无需 open；默认 `http`=Scrapling Fetcher/curl_cffi；`lightpanda`=外部 Lightpanda 执行 JS 返回 HTML，仅 GET 只读、无渲染/截图/登录态、AGPL-3.0 外部进程、不打包/不自动下载，详见 `LIGHTPANDA.md`） |
 | 其他 | `doctor`、`mcp`（stdio MCP 服务）、`mode show\|set eco\|lite\|heavy`、`fp check`、`--version` |
 
 示例：
@@ -67,6 +68,7 @@ $bk = "bk"
 
 **本地策略遥测（v1.17）**：`browser_telemetry{action:status|on|off|report|clear,days?,yes?}`（默认关闭、opt-in、纯本地、无网络、不上传仓库；`report` 返回效率/失败码/站点规则失效候选/指纹趋势；`clear` 需 `yes=true`；完整契约见 `docs/TELEMETRY.md`）。
 
+**只读抓取（v1.7.1 / v1.19）**：`browser_fetch{url,engine?:http|lightpanda,method?,impersonate?,proxy?,timeout?,headers?,params?,data?,json_body?,out?,queries?,limit?,show_html?,max_chars?,wait_until?:load|domcontentloaded|networkidle|done,wait_ms?,obey_robots?,profile?}`（无需 open；默认 `http`=Scrapling Fetcher/curl_cffi；`engine=lightpanda` 调用本机自行安装的外部 Lightpanda（AGPL-3.0，不打包、不自动下载），执行 JS 后返回 HTML 并复用 `out/queries/show_html`；仅 GET 只读，非 GET/请求体/自定义头返回 `LIGHTPANDA_UNSUPPORTED`；无渲染/截图/点击/登录态/扩展/反指纹，不是沙箱；`status=null`；详见 `docs/LIGHTPANDA.md`）。
 **批量 / 声明式脚本（v1.18）**：`browser_batch{steps[],mode?:batch|script,vars?,name?,profile?,compact?,on_error?:stop|continue,max_seconds?,max_steps?,final_snapshot?,dry_run?}`（一次执行多步既有动作，默认 compact 白名单回执+聚合结果；`mode=script` 支持 `vars/${var}/as/set/when/if/repeat/foreach` 纯 JSON 控制流；禁止 `confirm`/`confirm_list`/嵌套 batch，命中 `CONFIRMATION_REQUIRED` 强制停止并须独立 `browser_confirm` 后把 `confirm_token` 放回该步骤重试；**不暴露本地 Python 代码执行**，无 `browser_script`/`browser_code` 工具；详见 `docs/BATCH.md`）。
 
 **验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
@@ -103,7 +105,7 @@ MCP 客户端配置（通用）：
 | GET | `/health` | 健康检查（`version、pid、uptime_s、idle_ttl_s、sessions`） |
 | GET | `/sessions` | 会话列表（含 `last_used`） |
 | POST | `/open` | `{profile, url?, engine?, headless?, proxy?}` 打开/复用会话（死会话自动重建） |
-| POST | `/action` | `{profile, action, ...params}`，action 见下 |
+| POST | `/action` | `{profile, action, ...params}`，action 见下 |（`action=fetch` 无需 open，支持 `engine=http|lightpanda`、`wait_until`、`wait_ms`、`obey_robots`；Lightpanda 为外部可选只读后端，v1.19）
 | POST | `/batch` | v1.18：`{spec:{steps,...}, profile?, mode?, compact?, on_error?, max_seconds?, max_steps?, dry_run?}` 或直接 `steps` + 可选 `vars/name/final_snapshot`；每步经既有 `/open`·`/action`·`/close` 管线执行；返回聚合结果与 compact/full 步骤回执；详见 `BATCH.md`。`dry_run` 只校验不执行；daemon 只写一条安全汇总 journal（不含原始 spec/参数/URL）；不执行本地代码 |
 | POST | `/v1/observe` | Agent Protocol v1：结构化观察（稳定 handle、语义区域、affordance、blocked、diff） |
 | POST | `/v1/candidates` | Agent Protocol v1：按 intent 返回最多 N 个候选元素，给快决策模型选择 |
@@ -253,3 +255,20 @@ MCP 客户端配置（通用）：
 - **Python opt-in（仅 CLI）**：`browserkit/script.py` 子进程（`python -W ignore -m browserkit.script --child`）注入 `bk`/`browser`（`Browser`：`open/close/action/batch/goto/snapshot/snap/click/fill/type/press/wait/wait_clear/text/eval/screenshot/shot/tabs/cookies`；默认 `stop_on_error=True` 抛 `ScriptActionError`；`calls`/`last_receipt`）、`args`、`result`、`ScriptActionError`；envelope 字段 `ok, code, mode:"script", language:"python", allow_code:true, sandbox:false, profile, duration_ms, calls, result, result_chars?, result_truncated?, stdout, stderr, timeout_s, note`（失败另有 `error/hint/last_receipt?/traceback?`）；`result` 上限 200,000 字符、stdout/stderr 各保留最后 8,000 字符；`.json` 带 `--allow-code` 返回 `SCRIPT_FLAG_CONFLICT`。**非沙箱**，只运行可信脚本。
 - **安全汇总日志**：daemon 外层只记一条 `journal.record_event("batch", action="batch_run"|"script_run", ...)` 与 `telemetry.observe_action(..., {"compact":..., "steps":...})`，绝不写入原始 spec/参数/URL/变量值；`dry_run` 不记；CLI `batch`/`script` 不写 CLI 命令日志，但内部动作仍按既有管线记 journal/遥测。
 - 完整字段表、错误码、示例、边界与完整中英免责声明见 [`docs/BATCH.md`](BATCH.md)。
+
+
+## v1.19.0 新增：Lightpanda 外部可选只读抓取后端（`bk fetch --engine lightpanda` / MCP `browser_fetch`）
+
+| 命令 / Tool | 说明 |
+|---|---|
+| `bk fetch <url> --engine http|lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]` | 默认 `http` 仍为 Scrapling Fetcher（curl_cffi，纯 HTTP 无 JS）；`lightpanda` 可选调用你本机自行安装的 Lightpanda 执行 JS 后 dump HTML。二进制发现：`BK_LIGHTPANDA_BIN` > PATH > 同级 `lightpanda/`；不联网、不下载、不打包。`--wait-until` 默认 `done`；`--wait-ms` 默认 5000（100–60000）；`--obey-robots` 默认关；`--proxy` 传 `--http-proxy`。 |
+| MCP `browser_fetch` | `url`（必填）、`engine`（`http`/`lightpanda`）、`method`、`impersonate`、`proxy`、`timeout`、`headers`、`params`、`data`、`json_body`、`out`、`queries`、`limit`、`show_html`、`max_chars`、`wait_until`、`wait_ms`、`obey_robots`、`profile`；转发到 daemon `action=fetch`。 |
+| REST `POST /action` | `{"action":"fetch","url":"...","engine":"lightpanda","wait_until":"networkidle","wait_ms":5000,"obey_robots":true}`；无需 `open`；privacy 引用 `<bk:...>` 照常展开。 |
+| batch `fetch` 步骤 | `{"action":"fetch","url":"...","engine":"lightpanda",...}`；compact 回执保留 `renderer/external/license/render/screenshot/js_executed/wait_until/wait_ms/obey_robots/html_len/title/extracts` 等；`engine_matrix` compact 保留 `external_engines`。 |
+| `bk engine health` / `matrix` | 新增 `external_engines.lightpanda{available,binary,requires,capabilities,reason}`；`compatibility.note` 说明 Lightpanda 仅外部只读抓取、AGPL-3.0、不参与 `open` 引擎选择。 |
+
+- **回执标记**：成功时 `renderer="lightpanda"`、`engine="lightpanda(external)"`、`license="AGPL-3.0"`、`external=true`、`js_executed=true`、`render=false`、`screenshot=false`、`status=null`、`headers={}`、`cookies=0`、`wait_until`、`wait_ms`、`obey_robots`；`out/title/show_html/max_chars/queries` 复用既有输出与 Scrapling 提取（Scrapling 可用：`html_formatter="scrapling"`；不可用/失败：`html_formatter="basic"` + `warning=SCRAPLING_MISSING|SCRAPLING_EXTRACT_FAILED`，HTML 不丢）。
+- **严格边界**：仅 GET 只读；非 GET、`data`/`json_body`、自定义 `headers` 返回 `LIGHTPANDA_UNSUPPORTED`（不静默忽略）；无渲染/布局/截图/坐标点击/hover/滚动/上传/输入/扩展/Userscripts/持久化 profile/Cookie 登录态/验证码/反指纹；**不是沙箱**；不进入 `open` 主会话、插件、扩展、指纹、验证码链路。
+- **错误码**：`BAD_ENGINE`、`LIGHTPANDA_MISSING`、`LIGHTPANDA_TIMEOUT`、`LIGHTPANDA_FAILED`、`LIGHTPANDA_EMPTY`、`LIGHTPANDA_BAD_URL`、`LIGHTPANDA_BAD_OPTION`、`LIGHTPANDA_UNSUPPORTED`；daemon 为 Lightpanda 缺失/超时/失败/空输出附 `next_action`（引导 `open`），不支持项引导改用 `--engine http` 或 `open`。
+- **AGPL-3.0 边界**：Lightpanda 是第三方独立项目（AGPL-3.0）；browserkit 仓库与绿色包只含 Apache-2.0 的 `browserkit/lightpanda.py`，不含 Lightpanda 二进制/源码，不复制/内嵌/链接其代码，不自动下载/安装；单测使用本地假二进制且完全离线。
+- 完整说明、能力矩阵、错误码与**完整中英免责声明**见 [`docs/LIGHTPANDA.md`](LIGHTPANDA.md)。摘要：browserkit 仅以外部进程方式可选调用你本机自行安装的 Lightpanda；只用于你已获授权的只读抓取与文本提取；Lightpanda 执行 JS 并构造 DOM 但没有图形渲染，不支持截图、坐标点击、登录态、扩展或真实浏览器指纹，不是沙箱也不是反检测/反风控工具；请遵守目标站点条款、robots 规则与适用法律，不得用于绕过登录、验证码、访问控制、付费墙、风控或限流，不得用于批量注册、撞库、抢购、刷量、抓取个人隐私或规避版权；其性能数字来自项目自测，是否安装与使用由你自行决定并承担全部责任。

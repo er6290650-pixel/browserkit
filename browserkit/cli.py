@@ -813,12 +813,18 @@ def build_parser():
     p.add_argument("--limit", type=int, default=50, help="最多返回条数（上限 200）")
     p.add_argument("--include-html", action="store_true", help="每项附带 html 片段（默认只给 tag/text/attrs/css/xpath）")
 
-    p = sub.add_parser("fetch", help="Scrapling Fetcher：纯 HTTP 指纹抓取（curl_cffi 模拟 Chrome，不启动浏览器，无需 open）")
+    p = sub.add_parser("fetch", help="抓取（无需 open）：默认 Scrapling Fetcher 纯 HTTP；--engine lightpanda 用外部 Lightpanda 执行 JS 后抓 HTML（只读/无渲染，不随包分发）")
     p.add_argument("url")
-    p.add_argument("--method", default="GET", choices=["GET", "POST", "PUT", "DELETE"], help="默认 GET")
-    p.add_argument("--impersonate", default="chrome", help="TLS/UA 指纹（默认 chrome；可 chrome124 / safari 等）")
+    p.add_argument("--engine", choices=["http", "lightpanda"], default="http",
+                   help="抓取后端：http=默认 Scrapling Fetcher(curl_cffi)；lightpanda=外部 Lightpanda（仅 GET 只读、执行 JS、无渲染/截图/登录态；需自行安装并设 BK_LIGHTPANDA_BIN）")
+    p.add_argument("--method", default="GET", choices=["GET", "POST", "PUT", "DELETE"], help="默认 GET（lightpanda 仅支持 GET）")
+    p.add_argument("--impersonate", default="chrome", help="TLS/UA 指纹（默认 chrome；可 chrome124 / safari 等；仅 http 引擎）")
     p.add_argument("--proxy", default=None, help="单个代理 URL，如 http://user:pass@host:port")
-    p.add_argument("--timeout", type=float, default=25, help="请求超时秒数")
+    p.add_argument("--timeout", type=float, default=25, help="请求/子进程超时秒数")
+    p.add_argument("--wait-until", choices=["load", "domcontentloaded", "networkidle", "done"], default=None,
+                   help="仅 lightpanda：等待事件，默认 done")
+    p.add_argument("--wait-ms", type=int, default=None, help="仅 lightpanda：最长等待毫秒（默认 5000，范围 100-60000）")
+    p.add_argument("--obey-robots", action="store_true", help="仅 lightpanda：抓取前读取并遵守目标站 robots.txt（默认关）")
     p.add_argument("--header", action="append", default=[], metavar="K: V", help="附加请求头，可多次")
     p.add_argument("--param", action="append", default=[], metavar="K=V", help="URL 查询参数，可多次")
     p.add_argument("--data", default=None, help="POST/PUT 表单 body（字符串，如 a=1&b=2）")
@@ -1421,7 +1427,8 @@ def main(argv=None):
                 p, "fetch", url=args.url, method=args.method, impersonate=args.impersonate, proxy=args.proxy,
                 timeout=args.timeout, headers=headers or None, params=params or None, data=args.data,
                 json_body=json_body, out=args.out, queries=queries, limit=args.limit,
-                show_html=args.show_html, max_chars=args.max_chars))
+                show_html=args.show_html, max_chars=args.max_chars, engine=args.engine,
+                wait_until=args.wait_until, wait_ms=args.wait_ms, obey_robots=args.obey_robots))
         if cmd == "click":
             return out(client.api_action(p, "click", target=args.target, button=args.button, click_count=args.count,
                                          risk=args.risk, confirm_token=args.confirm_token))

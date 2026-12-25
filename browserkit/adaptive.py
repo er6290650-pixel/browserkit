@@ -13,12 +13,14 @@
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
-from . import paths
+from . import lightpanda, paths
 
 
 def scrapling_python() -> Path | None:
@@ -108,19 +110,124 @@ def extract(html: str, url: str, query: dict, limit: int = 50, include_html: boo
                   "limit": int(limit), "include_html": bool(include_html)}, timeout=timeout)
 
 
-# ---------------- HTTP 抓取（Scrapling Fetcher / curl_cffi 指纹） ----------------
+# ---------------- HTTP / 外部渲染抓取 ----------------
+def _apply_basic_html(req: dict, out: dict, html: str, url: str) -> dict:
+    """Scrapling 不可用时的最小 HTML 收尾：落盘、title、show_html 预览（不做选择器提取）。"""
+    if req.get("out"):
+        try:
+            with open(req["out"], "w", encoding="utf-8") as f:
+                f.write(html)
+            out["out"] = os.path.abspath(req["out"])
+        except Exception as e:  # noqa: BLE001
+            out["out_error"] = f"{type(e).__name__}: {e}"
+    try:
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+        if m:
+            title = re.sub(r"<[^>]+>", "", m.group(1))
+            out["title"] = re.sub(r"\s+", " ", html_lib.unescape(title)).strip()[:200]
+        else:
+            out["title"] = ""
+    except Exception:  # noqa: BLE001
+        out["title"] = ""
+    max_chars = int(req.get("max_chars") or 0)
+    if req.get("show_html"):
+        out["html"] = html[:max_chars] if max_chars > 0 else html[:20000]
+    if req.get("queries"):
+        out["extracts"] = []
+    return out
+
+
+def _fetch_lightpanda(url: str, *, method: str = "GET", proxy: str | None = None,
+                      timeout: float | None = None, headers: dict | None = None,
+                      params: dict | None = None, data=None, json_body=None, out: str | None = None,
+                      queries: list | None = None, limit: int = 30, show_html: bool = False,
+                      max_chars: int = 0, subprocess_timeout: int | None = None,
+                      wait_until: str = "done", wait_ms: int = 5000, obey_robots: bool = False) -> dict:
+    """Lightpanda 外部只读抓取：执行 JS 拿 HTML，再尽量复用 Scrapling 做提取/标题。"""
+    m = (method or "GET").upper()
+    if m != "GET":
+        return {"ok": False, "code": "LIGHTPANDA_UNSUPPORTED",
+                "error": f"Lightpanda 只支持 GET 只读抓取（不支持 {m}）",
+                "hint": "需要 POST/PUT/DELETE 请用默认 --engine http（Scrapling Fetcher），交互操作请用 bk open + goto。"}
+    if data is not None or json_body is not None:
+        return {"ok": False, "code": "LIGHTPANDA_UNSUPPORTED",
+                "error": "Lightpanda 抓取不支持请求体 data/json",
+                "hint": "改用默认 --engine http，或使用 bk open + goto。"}
+    if headers:
+        return {"ok": False, "code": "LIGHTPANDA_UNSUPPORTED",
+                "error": "Lightpanda CLI 不支持自定义请求头/Cookie（不会静默忽略）",
+                "hint": "需要请求头或登录态请用默认 --engine http 或 bk open -p P --url URL。"}
+    target_url = lightpanda._merge_url_params(url, params)
+    req_timeout = float(timeout or 25)
+    lp = lightpanda.fetch(
+        target_url, proxy=proxy, timeout=req_timeout, wait_until=wait_until, wait_ms=wait_ms,
+        obey_robots=obey_robots,
+        subprocess_timeout=(max(int(subprocess_timeout), int(req_timeout) + 30)
+                            if subprocess_timeout else None),
+    )
+    if not lp.get("ok"):
+        return lp
+    html = lp.get("html") or ""
+    out_dict = {
+        "ok": True, "mode": "fetch", "status": None, "url": target_url, "method": "GET",
+        "headers": {}, "cookies": 0, "elapsed_ms": lp.get("elapsed_ms"),
+        "html_len": len(html), "renderer": "lightpanda", "engine": lightpanda.ENGINE_ID,
+        "license": lightpanda.LICENSE, "external": True, "js_executed": True,
+        "render": False, "screenshot": False,
+        "wait_until": lp.get("wait_until"), "wait_ms": lp.get("wait_ms"),
+        "obey_robots": bool(lp.get("obey_robots")),
+    }
+    fmt_req = {"html": html, "url": target_url, "queries": queries or [], "limit": int(limit or 30),
+               "show_html": bool(show_html), "max_chars": int(max_chars or 0), "out": out}
+    if available():
+        fmt = _call({"mode": "fetch_html", **fmt_req}, timeout=max(45, int(req_timeout) + 30))
+        if fmt.get("ok"):
+            for k in ("title", "out", "out_error", "extracts", "html"):
+                if k in fmt:
+                    out_dict[k] = fmt[k]
+            out_dict["html_formatter"] = "scrapling"
+            return out_dict
+        out_dict = _apply_basic_html(fmt_req, out_dict, html, target_url)
+        out_dict["html_formatter"] = "basic"
+        out_dict["warning"] = (f"SCRAPLING_EXTRACT_FAILED: {fmt.get('code') or 'helper_error'}；"
+                               "仅返回基础 HTML/title，未执行选择器提取")
+        return out_dict
+    out_dict = _apply_basic_html(fmt_req, out_dict, html, target_url)
+    out_dict["html_formatter"] = "basic"
+    if queries:
+        out_dict["warning"] = ("SCRAPLING_MISSING: 未找到 Scrapling，queries 选择器提取未执行；"
+                               "Lightpanda 原始 HTML/title 已返回")
+    return out_dict
+
+
 def fetch(url: str, method: str = "GET", impersonate: str = "chrome", proxy: str | None = None,
           timeout: float | None = None, headers: dict | None = None, params: dict | None = None,
           data=None, json_body=None, out: str | None = None, queries: list | None = None,
           limit: int = 30, show_html: bool = False, max_chars: int = 0,
-          subprocess_timeout: int = 90) -> dict:
+          subprocess_timeout: int | None = None, engine: str = "http",
+          wait_until: str = "done", wait_ms: int = 5000, obey_robots: bool = False) -> dict:
+    eng = str(engine or "http").strip().lower()
+    if eng in ("", "http", "default", "scrapling", "scrapling-fetcher", "curl_cffi"):
+        eng = "http"
+    elif eng in ("lightpanda", "lp"):
+        eng = "lightpanda"
+    else:
+        return {"ok": False, "code": "BAD_ENGINE",
+                "error": f"不支持的 fetch 引擎: {engine}",
+                "hint": "engine 可选 http（默认 Scrapling Fetcher）或 lightpanda（外部只读抓取）"}
+    if eng == "lightpanda":
+        return _fetch_lightpanda(
+            url, method=method, proxy=proxy, timeout=timeout, headers=headers, params=params,
+            data=data, json_body=json_body, out=out, queries=queries, limit=limit,
+            show_html=show_html, max_chars=max_chars, subprocess_timeout=subprocess_timeout,
+            wait_until=wait_until, wait_ms=wait_ms, obey_robots=obey_robots)
     req_timeout = float(timeout or 25)
     return _call({"mode": "fetch", "url": url, "method": (method or "GET").upper(),
                   "impersonate": impersonate or "chrome", "proxy": proxy, "timeout": req_timeout,
                   "headers": headers, "params": params, "data": data, "json": json_body,
                   "out": out, "queries": queries or [], "limit": int(limit or 30),
                   "show_html": bool(show_html), "max_chars": int(max_chars or 0)},
-                 timeout=max(int(subprocess_timeout), int(req_timeout) + 30))
+                 timeout=max(int(subprocess_timeout or 90), int(req_timeout) + 30))
 
 
 # ---------------- 特征库管理 ----------------

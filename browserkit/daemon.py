@@ -603,13 +603,15 @@ async def _handle_extract(s, p):
 
 
 async def _handle_fetch(p):
-    """v1.7.1 Scrapling Fetcher（curl_cffi 指纹 HTTP 抓取，不启动浏览器，无需 open 会话）。"""
+    """v1.7.1/v1.19 fetch：默认 Scrapling Fetcher（curl_cffi）；可选 engine=lightpanda 外部只读 JS 渲染抓取；无需 open 会话。"""
     url = p.get("url")
     if not url:
         return enrich_failure({"ok": False, "code": "MISSING_URL", "error": "fetch 需要 URL",
                                "hint": "例：bk fetch https://example.com --extract-css 'h1'",
                                "next_action": {"action": "fetch", "params": {"url": "https://example.com"}}})
     queries = [q for q in (p.get("queries") or []) if isinstance(q, dict) and q]
+    engine = p.get("engine") or "http"
+    engine_key = str(engine).strip().lower()
     try:
         # v1.11：fetch 的 URL/headers/params/body 里的 <bk:...> 引用在请求前由隐私库展开，回执不回显真值
         ctx = {"sink": "fetch", "origin": str(url)[:160]}
@@ -627,16 +629,37 @@ async def _handle_fetch(p):
             proxy=p.get("proxy"), timeout=p.get("timeout"), headers=headers, params=params,
             data=data, json_body=json_body, out=p.get("out"), queries=queries,
             limit=p.get("limit", 30), show_html=bool(p.get("show_html")), max_chars=p.get("max_chars", 0),
+            engine=engine, wait_until=p.get("wait_until") or "done",
+            wait_ms=(p.get("wait_ms") if p.get("wait_ms") is not None else 5000),
+            obey_robots=bool(p.get("obey_robots")),
         )
     except Exception as e:  # noqa: BLE001
         r = {"ok": False, "code": "ADAPTIVE_FAILED", "error": f"{type(e).__name__}: {e}"[:200]}
     if r.get("ok"):
-        r["engine"] = "scrapling-fetcher(curl_cffi)"
-        r["hint"] = ("纯 HTTP 指纹抓取（不启动浏览器、无 JS 渲染）；需要登录态/JS/验证码请用 bk open + goto。"
-                     + ("" if r.get("out") else " 要看 HTML 加 --out 文件路径 或 --show-html。"))
+        if engine_key in ("lightpanda", "lp"):
+            r["engine"] = "lightpanda(external)"
+            r.setdefault("external", True)
+            r.setdefault("render", False)
+            r.setdefault("screenshot", False)
+            r.setdefault("license", "AGPL-3.0")
+            r["hint"] = ("Lightpanda 外部只读抓取（执行 JS，无图形渲染）：适合批量抓取/文本提取；"
+                         "不支持截图/坐标点击/登录态/扩展/反指纹；二进制由你自行安装、不随 browserkit 分发。"
+                         + ("" if r.get("out") else " 要看 HTML 加 --out 文件路径 或 --show-html。"))
+        else:
+            r["engine"] = "scrapling-fetcher(curl_cffi)"
+            r["hint"] = ("纯 HTTP 指纹抓取（不启动浏览器、无 JS 渲染）；需要登录态/JS/验证码请用 bk open + goto。"
+                         + ("" if r.get("out") else " 要看 HTML 加 --out 文件路径 或 --show-html。"))
     elif r.get("code") in ("PROVIDER_MISSING", "ADAPTIVE_TIMEOUT", "ADAPTIVE_FAILED", "ADAPTIVE_BAD_OUTPUT"):
         r.setdefault("hint", "Scrapling Fetcher 不可用或抓取失败；可退回浏览器：bk open -p P --url URL")
         r.setdefault("next_action", {"action": "open", "params": {"profile": "default", "url": url}})
+    elif r.get("code") in ("LIGHTPANDA_MISSING", "LIGHTPANDA_TIMEOUT", "LIGHTPANDA_FAILED",
+                           "LIGHTPANDA_EMPTY", "LIGHTPANDA_START_FAILED"):
+        r.setdefault("hint", ("Lightpanda 不可用或抓取失败：请自行安装本地 Lightpanda 并设 BK_LIGHTPANDA_BIN "
+                              "（或加入 PATH）；不会自动下载。也可改用默认 --engine http 或 bk open -p P --url URL。"))
+        r.setdefault("next_action", {"action": "open", "params": {"profile": "default", "url": url}})
+    elif r.get("code") in ("BAD_ENGINE", "LIGHTPANDA_UNSUPPORTED", "LIGHTPANDA_BAD_OPTION", "LIGHTPANDA_BAD_URL"):
+        r.setdefault("hint", ("Lightpanda 仅支持 GET 只读抓取（不支持请求体/自定义头/登录态）；"
+                              "可用默认 --engine http，或 bk open -p P --url URL 做交互/登录/截图。"))
     return r
 
 

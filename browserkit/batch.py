@@ -155,7 +155,9 @@ _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
     "note": ("noted", "text"),
     "fingerprint": ("score", "grade", "failed", "warned", "checks", "history_recorded", "engine_health"),
     "fetch": ("status", "status_code", "url", "queries", "text", "json", "out", "engine",
-              "headers", "bytes", "truncated", "max_chars"),
+              "headers", "bytes", "truncated", "max_chars", "title", "html_len", "elapsed_ms",
+              "extracts", "cookies", "renderer", "external", "license", "render", "screenshot",
+              "js_executed", "wait_until", "wait_ms", "obey_robots", "html_formatter", "warning"),
     "info": ("profile", "engine", "runtime_mode", "url", "title", "proxy", "fallback_active"),
     "hold": ("held_ms", "requested_ms", "button", "point", "box", "target"),
     "click": ("clicked", "count", "button"),
@@ -169,7 +171,7 @@ _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
                       "score", "grade", "failed", "failed_keys", "warned_keys", "history", "trend",
                       "reasons", "recommendation", "suggested_engine", "suggested_mode", "switch_with",
                       "inventory"),
-    "engine_matrix": ("modes", "engines", "matrix", "compatibility", "generated_at"),
+    "engine_matrix": ("modes", "engines", "matrix", "external_engines", "compatibility", "generated_at"),
 }
 _HEAVY_AUTO_KEYS = {
     "page_state", "trust", "blockers", "media_sniff", "net_digest", "errors_digest",

@@ -18,7 +18,7 @@ import platform
 import time
 from pathlib import Path
 
-from . import __version__, config, engines, modes, paths
+from . import __version__, config, engines, lightpanda, modes, paths
 
 DEFAULT_WINDOW = 10
 TREND_DELTA = 5.0
@@ -91,6 +91,7 @@ def inventory() -> dict:
     patchright_pkg = _pkg_version("patchright")
     camoufox_browser = _camoufox_browser_present() if camoufox_pkg else False
     camoufox_ok = bool(camoufox_pkg and camoufox_browser)
+    lp_bin = lightpanda.binary()
     return {
         "ok": True,
         "browserkit": __version__,
@@ -124,6 +125,16 @@ def inventory() -> dict:
                     "camoufox 未安装" if not camoufox_pkg else "camoufox 浏览器缓存未安装（不自动下载）"),
             },
         },
+        # v1.19：外部可选只读抓取后端（不参与 open 会话引擎选择；不随包分发、不自动下载）
+        "external_engines": {
+            "lightpanda": {
+                "available": bool(lp_bin),
+                "binary": str(lp_bin) if lp_bin else None,
+                "requires": ["自行安装的 Lightpanda 二进制（AGPL-3.0）", "BK_LIGHTPANDA_BIN 或 PATH"],
+                "capabilities": dict(lightpanda.CAPABILITIES),
+                "reason": None if lp_bin else "未检测到 Lightpanda 二进制（不自动下载）",
+            },
+        },
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -155,11 +166,14 @@ def matrix() -> dict:
         "ok": True,
         "inventory": inv,
         "modes": rows,
+        "external_engines": inv.get("external_engines") or {},
         "compatibility": {
             "policy": "no-hard-pin",
             "note": ("不对 Camoufox/Patchright 写死版本区间：两者都依赖上游浏览器发布节奏。"
                      "以 `bk fp check` 历史趋势和 `bk engine health` 的实测结果为准；"
-                     "引擎不可用或健康度下降时给出降级模式建议。"),
+                     "引擎不可用或健康度下降时给出降级模式建议。"
+                     "Lightpanda 仅作为外部可选只读抓取后端（AGPL-3.0、不随包分发、不参与 open 引擎选择），"
+                     "能力见 external_engines.lightpanda.capabilities。"),
         },
         "switch_rule": "引擎/运行模式只在启动期生效：先 `bk close -p P`，再 `bk mode set ...` 或重新 open；不会静默切换。",
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),

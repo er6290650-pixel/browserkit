@@ -6,8 +6,8 @@
 One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环、v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车、v1.17 **默认关闭、纯本地、不上传仓库**的策略遥测与自我优化报告，以及 v1.18 **批量模式 / 声明式脚本工作流 / 显式 opt-in 本地 Python 脚本**。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.18.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环、v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车、v1.17 **默认关闭、纯本地、不上传仓库**的策略遥测与自我优化报告，v1.18 **批量模式 / 声明式脚本工作流 / 显式 opt-in 本地 Python 脚本**，以及 v1.19 **Lightpanda 可选外部只读抓取后端**（`bk fetch --engine lightpanda`；不打包二进制、不自动下载、AGPL-3.0 仅外部进程边界）。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.19.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -42,6 +42,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Irreversible-action confirmation brake / 不可逆动作确认刹车 (v1.16) | `bk click ... --risk irreversible` / 目标文案启发式 → `CONFIRMATION_REQUIRED`（不执行）→ `bk confirm <id> --yes` 换一次性 `confirm_token` → 带 token 重试；MCP `browser_confirm`；绑定参数摘要、过期/重放拒绝；信任模式不绕过 |
 | Local policy telemetry / 本地策略遥测 (v1.17) | `bk telemetry status / on / off / report [--days N] / clear --yes` + MCP `browser_telemetry`：**默认关闭、显式开启、纯本地、无网络、不上传仓库**；只存白名单非隐私计数（动作/耗时/成败/失败码/回执字节代理/规则 id/仅主机名），不存 URL 路径/标题/正文/输入值/Cookie/凭据；报告关联站点规则失效候选、效率与指纹趋势，仅用于用户自我优化；关闭时支持只读 journal 回退复盘 |
 | Batch & script workflow / 批量与脚本工作流 (v1.18) | `bk batch run/validate`、`bk script run/validate`（JSON 声明式流程 + 显式 `--allow-code` 本地 Python 子进程）+ MCP `browser_batch` + REST `POST /batch`：一次执行多步既有动作，默认 compact 白名单回执 + 聚合结果；`mode=script` 支持 `vars/${var}/as/set/when/if/repeat/foreach` 纯 JSON 控制流；`on_error`、`max_seconds`（默认 120，上限 600）、`max_steps`（上限 100）、`final_snapshot`、`dry_run`；复用隐私脱敏/导出拦截/journal/遥测/站点规则/插件 hooks/不可逆确认刹车；`confirm` 禁止在步骤内，命中确认强制停止；MCP/daemon 永不执行本地代码 |
+| Lightpanda external fetch / Lightpanda 外部只读抓取 (v1.19) | `bk fetch <url> --engine lightpanda [--wait-until ...] [--wait-ms N] [--obey-robots]` + MCP `browser_fetch` + REST `action=fetch` + batch `fetch` 步骤：可选调用**你本机自行安装**的 Lightpanda 二进制（AGPL-3.0）；执行 JS 后返回 HTML 并复用 `out/queries/show_html` 提取流程；**不随仓库/绿色包分发、不自动下载、仅 GET 只读、非 `open` 主会话引擎**；无渲染/截图/坐标点击/登录态/Cookie/扩展/反指纹；不是沙箱；`bk engine health/matrix` 的 `external_engines` 登记能力与可用性；完整中英免责声明见 `docs/LIGHTPANDA.md` |
 
 ## Quick start / 快速开始
 
@@ -70,13 +71,14 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.18.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.19.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
-- 全量需求、验收状态与后续候选（R-01 ~ R-62）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+- 全量需求、验收状态与后续候选（R-01 ~ R-63）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 - Planned / 明确占位：隐私引用库的高级泄露防护策略（origin 绑定 / TTL / 一次性引用等，`antileak.enabled=false`）
 - Not yet integrated / 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
+- Optional external fetch / 可选外部抓取 (v1.19)：Lightpanda 需自行安装并设 `BK_LIGHTPANDA_BIN`（或 PATH / 同级 `tools/lightpanda`）；不随包分发、不自动下载，仅 `fetch --engine lightpanda` 只读抓取
 
 ### Trust mode & auto-injection / 信任模式与自动注入 (v1.10)
 
@@ -203,6 +205,8 @@ bk batch validate flow.json           # v1.18: validate steps JSON, return redac
 bk batch run flow.json -p demo        # v1.18: run multiple actions once, compact receipts + summary
 bk script run workflow.json -p demo --arg n=2   # declarative vars/if/repeat/foreach (pure JSON)
 bk script run my_flow.py --allow-code -p demo   # explicit opt-in local Python subprocess (not a sandbox)
+bk fetch https://example.com --engine lightpanda --show-html   # v1.19: optional external Lightpanda (self-installed; AGPL-3.0); JS + DOM, no rendering
+bk engine health                      # v1.19: includes external_engines.lightpanda availability/capabilities
 python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
 ```
 
@@ -210,6 +214,8 @@ See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_S
 Policy telemetry (v1.17) is **default OFF, local-only, never uploaded to this repository or any third party**; see [`docs/TELEMETRY.md`](docs/TELEMETRY.md) for data fields, opt-in switch, report thresholds and the full bilingual disclaimer（数据字段、开关、报告口径与完整中英免责声明）.
 
 Batch & script workflow (v1.18) cuts per-step round-trips while reusing the same privacy/redaction/confirmation/journal pipeline; Python `--allow-code` runs with your OS privileges and **no sandbox** — never run untrusted scripts. See [`docs/BATCH.md`](docs/BATCH.md) for the full bilingual disclaimer（完整中英免责声明）.
+
+Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bundled, never auto-downloaded** (upstream **AGPL-3.0**, invoked only as an external process), and **not** an `open` session engine. It runs JS and returns HTML for read-only GET fetches, but has **no rendering/screenshots/coordinate clicks/login state/extensions/fingerprint spoofing** and is **not a sandbox**. See [`docs/LIGHTPANDA.md`](docs/LIGHTPANDA.md) for usage, error codes, AGPL boundary and the full bilingual disclaimer（完整中英免责声明）.
 
 ## The map / 命令地图
 
@@ -225,6 +231,7 @@ Batch & script workflow (v1.18) cuts per-step round-trips while reusing the same
 - **Modes & tooling / 模式与工具** `mode / engine / fetch / extract / adapt / logs`（`engine` 子命令：`health / matrix / history`）
 - **Safety & confirmation / 安全与确认 (v1.16)** `confirm` (`<confirm_id> --yes / --list / --clear`)；动作命令支持 `--risk irreversible` 与 `--confirm-token`
 - **Local policy telemetry / 本地策略遥测 (v1.17)** `telemetry` (`status / on / off / report [--days N] / clear --yes`)；默认关闭、纯本地、不联网、不上传仓库
+- **Lightpanda external fetch / 外部只读抓取 (v1.19)** `bk fetch <url> --engine lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]`；MCP `browser_fetch`；默认 `--engine http` 保持不变；不打包/不自动下载；`external_engines` 见 `bk engine health`
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
