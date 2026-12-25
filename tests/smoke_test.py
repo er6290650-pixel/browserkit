@@ -1,4 +1,4 @@
-"""browserkit 端到端冒烟测试：双引擎 + 快照/ref + 拟人输入 + 登录态导出导入 + Cookie 导出 + 代理池。"""
+"""browserkit 端到端冒烟测试：双引擎 + 快照/ref + 自然节奏输入 + 登录态导出导入 + Cookie 导出 + 代理池。"""
 import sys
 import threading
 import time
@@ -112,7 +112,7 @@ def test_camoufox(url):
     r = client.api_action("smoke_fox", "fill", target=u, value="张三")
     check("camoufox fill", r.get("ok") is True, str(r))
     r = client.api_action("smoke_fox", "type", target=pw, text="secret123")
-    check("camoufox 拟人输入", r.get("ok") is True, str(r))
+    check("camoufox 自然节奏输入", r.get("ok") is True, str(r))
     r = client.api_action("smoke_fox", "click", target=btn)
     check("camoufox click(ref)", r.get("ok") is True, str(r))
     time.sleep(0.5)
@@ -172,9 +172,9 @@ def test_chromium(url):
     check("chromium ref 定位", all([u, pw, btn]), f"{u},{pw},{btn}")
     client.api_action(name, "fill", target=u, value="李四")
     r = client.api_action(name, "type", target=pw, text="pass456")
-    check("chromium 拟人输入", r.get("ok") is True, str(r))
+    check("chromium 自然节奏输入", r.get("ok") is True, str(r))
     r = client.api_action(name, "click", target=btn)
-    check("chromium 拟人点击", r.get("ok") is True, str(r))
+    check("chromium 平滑点击", r.get("ok") is True, str(r))
     time.sleep(0.5)
     r = client.api_action(name, "snapshot")
     check("chromium 点击后文本", "已登录: 李四" in r.get("text", ""), r.get("text", "")[:200])

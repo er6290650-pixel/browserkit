@@ -1,11 +1,11 @@
-"""browserkit 验证码适配层（打码池）：检测页面验证码 → 调 ../chaojiying（免费）或 ../yescaptcha → 把 token/文字注入页面。
+"""browserkit 验证码适配层（验证码辅助服务）：检测页面验证码 → 调 ../chaojiying（免费）或 ../yescaptcha → 把 token/文字注入页面。
 
 动作（bk captcha <action>）：
   scan  只检测当前页面的验证码（不扣点）：reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile、Cloudflare 5秒盾、图片验证码候选
   solve 检测（或按 --type/--sitekey 指定）后调用 YesCaptcha 拿 token/结果，并注入隐藏字段/回调
-  image 对指定图片元素截图 → 打码池识别 → 可选 --fill 填入输入框
+  image 对指定图片元素截图 → 验证码辅助服务识别 → 可选 --fill 填入输入框
 
-打码池（--provider）：
+验证码辅助服务（--provider）：
   auto（默认）  图片验证码先试 超级鹰免费接口（tools/chaojiying，0 费用，1 次/分钟）→ 失败/限频自动回退 YesCaptcha
   chaojiying    只用超级鹰免费接口（--kind 8 中英数 / 6 计算题 / 9 图块定位）
   yescaptcha    只用 YesCaptcha（token 类 solve 只支持它）
@@ -260,7 +260,7 @@ CALLBACK_SEL = {
 }
 
 
-CAPTCHA_RULE = ("验证码一律交给打码池，禁止自己截图读字、手打、手算坐标或手点猜："
+CAPTCHA_RULE = ("验证码统一交给验证码辅助服务处理，不要截图读字、手动输入、手算坐标或反复试错："
                 "返回里有 captcha_alert 就照 next_cmd 执行；图片码 auto 会自动免费识别并回填，失败才回退 YesCaptcha。")
 
 _AUTO_IMG_MIN_W = 40
@@ -544,7 +544,7 @@ async def action_image(session, target=None, fill_target=None, task_type=None, t
     attempts: list[dict] = []
     cj: dict | None = None
 
-    # 1) 打码池优先：超级鹰免费接口（0 费用，1 次/分钟）
+    # 1) 验证码辅助服务优先：超级鹰免费接口（0 费用，1 次/分钟）
     if prov in ("auto", "chaojiying"):
         cj = await cjy_call(["solve", "--image", str(shot), "--kind", cj_kind], timeout=min(float(timeout or 60), 60) + 15)
         # auto 模式下被「1 次/分钟」本地限频卡住 → 等它恢复（最多 65s，免费接口窗口就是 1 次/分钟）再免费重试一次；
@@ -633,7 +633,7 @@ _WAIT_IMAGES_JS = r"""
 
 async def auto_handle(session, kind="8", provider="auto") -> dict | None:
     """goto / snapshot / click / press 之后自动跑：发现验证码就挂 captcha_alert。
-       - 图片验证码（带可见输入框）→ 直接走打码池（provider=auto：超级鹰免费→失败/限频回退 YesCaptcha）识别并回填输入框；
+       - 图片验证码（带可见输入框）→ 直接走验证码辅助服务（provider=auto：超级鹰免费→失败/限频回退 YesCaptcha）识别并回填输入框；
        - token 类（reCAPTCHA/hCaptcha/Turnstile）与 Cloudflare 盾 → 不自动扣点，只给 next_cmd 让 Agent 立即调用；
        同一会话同一 url+图片只自动尝试一次（失败不循环扣点）。只读探测，任何异常都吞掉、不影响主流程。"""
     try:
@@ -680,7 +680,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
             "detected": True, "kind": "token_widget", "type": typ, "sitekey": w.get("sitekey"),
             "status": "needs_solve", "next_cmd": f"bk.cmd captcha -p {session.profile} solve --type {typ}",
             "rule": CAPTCHA_RULE,
-            "note": "token 类验证码由打码池 solve 自动取 token 并注入隐藏字段+回调（YesCaptcha 扣点），不要手点/手找 token",
+            "note": "token 类验证码由验证码辅助服务 solve 获取 token 并注入隐藏字段与回调（YesCaptcha 扣点），无需手动点击或查找 token",
         }
     elif cands:
         auto_c = None
@@ -726,7 +726,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
                         "price_points": r.get("price_points"), "filled": r.get("filled"),
                         "attempts": r.get("attempts"), "elapsed_s": r.get("total_s"),
                         "next_cmd": None,
-                        "note": "已自动用打码池识别并填入输入框；直接继续提交即可（filled.ok 为 false 时用 bk fill 手动填 text）",
+                        "note": "已自动用验证码辅助服务识别并填入输入框；直接继续提交即可（filled.ok 为 false 时用 bk fill 手动填 text）",
                     })
                 else:
                     done[key] = {"ok": False, "errorCode": r.get("errorCode")}

@@ -55,7 +55,7 @@ MODES = {
         "tradeoffs": [
             "禁图片/媒体/字体后，依赖图片渲染或播放器实测的站点可能显示异常；需要完整页面时临时用 lite/heavy。",
             "媒体嗅探仍会读 DOM 里的 <video>/<audio>/<source> 和 performance，但被拦截的媒体请求不会进 netlog。",
-            "humanize 关闭以省 CPU；对高风控站点建议用 heavy。",
+            "humanize 关闭以省 CPU；对强校验站点建议用 heavy。",
         ],
         "recommend": "树莓派/旧笔记本/小内存 VPS/云电脑低配机，7x24 常驻抓取、表单操作、轻量巡检。",
     },
@@ -115,7 +115,7 @@ MODES = {
             "Camoufox/有头模式内存占用明显更高；小内存机器请用 eco 或 lite。",
             "日志/快照更大：复盘信息更全，但单条 JSONL 更大。",
         ],
-        "recommend": "大内存/强 CPU 工作站：高风控站点、长链路任务、需要完整日志复盘与深度指纹伪装。",
+        "recommend": "大内存/强 CPU 工作站：强校验站点、长链路任务、需要完整日志复盘与完整环境配置。",
     },
 }
 

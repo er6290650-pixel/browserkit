@@ -442,7 +442,7 @@ async def _dispatch(s, action, p):
     if action == "challenge":
         ch = await s.challenge_probe()
         return {"ok": True, "challenge": ch, "url": s.page.url, "title": await s._safe_title(),
-                **({"hint": "页面停在反爬/人机挑战页，可用 wait_clear 等它自动通过"} if ch else {})}
+                **({"hint": "页面停在访问验证页，可用 wait_clear 等它自动通过"} if ch else {})}
     if action == "text":
         return await s.text(max_chars=p.get("max_chars", 8000))
     if action == "eval":

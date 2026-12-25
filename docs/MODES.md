@@ -1,4 +1,4 @@
-# browserkit v1.11 · 三档运行模式 + 信任模式 + 每回合自动注入 + 隐私引用库
+# browserkit v1.11 — Runtime Modes, Trust Mode & Privacy Vault / 三档运行模式、信任模式与隐私引用库
 
 同一套 browserkit 按机器能力和交付形态切换三档预设，不再二选一（轻量 vs 满配）。
 
@@ -8,9 +8,9 @@
 |---|---|---|---|
 | 引擎 | 强制 Chromium（本机 Chrome/Edge） | 强制 Chromium（本机 Chrome/Edge） | 保留 profile 引擎（默认 Camoufox） |
 | 窗口 | 强制 headless | 跟随 profile（默认有头） | 跟随 profile |
-| 拟人输入 humanize | 关闭（省 CPU） | 开启 | 跟随 profile |
+| 自然节奏输入 humanize | 关闭（省 CPU） | 开启 | 跟随 profile |
 | 页面资源 | 禁图片/媒体/字体/WebRTC/WebGL | 不拦截 | 不拦截（profile 若显式开 block_* 仍生效） |
-| Chromium 启动参数 | `--disable-gpu`、`--disable-background-networking`、`--renderer-process-limit=1`、`--js-flags=--max-old-space-size=384` 等 | 仅通用反检测参数 | 仅通用反检测参数（可按 profile 扩展） |
+| Chromium 启动参数 | `--disable-gpu`、`--disable-background-networking`、`--renderer-process-limit=1`、`--js-flags=--max-old-space-size=384` 等 | 仅通用环境一致性参数 | 仅通用环境一致性参数（可按 profile 扩展） |
 | `snap` 默认上限 | 40 refs / 1500 字 / 无 iframe | 120 refs / 3000 字 / 6 frames | 400 refs / 12000 字 / 20 frames |
 | 媒体嗅探 `media_sniff` | top 1 / ttl 8s / iframe 0 | top 3 / ttl 2.5s / iframe 1 | top 6 / ttl 1.2s / iframe 3 |
 | 自动注入 `inject` | blockers 2 / net_apis 0 / errors 0 / ≤1KB | blockers 4 / net_apis 2 / errors 2 / ≤2.5KB | blockers 6 / net_apis 5 / errors 5 / ≤6KB |
@@ -44,13 +44,13 @@
 - 体积约 50MB（zip，含 Node 版 Patchright 驱动 94MB 的压缩）；`--no-embed` 版本约 200KB，但要求目标机器有 Python 3.10+ 与依赖。
 - 包内 `LITE.md` 带快速开始、模式表、信任模式/自动注入、隐私引用库与依赖说明。
 
-## 4. 指纹一致性自检与标准 Chrome persona
+## 4. 环境一致性自检与标准 Chrome persona
 
 - `bk fp check -p <profile>`（MCP `browser_fingerprint`，需先 open）：页面真实信号 vs profile 声明/当前模式。
 - 检查项：`webdriver`、`ua_not_headless`、`platform`（os→Win32/MacIntel/Linux）、`ua_os`、手动 UA 生效、`language`/`languages`、`timezone`（profile.timezone > 代理出口时区）、`client_hints`（Chromium 应存在且 brands 含 Chromium/Chrome；Camoufox 应无）、`screen`/`color_depth`/`hardware_concurrency`/`device_memory`、`webgl`（eco 主动禁用记 pass；SwiftShader/llvmpipe 等软件渲染记 warn）、`canvas`。
 - 输出 `score(0-100)/grade(A-D)/failed/warned/checks[]/hints[]/signals{...}`；无 fail 即 `ok:true`。
 - 标准 Chrome persona：不随机 UA，默认复用本机真实 Chrome/Edge 身份；v1.9 起无头 Chromium 会按本机 Chrome/Edge 版本自动把 UA 的 `HeadlessChrome/<ver>` 替换为标准 `Chrome/<major>.0.0.0`，避免 eco/无头会话被一眼识别。
-- 未引入 nokk / Obscura（均为 Alpha 0.1.x 的独立无头引擎，需要新适配整套会话协议）；当前优先把现有双引擎的指纹自洽性与三档资源策略做扎实。后续可作为 `fetch` 快引擎单独评估，不进主链路。
+- 未引入 nokk / Obscura（均为 Alpha 0.1.x 的独立无头引擎，需要新适配整套会话协议）；当前优先把现有双引擎的环境配置自洽性与三档资源策略做扎实。后续可作为 `fetch` 快引擎单独评估，不进主链路。
 
 ## 5. 关键代码位置
 
@@ -58,7 +58,7 @@
 - `browserkit/fingerprint.py`：`SIGNALS_JS` + 纯函数 `analyze()`。
 - `browserkit/engines.py`：eco Chromium 启动参数、Route 级图片/媒体/字体拦截、无头 UA 修正。
 - `browserkit/session.py`：`mode_cfg`、`media_sniff`/`snapshot` 上限、`fingerprint_check()`。
-- `browserkit/runtime.py`：`runtime_mode` 环境指纹 + `identity.mode_changed` 刹车。
+- `browserkit/runtime.py`：`runtime_mode` 环境配置 + `identity.mode_changed` 刹车。
 - `browserkit/daemon.py`：`fingerprint` 动作、`MODE_CHANGED` 检测。
 - `browserkit/journal.py`：按模式取日志上限。
 - `scripts/build_lite.py`：绿色包构建。
@@ -110,12 +110,12 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 
 - 按模式限额：`eco` 不采集 iframe 媒体、不返回 API/错误明细，整包 ≤1KB；`lite` iframe 1 个、API/错误各 2 条，整包 ≤2.5KB；`heavy` iframe 3 个、API/错误各 5 条，整包 ≤6KB；超预算时按「先丢 API 明细 → 错误明细 → 媒体候选 → blockers → 可选块」逐级裁剪，保留计数与核心候选。
 - 只注入摘要，绝不注入完整 DOM / 完整无障碍树 / 原始 netlog / Cookie / 密码 / 带 token 完整 URL / 截图；错误文本截断 200 字，`media_sniff` 候选 URL 截断 300 字。
-- 自动注入会经过隐私过滤（`page_state.url`、`net_digest` 等），`trust.enabled=false` 时 URL query 全打码。
+- 自动注入会经过隐私过滤（`page_state.url`、`net_digest` 等），`trust.enabled=false` 时 URL query 全部脱敏。
 - 代码：`session.py`（`CONTEXT_JS`/`context_summary`/`net_digest`/`errors_digest`/`downloads_digest`/`_fit_auto_context`）、`daemon.py`（`_attach_auto`）、`downloader.py`（`SNIFF_JS` 的 `place` + `summarize_resources`）、`modes.py`（`inject`/`max_frames`）。
 
 ## 8. v1.11 隐私引用库（只防 LLM 看明文）
 
-**目标**：不信任模式下，LLM 只接触「正确格式头 + 加盐哈希」引用，不接触明文；真值保存在本地隐私库，只由运行时注入（fill/type/fetch/inject/download）替换。**不是反渗透系统**，origin 绑定/TTL/一次性引用等仅留占位钩子。
+**目标**：不信任模式下，LLM 只接触「正确格式头 + 加盐哈希」引用，不接触明文；真值保存在本地隐私库，只由运行时注入（fill/type/fetch/inject/download）替换。**不是高级泄露防护系统**，origin 绑定/TTL/一次性引用等仅留占位钩子。
 
 - **引用 token**：`<bk:{type}:{fmt}:h={hash}>`；`hash = sha256(salt + "\0" + type + "\0" + value).hexdigest()[:12]`；salt 存在库内，同一 `type+value` 稳定。默认格式头按类型推断：API Key 保留 `sk-***` / `ghp_***` / `AKIA***` 等前缀，邮箱保留域名 `***@example.com`，密码/Cookie 为 `***`。
 - **存储**：`data/privacy_vault.json`（`BK_VAULT_PATH` 覆盖）；Windows 下 payload 用 stdlib ctypes 调 DPAPI 加密，失败回退 plain；不存明文以外的日志。库文件只由 `privacy_vault` 读写，不进 Agent 上下文；没有 `privacy get/reveal`。
@@ -123,5 +123,5 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 - **MCP**：`browser_privacy{action:list|status|add|remove|clear|inject,...}`；结果跳过 `privacy.apply_action_result`，避免 token 被二次脱敏。
 - **运行时注入点**：`runtime._resolve_value` 展开 token；`daemon` 在 `fill`/`type`/`cookies set` 与 `_handle_fetch`（url/headers/params/data/json_body）展开；`downloader.run` 展开 `cookie_str`/`headers`；staged cookie/storage 在 goto 应用前展开；无效引用抛 `VaultError`，回执 `UNKNOWN_REF`。
 - **展示过滤**：`privacy.apply_action_result` 先把已知隐私值映射为 token，再只对 token 之外的文本跑正则；URL query 用 `_urlencode_pairs` 保留 token 原文；cookie 容器与字段级脱敏输出 token；`eval` 访问 cookie/storage 时只隐藏 `result`，其余字段继续脱敏。自动注入（page_state/blockers/media_sniff）同样经过该层。
-- **反渗透占位**：`privacy_vault.antileak_snapshot()` 返回 `{enabled:false, hooks:["origin_binding","ttl","max_uses","one_time","session_key_rotation","fpe_synthetic"]}`；`_antileak_allow()` 当前 no-op，后续测试再实现。
+- **高级泄露防护占位**：`privacy_vault.antileak_snapshot()` 返回 `{enabled:false, hooks:["origin_binding","ttl","max_uses","one_time","session_key_rotation","fpe_synthetic"]}`；`_antileak_allow()` 当前 no-op，后续测试再实现。
 - **边界**：只避免 LLM 看见明文，不是系统沙箱；截图、下载文件内容与页面真实操作不在文本过滤内；信任模式开启时仍可看明文（调试完记得 `bk trust off`）。代码：`browserkit/privacy_vault.py`、`privacy.py`、`runtime.py`、`daemon.py`、`downloader.py`、`cli.py`、`mcp_server.py`。

@@ -160,8 +160,8 @@ def guidance_for(code: str, message: str = "", details=None, context: str | None
         }
     if c == "CHALLENGE":
         return {
-            "next_action": _next("wait_clear", {"timeout": 25}, "等待反爬挑战自动通过；超时则换干净 profile"),
-            "hint": "页面停在反爬/人机挑战页：先 wait_clear；仍不通过不要同一 profile 反复刷新，换新 profile 重开。",
+            "next_action": _next("wait_clear", {"timeout": 25}, "等待访问验证自动通过；超时则换干净 profile"),
+            "hint": "页面停在访问验证页：先 wait_clear；仍不通过不要同一 profile 反复刷新，换新 profile 重开。",
             "retryable": True,
         }
     if c in ("EXPECTATION_FAILED", "VALUE_NOT_CONFIRMED", "NO_OBSERVED_CHANGE", "FILL_MANY_PARTIAL",

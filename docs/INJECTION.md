@@ -1,4 +1,6 @@
-# browserkit v1.8.2 —— 体感时钟 / 暂存注入 / 变更刹车 / 无障碍树 / Scrapling 自适应 + 原生抓取提取 / 全量操作日志 / 下载工具统一包装 / 嗅探自动注入与格式标注
+# browserkit — Runtime Context, Observability & Integrations / 运行时上下文、可观测性与工具集成
+
+> Session clock · staged injection · change guard · accessibility tree · adaptive relocation · structured extraction · operation journal · unified downloader · media sniffing
 
 v1.7.0 把「AI 对会话的体感」和「页面改版后的韧性」做成了默认能力；v1.7.1 把 Scrapling 的原生能力补齐并加上评分门控；
 v1.7.2 增加**全量操作日志本地存储**（每条动作/回执落盘 JSONL + 复盘查询/统计/Markdown 导出）；
@@ -19,7 +21,7 @@ v1.8.0 把 agent gjb 的**下载工具**（yt-dlp/BBDown/lux/gallery-dl/xhs-down
 | 无障碍树 | `bk ax -p P [--max-nodes N]`、`bk snap --ax` | `source:"cdp"\|"dom"`、`nodes[{role,name,depth,level?,ref?}]` |
 | Scrapling 自适应定位 | `bk adapt save/relocate/list/forget`、click/fill/type/hover 自动重定位 | `adaptive{}`、`score/margin/top_scores`、`ADAPTIVE_LOW_CONFIDENCE`、`ADAPTIVE_NO_MATCH`、`PROVIDER_MISSING` |
 | Scrapling 结构化提取（当前页） | `bk extract -p P --css/--xpath/--text/--regex/--similar` | `kind/hits/items[{tag,text,attrs,css,xpath}]`、`MISSING_QUERY` |
-| Scrapling Fetcher（HTTP 指纹抓取，无需浏览器） | `bk fetch URL [--method/--impersonate/--proxy/--header/--param/--data/--json/--out/--extract-*/--show-html]` | `status/url/title/headers(脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`、`MISSING_URL` |
+| Scrapling Fetcher（HTTP 请求特征兼容抓取，无需浏览器） | `bk fetch URL [--method/--impersonate/--proxy/--header/--param/--data/--json/--out/--extract-*/--show-html]` | `status/url/title/headers(脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`、`MISSING_URL` |
 | 全量操作日志（本地 JSONL 落盘） | 自动（每条命令/动作/回执） | `run_id`（open/动作回执里）、`data/logs/journal/YYYY-MM-DD.jsonl`、`data/logs/cli/YYYY-MM-DD.jsonl` |
 | 日志查询 / 统计 / 复盘导出 | `bk logs [tail] / stats / export / note / path / clear` | `items[]`、`insights[]`、导出 md/jsonl/json、`MISSING_TEXT`/`MISSING_ARG`/`BAD_TIME` |
 | 下载工具（视频/图库/小红书/流/直播/直链磁力） | `bk download [mode] <url>`（别名 `bk dl`）；`caps` / `doctor` / `--dry-run` | `capability/engine/backend/artifacts[{path,bytes,kind,sha256}]/cookies_from/proxy_mode`、`ALL_FAILED`、`PROFILE_NOT_OPEN`、`TBX_NOT_FOUND` |
@@ -35,7 +37,7 @@ v1.8.0 把 agent gjb 的**下载工具**（yt-dlp/BBDown/lux/gallery-dl/xhs-down
 ```
 收到动作请求
   ├─ rt.tick()              → 推进 turn、计算 since_last_turn_ms / page_age_ms / idle_ms
-  ├─ rt.check_env()         → 对比环境指纹；critical 变更 → 置 paused + sticky + pending
+  ├─ rt.check_env()         → 对比环境配置；critical 变更 → 置 paused + sticky + pending
   ├─ paused?                → 非 ack/close/inject/info：直接返回 HALTED_ENV_CHANGED（不执行、不发请求）
   ├─ rt.staged?             → apply_staged()：仅随交互动作（goto/click/fill/type/...）原子应用，一次性
   ├─ runtime.inject_clock() → 把 session_clock 冻结写进 window.__bkClock（不篡改 Date.now）
@@ -45,7 +47,7 @@ v1.8.0 把 agent gjb 的**下载工具**（yt-dlp/BBDown/lux/gallery-dl/xhs-down
 
 > staged 注入只随会「发请求/改状态」的交互动作应用；`snapshot/ax/extract/adapt/fetch` 等只读动作不会消耗暂存注入。
 
-### 1.2 环境指纹与刹车（只拦「中途变了」的环境）
+### 1.2 环境配置与刹车（只拦「中途变了」的环境）
 
 - 采集来源：`session.engine_kind/headless/proxy/fallback_active` + `config.get_profile(profile)`（每次现读磁盘，profile set 立即反映）。
 - critical（触发暂停）：`engine / headless / humanize / locale / timezone / proxy / proxy_url_hash / fallback_active`。
@@ -72,7 +74,7 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 ### 1.4 页面侧 `window.__bkClock`
 
 只读冻结对象：`{turn, now, last_action_at, since_last_action_ms, page_age_ms, nav_count}`。
-用途：给页面内脚本/前端风控的节奏线索（例如你写 init_script 时按 `window.__bkClock.page_age_ms` 决定行为），
+用途：给页面内脚本/前端安全校验的节奏线索（例如你写 init_script 时按 `window.__bkClock.page_age_ms` 决定行为），
 **不伪造 `Date.now` / `performance.now`**；`profile.clock_inject=false` 可关。
 
 ---
@@ -80,12 +82,12 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 ## 2. 怎么最大化利用
 
 1. **把 `session_clock` 当节奏依据**：`since_last_turn_ms` 很大（比如 >60s）说明账号闲置了一阵，先 `scroll`/`hover` 再提交；`page_age_ms` 很小就点击容易被识别为脚本，可加一个短暂停留；`idle_ms` 大说明离开页面很久，先 `snap` 再行动（ref 很可能过期）。
-2. **`changes` 一出现就停手**：看到 critical 的 `paused` 不要「再试一次」，先判断要 `ack`（接受新环境）还是 `close`（回原身份）。同一账号跨出口/换指纹是风控最高风险点，刹车就是把「错误请求」挡在发出去之前。
+2. **`changes` 一出现就停手**：看到 critical 的 `paused` 不要「再试一次」，先判断要 `ack`（接受新环境）还是 `close`（回原身份）。同一账号跨出口或切换环境配置是触发站点安全校验的最高风险点，刹车就是把「错误请求」挡在发出去之前。
 3. **登录/令牌更新用 staged 注入，不直接 `eval localStorage.setItem`**：staged 有回执、有 TTL、有密钥脱敏、有一次性语义，还能被 AI 在 `staged` 里先审（drop 掉不需要的 op）。
 4. **`ax` 当「页面地图」用**：`snap` 找可操作 ref，`ax` 看语义结构（landmark/heading/form/button）；让 AI 先读 `ax` 决定走哪条路，再 `snap` 拿 ref，可显著省 token。
 5. **改版韧性**：对关键按钮/输入框跑一次 `adapt save`（支持 `css=` 与 `xpath=`；把元素特征落库）；站点改版后旧选择器 0 命中会自动重定位，**只有高置信度（候选唯一 + score≥45% + 领先第二名≥10 分，可用 profile 的 `adaptive_min_score/adaptive_min_margin` 调）才会自动执行**；否则返回 `ADAPTIVE_LOW_CONFIDENCE` 拦截（不点击、不发请求、**不刷新特征库**），附 `candidate_list` 让你先 `snap` 核对。高置信度执行后自动刷新特征库（`refreshed:true`）。
 6. **自动学习**：profile 设 `adaptive_autosave=true` 后，每次成功命中的 `#id` / `[data-testid=..]` / `[name=..]` 选择器首次会顺手存档（每个 URL+选择器只存一次），后续改版即自动重定位。
-7. **先提取后开浏览器**：公开/静态页用 `bk fetch`（curl_cffi 指纹 HTTP，无 JS），`--extract-css/--xpath/--text/--regex` 一步抓取+结构化；要登录态/JS 渲染/验证码再 `bk open + goto`，用 `bk extract -p P ...` 对当前页提取（支持 `--similar` 相似元素）。
+7. **先提取后开浏览器**：公开/静态页用 `bk fetch`（curl_cffi 请求特征兼容（impersonation）HTTP，无 JS），`--extract-css/--xpath/--text/--regex` 一步抓取+结构化；要登录态/JS 渲染/验证码再 `bk open + goto`，用 `bk extract -p P ...` 对当前页提取（支持 `--similar` 相似元素）。
 8. **组合拳**：`bk inject stage ... && bk click e3`（注入+动作原子完成）→ 看回执 `applied` 与 `adaptive` 字段同时出现即表示「按特征找到的新元素，且带着新状态完成了动作」。
 9. **任务收尾先复盘**：完成后跑 `bk logs stats --since 2h` 看 insights 与最慢动作，再 `bk logs export --format md --run <run_id>` 读时间线；把踩坑点（哪个选择器超时、哪次低置信被拦、哪次环境刹车）落回 `adapt save` / profile / SKILL，下一轮直接复用；过程中用 `bk logs note -p P "..."` 标注步骤意图，复盘时能看懂当时为什么这么做。
 
@@ -114,8 +116,8 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
   - `--text "关键词"`（Scrapling `find_by_text`）、`--regex "正则"`（`find_by_regex`）；
   - `--similar SEL [--threshold 0.3] [--match-text]`：在当前页找与 `SEL` 相似的元素（`find_similar`），适合改版后批量找同类卡片；
   - `--limit N`、`--include-html`；`MISSING_QUERY` 当没给查询条件。
-- **HTTP 指纹抓取 `bk fetch URL`**（不需要 open 会话，不启动浏览器、无 JS）：
-  - 走 Scrapling `Fetcher.get/post/put/delete`（curl_cffi 指纹伪装，`--impersonate chrome` 默认）；
+- **HTTP 请求特征兼容抓取 `bk fetch URL`**（不需要 open 会话，不启动浏览器、无 JS）：
+  - 走 Scrapling `Fetcher.get/post/put/delete`（curl_cffi 请求特征兼容（impersonation），`--impersonate chrome` 默认）；
   - 参数：`--method`、`--proxy`、`--timeout`、`--header K:V`（可多次）、`--param K=V`（可多次）、`--data`、`--json`、`--out FILE`（保存完整 HTML）、`--show-html`（回执内截断展示，`--max-chars` 默认 20000）、`--limit`；
   - 可同时带多个 `--extract-css/--extract-xpath/--extract-text/--extract-regex`，一次完成「抓取 + 结构化提取」；
   - 回执：`status/url/title/headers(set-cookie 显示 ***)/cookies_count/elapsed_ms/html_len/out/extracts`，`engine:"scrapling-fetcher(curl_cffi)"`；缺少 URL 返回 `MISSING_URL`，子进程缺失/超时返回失败并 `next_action` 提示改用 `bk open + goto`。
@@ -125,7 +127,7 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
   - 页面加包装层/大改结构时相似度可能低于阈值（`--percentage` 可调低，但越低误中越高）；
   - 旧类名残留的相似卡片可能被误中，所以低置信/多候选必须人工或 `snap` 确认；
   - 原选择器有命中时不会走 adaptive；
-  - `fetch` 拿到的 body 取决于站点返回（有的站点对非浏览器 UA/curl 指纹返回精简或 JS 壳页面，表现为提取 0 命中），需登录/JS 时用浏览器；
+  - `fetch` 拿到的 body 取决于站点返回（有的站点对非浏览器 UA / curl 请求特征返回精简或 JS 壳页面，表现为提取 0 命中），需登录/JS 时用浏览器；
   - `data/adaptive.db` 里 IP/localhost 归到 `default` 域。
 
 ---
@@ -222,7 +224,7 @@ bk.cmd click -p acc1 e3        # 动作前原子应用 → 回执带 applied{id,
 
 - 注入内容仅来自用户自己的 profile/命令；密钥用 `env:` 引用，回执与日志不落明文。
 - 下载导出的 cookies 文件（`data/downloads/tool/_cookies/<profile>.txt`）只在显式 `--use-cookies` 时生成，等同登录态，属于敏感文件：不要提交/外发，任务结束可删；回执与日志只记路径，不落内容。
-- 刹车期间不绕过（换 profile 重开等于换身份，必须明确是用户意图）。
+- 刹车期间不跳过（换 profile 重开等于换身份，必须明确是用户意图）。
 - 自适应定位不改变「先看后点」原则：低把握/多候选先 `snap`，**低置信度绝不自动点击**；危险按钮（支付/删除/提交）不闭眼点。
 - 全为真实时间戳与真实环境值，不伪造 `Date.now`/IP。
 - 仅用于合法合规场景（自有账号、授权自动化测试、授权采集）。

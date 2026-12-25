@@ -511,7 +511,7 @@ def apply_action_result(res, action: str | None = None, params: dict | None = No
     if action == "eval" and res.get("ok") and isinstance((params or {}).get("script"), str):
         script = str((params or {}).get("script") or "")
         eval_hide = bool("cookies" in hide and re.search(r"document\.cookie|localStorage|sessionStorage|indexedDB", script, re.I))
-    # 导出登录态：即使调用方绕过 daemon 预检，也在回执层拦截
+    # 导出登录态：即使调用方跳过 daemon 预检，也在回执层拦截
     if action in ("export_state", "export_cookies") and blocks_export(p):
         return trust_required(action, profile)
     _changed = [False]

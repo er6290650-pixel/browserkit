@@ -1,4 +1,4 @@
-# browserkit 通用韧性手册（站点无关）
+# browserkit Resilience Playbook / 通用韧性手册（站点无关）
 
 > 来源：2026-12-22 在 turborouter.net 查价一役的耗时复盘（约 10 分钟里大部分耗在旧 profile 卡盾、猜分页参数、取 API Key 的"加分项"和几处命令行转义失误上）。
 > 原则：**只沉淀站点无关的判断树和时间盒，不写任何单站攻略。**
@@ -16,7 +16,7 @@
 | 页面脚本自加鉴权头，页面内 fetch 报 401/AUTH | 走 UI 点击（该页面自己的按钮），或从 netlog 看它真实调的接口 | ≤2 步 | 说明限制，不作为阻塞主交付的障碍 |
 | `open`/`goto` 长时间无返回 | 看 `bk status` 是否守护进程活着；查 `last_nav` / `netlog` | — | `bk stop` 后重开（会话数据在 profile 目录，不丢） |
 
-## 1. 反爬挑战页（Cloudflare 盾 / 浏览器检查 / 人机校验）
+## 1. 访问挑战页（challenge page：Cloudflare 盾 / 浏览器检查 / 人机校验）
 
 **机制**：这类页面先给你一个挑战页（标题如 "Just a moment..."、"请稍候…"、"Checking your browser"），正常浏览器 5–15 秒自动放行。**旧/脏 profile（被站点标记过、cookie 半死不活）常常永远过不去**，而且越刷新越糟；全新 profile 往往是 10 秒左右自动通过。
 

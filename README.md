@@ -1,51 +1,56 @@
 # browserkit
 
-**Fingerprint-aware browser automation for AI agents.** One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.
+**Managed browser automation for AI agents — reliable observations, self-explaining actions, reproducible browser profiles.**  
+**面向 AI Agent 的受管浏览器自动化工具包 —— 可复现的浏览器环境、自解释的动作回执、可审计的本地日志。**
 
-> 中文简介：browserkit 是给 Agent 用的指纹浏览器工具包 —— 一次命令一个动作、返回体自带“指南针”（下一步建议、错误码、验证码提示），驱动 Camoufox(Firefox 指纹) / Patchright(Chrome)。完整中文文档见 [`docs/SKILL.md`](docs/SKILL.md)。
->
-> **当前版本：v1.11.0** · 需求总览与实现状态：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
+一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
+
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库与本地偏好画像。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.12.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
-## Why another browser tool?
+## Why browserkit / 为什么选择 browserkit
 
-| | browserkit |
+| Capability / 能力 | Summary / 说明 |
 |---|---|
-| Observation | `snap` → accessible/interactive `refs` (`e1…eN`) + text + frames + captcha alert |
-| Loop | `open → snap → act(ref) → snap → close`, one CLI call per step |
-| Self-explaining | every response has `ok / code / next_action / hint / phase_state`; `code` ∈ `NOT_OPEN · SESSION_DEAD · SESSION_PENDING` |
-| Human-like input | Camoufox driver-level humanize + bezier mouse drag, press-and-hold, per-char typing |
-| Anti-detection | engine-level fingerprint (Camoufox/Gecko), per-account profiles, sticky proxy pool (`proxyd`, :8766) |
-| Captcha | auto: captcha detection rides on `open/goto/snap/click/press` replies (`captcha_alert`); image captchas auto-fill (pluggable providers) |
-| Interfaces | CLI · MCP (stdio) · REST (`127.0.0.1:8765`) · `/v1` Agent Protocol |
-| Accessibility tree (v1.7) | `bk ax` / `bk snap --ax`：Chromium CDP `Accessibility.getFullAXTree`，其他引擎 DOM/ARIA 回退 |
-| Adaptive relocation (v1.7.1) | `bk adapt save/relocate`（Scrapling 评分门控）、`bk extract`、`bk fetch` |
-| Operation journal (v1.7.2) | 本地 JSONL 全量日志 + `bk logs tail/stats/export/note`，复盘优化且永久脱敏 |
-| Unified downloader (v1.8) | `bk download` 包装 tbx 引擎，支持路由/登录态默认关闭/嗅探/格式探测 |
-| Media sniff (v1.8.2) | `media_sniff.top[].place` 标注位置；`download sniff --candidate <id>` 直下 |
-| Runtime modes (v1.9) | `eco` 边缘/低内存节能 · `lite` 绿色复用本机 Chrome/Edge · `heavy` 满配；`bk mode set eco\|lite\|heavy` |
-| Fingerprint self-check (v1.9) | `bk fp check -p <profile>`：webdriver/UA/platform/locale/时区/Client Hints/WebGL 一致性 → score |
-| Portable lite zip (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核） |
-| Trust mode (v1.10) | `bk trust show\|on [--hide a,b]\|off`；默认关闭=隐藏全部隐私；MCP `browser_trust` |
-| Auto-injection (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
-| Privacy vault (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
+| Observation / 页面观测 | `snap` → accessible & interactive `refs` (`e1…eN`) + text + frames + `captcha_alert`；ref 支持跨 iframe 与多种选择器 |
+| Action loop / 主循环 | `open → snap → act(ref) → snap → close`；one CLI call per step（一步一调用） |
+| Self-explaining / 自解释 | 每个回执带 `ok / code / next_action / hint / phase_state`；`code` ∈ `NOT_OPEN · SESSION_DEAD · SESSION_PENDING` |
+| Managed profiles / 受管浏览器环境 | 每个 profile 独立持久化 cookies/storage，并保持 locale、timezone、UA、视口与代理出口一致；sticky proxy pool (`proxyd`, `:8766`) |
+| Interaction pacing / 交互节拍 | 平滑鼠标轨迹、逐字节奏输入、长按与惯性滚动，适用于可访问性测试与 QA 场景 |
+| CAPTCHA assistance / 验证码辅助 | 回执自动挂 `captcha_alert`；图片验证码可接可选服务适配器（需自行配置并遵守目标站条款） |
+| Interfaces / 接口 | CLI · MCP (stdio) · REST (`127.0.0.1:8765`) · `/v1` Agent Protocol |
+| Accessibility tree / 无障碍树 (v1.7) | `bk ax` / `bk snap --ax`：Chromium CDP `Accessibility.getFullAXTree`，其他引擎 DOM/ARIA 回退 |
+| Adaptive relocation / 自适应定位 (v1.7.1) | `bk adapt save/relocate`（Scrapling 评分门控）、`bk extract`、`bk fetch` |
+| Operation journal / 操作日志 (v1.7.2) | 本地 JSONL 全量日志 + `bk logs tail/stats/export/note`，复盘优化且永久脱敏 |
+| Unified downloader / 统一下载器 (v1.8) | `bk download` 包装 tbx 引擎，支持路由、登录态默认关闭、资源嗅探与格式探测 |
+| Media sniff / 媒体嗅探 (v1.8.2) | `media_sniff.top[].place` 标注位置；`download sniff --candidate <id>` 直下 |
+| Runtime modes / 运行模式 (v1.9) | `eco` 边缘节能 · `lite` 绿色复用本机 Chrome/Edge · `heavy` 满配；`bk mode set eco\|lite\|heavy` |
+| Environment check / 环境一致性自检 (v1.9) | `bk fp check -p <profile>`：检查 webdriver、UA/platform、locale、时区、Client Hints、WebGL 与 profile 声明是否一致 |
+| Portable bundle / 绿色免安装包 (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核，默认复用本机 Chrome/Edge） |
+| Trust mode / 信任模式 (v1.10) | `bk trust show\|on [--hide a,b]\|off`；默认关闭信任 = 隐藏全部 7 类隐私；MCP `browser_trust` |
+| Auto-injection / 自动注入 (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
+| Privacy vault / 隐私引用库 (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
+| Local preference profile / 本地偏好画像 (v1.12) | `bk pref status/show/learn/apply/export/reset`；离线学习本地日志中的非隐私使用信号（动作/引擎/模式/下载类型/时段），输出可解释建议与免责声明；MCP `browser_preferences` |
 
-## Quick start
+## Quick start / 快速开始
 
-Requires Python ≥ 3.10.
+Requires Python ≥ 3.10（需要 Python 3.10 及以上）.
 
 ```bash
-# 1) install
+# 1) install / 安装
 python -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e .
 
-# 2) fetch the stealth engine (Firefox-based Camoufox) + fpgen model
+# 2) optional: fetch the Camoufox engine (Firefox-based) + fpgen model
+# 可选：下载 Camoufox 引擎（Firefox 内核）与 fpgen 模型；只使用 lite/系统 Chrome 可跳过
 python -W ignore -m camoufox fetch
 python tools/bootstrap_fpgen.py
 
-# 3) sanity check & first run
+# 3) sanity check & first run / 自检与首次运行
 bk doctor
 bk profile create demo --engine chromium
 bk open demo --url https://example.com --headless
@@ -54,66 +59,87 @@ bk shot -p demo out.png --full
 bk close -p demo
 ```
 
-Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.
+Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
+Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> 只想解压即用？运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.11.0.zip`，解压后直接 `bk.cmd`，不需要安装 Python 或下载 Camoufox 内核（默认 `lite` 模式，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.12.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
-### Requirements & roadmap
+### Requirements & roadmap / 需求与路线
 
-- 全量需求、验收状态与后续候选：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
-- 当前明确占位：隐私库反渗透策略（origin 绑定/TTL/一次性引用等，`antileak.enabled=false`）
-- 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
+- 全量需求、验收状态与后续候选（R-01 ~ R-53）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+- Planned / 明确占位：隐私引用库的高级泄露防护策略（origin 绑定 / TTL / 一次性引用等，`antileak.enabled=false`）
+- Not yet integrated / 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
 
-### Trust mode & auto-injection (v1.10)
+### Trust mode & auto-injection / 信任模式与自动注入 (v1.10)
 
 ```bash
-bk trust show                       # default: untrusted, all 7 privacy categories hidden
-bk trust on --hide personal,payment # allow secrets/cookies for debugging, keep PII masked
-bk trust off                        # back to untrusted (recommended after debugging)
-bk open demo --url https://example.com # reply includes page_state/trust/blockers/media_sniff.place/net_digest/errors_digest
+bk trust show                        # default: untrusted, all 7 privacy categories hidden / 默认不信任
+bk trust on --hide personal,payment  # debug only: keep PII/payment masked / 仅调试，仍隐藏敏感类别
+bk trust off                         # back to untrusted / 恢复不信任
+bk open demo --url https://example.com  # reply includes page_state/trust/blockers/media_sniff/net_digest/errors_digest
 ```
 
-### Privacy vault (v1.11)
+### Privacy vault / 隐私引用库 (v1.11)
 
 ```bash
-# keep raw secrets out of LLM context: add once, pass only the token to the agent
+# Keep raw secrets out of LLM context: add once, pass only the reference token.
+# 避免 LLM 接触明文：录入一次，后续只传引用 token。
 export OPENAI_KEY=sk-...
 bk privacy add --type api_key --value-env OPENAI_KEY   # -> <bk:api_key:sk-***:h=...>
-bk privacy list                                         # tokens + format heads only, no raw values
+bk privacy list                                         # tokens + format heads only / 只列引用与格式头
 bk privacy inject '<bk:api_key:sk-***:h=...>' -p demo --target '#api-key'
-# fill/type/cookies set/fetch headers/download cookies also expand tokens at runtime
-bk privacy status                                       # vault count, DPAPI encryption, anti-leak placeholders
+# fill / type / cookies set / fetch headers / download cookies also expand tokens at runtime
+bk privacy status                                       # vault count, DPAPI encryption, reserved leak-prevention hooks
 ```
 
-The vault only prevents the LLM from seeing plaintext (`data/privacy_vault.json`, DPAPI-encrypted on Windows). Origin binding / TTL / one-time refs are reserved as no-op hooks for later testing.
+The vault prevents the LLM from seeing plaintext (`data/privacy_vault.json`, DPAPI-encrypted on Windows). Origin binding / TTL / one-time references are reserved as no-op hooks for later evaluation.  
+仅防止 LLM 看到明文；高级泄露防护策略保留为占位钩子，后续单独评估。
 
-### Runtime modes & portable lite zip (v1.9)
+### Local preference profile / 本地偏好画像 (v1.12)
+
+A local-only, non-private usage-signal learner inspired by Mozilla Places *frecency* (frequency × time decay). It never sends telemetry, never reads page text / URLs / cookies / credentials, and stores only aggregated counts.  
+基于 Mozilla Places *frecency*（频次 × 时间衰减）思路的本地非隐私偏好学习器：不联网、不保存页面正文/URL/cookie/凭据，仅保存聚合计数与可解释建议。
 
 ```bash
-bk mode show              # current preset, capabilities & tradeoffs
+bk pref learn                # scan local journal + CLI logs, weighted by recency (default 14-day half-life)
+bk pref show --no-signals    # explainable suggestions (mode / engine / download / active hours)
+bk pref apply                # dry-run: prints "would_set_mode"; add --yes to write runtime mode only
+bk pref export --out pref.json
+bk pref reset --yes          # delete data/preferences.json
+```
+
+Privacy contract: `network=false`, `telemetry=false`, `reads_raw_content=false`, `stores_raw_values=false`; allowlist = action, ts, duration_ms, ok, engine, runtime_mode, download_mode, format, hour.  
+Disclaimer: for personal workflow tuning only — not for profiling third parties, surveillance, or violating site terms; full text in `bk pref status`, [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+### Runtime modes & portable bundle / 运行模式与绿色包 (v1.9)
+
+```bash
+bk mode show              # current preset, capabilities & tradeoffs / 查看当前模式
 bk mode set eco           # edge / low-memory: Chromium headless, block images/media/fonts, small snapshots
 bk mode set lite          # green portable: reuse system Chrome/Edge, no engine download
-bk mode set heavy         # full power: profile engine (Camoufox), deep snapshots/netlog/journal
+bk mode set heavy         # full power: configured engine (Camoufox), deep snapshots/netlog/journal
 bk open demo --url https://example.com && bk fp check -p demo
 python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
 ```
 
-See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes.
+See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes（完整模式矩阵与设计说明）.
 
-## The map
+## The map / 命令地图
 
-- **Session** `open / close / phase / sessions / status / doctor / stop / serve / mcp`
-- **Navigate** `goto / back / forward / reload / tabs`
-- **Observe** `snap / text / shot / eval / netlog / downloads / dialog / cookies / wait-clear / ax`
-- **Act** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait / inject / ack`
-- **Identity & anti-bot** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
-- **Trust & privacy (v1.10/v1.11)** `trust / privacy`
-- **Modes & tooling** `mode / fetch / extract / adapt / logs`
-- **Unified downloader (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
+- **Session / 会话** `open / close / phase / sessions / status / doctor / stop / serve / mcp`
+- **Navigate / 导航** `goto / back / forward / reload / tabs`
+- **Observe / 观测** `snap / text / shot / eval / netlog / downloads / dialog / cookies / wait-clear / ax`
+- **Act / 交互** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait / inject / ack`
+- **Identity & access / 身份与访问** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
+- **Trust & privacy / 信任与隐私** `trust / privacy`
+- **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
+- **Modes & tooling / 模式与工具** `mode / fetch / extract / adapt / logs`
+- **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
-`target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.
+`target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
+`target` 支持快照 ref、iframe 前缀、CSS、文本、role、XPath 与 placeholder。
 
-Full command reference: [`docs/reference.md`](docs/reference.md) · requirements: [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) · troubleshooting: [`docs/resilience-playbook.md`](docs/resilience-playbook.md) · proxy sources: [`docs/proxy-sources.md`](docs/proxy-sources.md).
+Full command reference / 完整命令：[`docs/reference.md`](docs/reference.md) · Requirements / 需求：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) · Troubleshooting / 排错：[`docs/resilience-playbook.md`](docs/resilience-playbook.md) · Proxy sources / 代理源：[`docs/proxy-sources.md`](docs/proxy-sources.md).
 
 ## MCP
 
@@ -127,47 +153,52 @@ Full command reference: [`docs/reference.md`](docs/reference.md) · requirements
 ```
 (or `bk mcp`)
 
-## Captcha providers (optional, bring your own key)
+## CAPTCHA providers / 验证码辅助服务（可选）
 
-browserkit never ships credentials. The captcha adapter looks for sibling tool directories (`../chaojiying`, `../yescaptcha`) and can be pointed elsewhere with env vars:
+browserkit never ships credentials. Optional CAPTCHA assistance adapters look for sibling tool directories (`../chaojiying`, `../yescaptcha`) and can be pointed elsewhere with env vars. Use them only for sites and accounts you are authorized to test, and in line with the target site's terms.  
+browserkit 不内置任何凭据；验证码辅助服务为可选适配器，仅用于自有或已授权测试的站点/账号，并遵守目标站条款。
 
 ```bash
 export BK_YESCAPTCHA_PY=/path/to/yescaptcha/.venv/bin/python
 export BK_CHAOJIYING_PY=/path/to/chaojiying/.venv/bin/python
 ```
 
-See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the probe → fill → fallback flow.
+See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fallback flow（检测 → 填充 → 回退流程）.
 
-## Environment variables
+## Environment variables / 环境变量
 
-| Var | Default | Meaning |
+| Var / 变量 | Default / 默认 | Meaning / 说明 |
 |---|---|---|
-| `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session |
-| `BK_MODE` | `heavy` (portable default `lite`) | runtime mode override: `eco` / `lite` / `heavy` |
-| `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust mode override (debug only) |
-| `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows) |
-| `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter |
-| `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter |
+| `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session / 会话空闲回收秒数 |
+| `BK_MODE` | `heavy` (portable default `lite`) | runtime mode override: `eco` / `lite` / `heavy` / 运行模式覆盖 |
+| `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust-mode override (debug only) / 临时信任模式覆盖（仅调试） |
+| `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows) / 本地隐私库路径 |
+| `BK_PREF_PATH` | `data/preferences.json` | local preference profile output (git-ignored, local only) / 本地偏好画像文件 |
+| `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
+| `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
-## Project layout
+## Project layout / 项目结构
 
 ```
-browserkit/      core package: cli, daemon, session, engines, captcha, downloader, privacy_vault, journal, modes, axtree, adaptive, agent/
-proxyd/          bundled proxy-pool daemon (sticky rotation, :8766)
+browserkit/      core package / 核心包: cli, daemon, session, engines, captcha, downloader, privacy_vault, preferences, journal, modes, axtree, adaptive, agent/
+proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
 docs/            SKILL.md, REQUIREMENTS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
-tests/           unit/ offline tests; smoke_test.py, agent_protocol_regression.py (browser needed)
+tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)
 tools/           bootstrap_fpgen.py, fix_fpgen_model.py
 scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
 ```
 
-## Security & acceptable use
+## Security & acceptable use / 安全与合规使用
 
-browserkit is built for **sites you own or are authorised to automate** — your own accounts, QA, privacy protection, and permitted data collection. Do not use it to bypass paywalls, attack accounts, or violate a site's terms. Captcha and anti-detection features are off by default unless configured. See [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+browserkit is built for **sites you own or are authorized to automate** — your own accounts, QA, accessibility and privacy testing, and permitted data collection. Do not use it to circumvent access controls, abuse accounts, bypass payment requirements, or violate a site's terms. Optional CAPTCHA assistance and network features are used only when configured. See [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-## Contributing
+browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、可访问性与隐私测试，以及合规数据采集；不得用于规避访问控制、滥用账号、规避付费要求或违反站点条款。可选验证码与网络能力需显式配置后使用。
 
-PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (separate repo). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+## Contributing / 贡献
 
-## License
+PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (separate repo). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).  
+欢迎 PR：缺陷修复、跨平台适配、文档、新的服务适配器与站点包（独立仓库）；较大改动请先开 Issue。
+
+## License / 许可
 
 Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

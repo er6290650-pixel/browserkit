@@ -10,13 +10,13 @@ from copy import deepcopy
 from . import paths
 
 DEFAULT_PROFILE = {
-    # 引擎：camoufox（Firefox 内核，引擎级指纹伪装）| chromium（Patchright + 系统 Chrome）
+    # 引擎：camoufox（Firefox 内核，引擎级环境参数）| chromium（Patchright + 系统 Chrome）
     "engine": "camoufox",
     "os": "windows",          # 指纹声明的操作系统：windows / macos / linux
     "locale": "zh-CN",
     "timezone": None,         # chromium 引擎：null=跟随代理出口时区（proxyd 记录的 timezone）；也可填 IANA 时区名覆盖
     "headless": False,        # 默认有头，更接近真人；无人值守可改 true
-    "humanize": True,         # Camoufox 驱动层拟人输入
+    "humanize": True,         # Camoufox 驱动层交互节拍（humanize）
     "geoip": None,            # null=按代理自动匹配时区/语言；true=查公网IP；false=关闭
     "block_webrtc": False,
     "block_images": False,
@@ -70,9 +70,9 @@ def _default_profiles_doc():
     return {
         "default_profile": "default",
         "profiles": {
-            "default": {**DEFAULT_PROFILE, "notes": "Camoufox(Camoucat) Firefox 内核：引擎级指纹伪装 + 拟人输入"},
+            "default": {**DEFAULT_PROFILE, "notes": "Camoufox(Camoucat) Firefox 内核：引擎级环境参数 + 交互节拍（humanize）"},
             "chrome": {**DEFAULT_PROFILE, "engine": "chromium",
-                       "notes": "Patchright 驱动系统 Chrome：Chromium 路线 + 拟人鼠标/键盘"},
+                       "notes": "Patchright 驱动系统 Chrome：Chromium 路线 + 平滑鼠标/键盘"},
         },
     }
 

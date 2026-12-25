@@ -5,7 +5,7 @@
 真实值保存在本地 data/privacy_vault.json（Windows 下用 DPAPI 加密 payload），
 只有在运行时注入时（fill/type/fetch/inject/download）才由本模块换回真值。
 
-安全边界不是反渗透系统；origin 绑定 / TTL / 一次性引用 / 防提示注入等策略仅保留占位钩子
+安全边界不构成完整的高级泄露防护系统；origin 绑定 / TTL / 一次性引用 / 防提示注入等策略仅保留占位钩子
 （见 `_antileak_allow` 与 `antileak_snapshot`），后续测试时再实现。
 """
 from __future__ import annotations
@@ -381,11 +381,11 @@ def _lookup(h: str, type_: str | None = None) -> dict | None:
 
 
 def antileak_snapshot() -> dict:
-    """反渗透占位符（v1.11 仅展示接口，不启用任何策略）。"""
+    """高级泄露防护占位符（v1.11 仅展示接口，不启用任何策略）。"""
     return {
         "enabled": False,
         "hooks": ["origin_binding", "ttl", "max_uses", "one_time", "session_key_rotation", "fpe_synthetic"],
-        "note": "占位符：后续测试反渗透时在这里接入；当前只做 LLM 不可见明文 + 运行时注入。",
+        "note": "占位符：后续测试高级泄露防护时在这里接入；当前只做 LLM 不可见明文 + 运行时注入。",
     }
 
 
@@ -571,7 +571,7 @@ def expand(text: str, strict: bool = True, context: dict | None = None) -> str:
             return m.group(0)
         ok, code = _antileak_allow(e, context)
         if not ok:
-            raise VaultError(code or "ANTILEAK_DENIED", f"反渗透占位钩子拒绝了引用: {m.group(0)}")
+            raise VaultError(code or "ANTILEAK_DENIED", f"高级泄露防护占位钩子拒绝了引用: {m.group(0)}")
         return str(e["value"])
 
     return TOKEN_RE.sub(repl, text)

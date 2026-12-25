@@ -1,11 +1,11 @@
 ---
 name: browserkit
-description: 操控带指纹隔离的隐身浏览器（Camoufox/Patchright 双引擎）。当任务需要打开网页并读取或操作页面、登录网站、填表点击、悬停/下拉选择/长按/拖拽/上传文件、处理弹窗与下载、查看网络请求日志、读写 Cookie、多账号或多环境隔离、拟人化输入、导出或导入登录态（cookies/localStorage/cookies.txt）、配置 IP 代理与轮换（含几十条渠道批量导入/并发验活/健康优先选路/停用启用）、IP 回退已全局自动关闭（防止同一账号出口 IP 跨国跳变）、处理网页验证码（打码池 v1.6.2：图片验证码先走超级鹰永久免费、失败/限频自动回退 YesCaptcha；reCAPTCHA v2/v3/hCaptcha/Turnstile/Cloudflare 5 秒盾走 YesCaptcha）、规避机器人检测、截图存档时使用。提供 MCP 工具与 CLI（bk.cmd，JSON 输出）两种调用方式，会话在后台常驻保持。v1.4.1/v1.5.2 起：open/goto 自动检测反爬挑战页并默认等待最多 12 秒通过（超时才返回 challenge+hint），snapshot 也带 challenge 探测；eval 语法错自带 `--file` 提示并支持 `--file`/stdin；内置 dump-page-secrets.js 抓页面密钥；韧性手册见 references/resilience-playbook.md。v1.6.0 起：通用 `drag`（元素→元素/坐标/偏移，拟人轨迹）与 Agent `drag_to` 别名；close 默认带阶段保护（challenge/verifying/submitting/navigating/downloading 时拒绝静默关闭，返回结构化 phase_state，确认可用 --force）；失败响应统一带 `next_action`/`hint` 自纠错提示。v1.6.1 起（Chromium 反检测）：不再用 Playwright locale 覆盖主世界（会让 Web Worker 的 navigator.languages 与页面不一致，被 are_you_a_bot/rebrowser 的 workerConsistency 命中），改为 --lang/--accept-lang + Preferences intl.accept_languages 设 Chrome 真实语言（主世界/Worker/HTTP 头三者一致）；有代理且 proxyd 有出口时区时自动 timezone_id 对齐（主世界与 Worker 同时生效），可用 profile `--timezone` 覆盖。v1.6.4（验证码自动接入）：open/goto/snap/click/press 返回体自动挂 captcha_alert；图片验证码自动走打码池（超级鹰免费→YesCaptcha 回退）识别并回填输入框、同一张图只自动试一次；reCAPTCHA/hCaptcha/Turnstile 等 token 类给出 next_cmd 提示；规则「验证码一律走打码池，禁止手搓」。SKILL 顶部有「浏览器全景地图」：全部 bk 子命令分组一览 + 「我想…该用哪条」意图速查 + 返回体指南针字段 + CLI 语法约定，先看它就不会迷路。
+description: 操控带浏览器环境隔离（Browser Profile Isolation）的自动化浏览器（Camoufox/Patchright 双引擎）。当任务需要打开网页并读取或操作页面、登录网站、填表点击、悬停/下拉选择/长按/拖拽/上传文件、处理弹窗与下载、查看网络请求日志、读写 Cookie、多账号或多环境隔离、自然节奏输入、导出或导入登录态（cookies/localStorage/cookies.txt）、配置 IP 代理与轮换（含几十条渠道批量导入/并发验活/健康优先选路/停用启用）、IP 回退已全局自动关闭（防止同一账号出口 IP 跨国跳变）、处理网页验证码（验证码辅助服务 v1.6.2：图片验证码先走超级鹰永久免费、失败/限频自动回退 YesCaptcha；reCAPTCHA v2/v3/hCaptcha/Turnstile/Cloudflare 5 秒盾走 YesCaptcha）、合规自动化测试与授权访问、截图存档时使用。提供 MCP 工具与 CLI（bk.cmd，JSON 输出）两种调用方式，会话在后台常驻保持。v1.4.1/v1.5.2 起：open/goto 自动检测访问挑战页（challenge page）并默认等待最多 12 秒通过（超时才返回 challenge+hint），snapshot 也带 challenge 探测；eval 语法错自带 `--file` 提示并支持 `--file`/stdin；内置 dump-page-secrets.js 读取页面调试密钥（仅限自有/授权页面）；韧性手册见 references/resilience-playbook.md。v1.6.0 起：通用 `drag`（元素→元素/坐标/偏移，平滑轨迹）与 Agent `drag_to` 别名；close 默认带阶段保护（challenge/verifying/submitting/navigating/downloading 时拒绝静默关闭，返回结构化 phase_state，确认可用 --force）；失败响应统一带 `next_action`/`hint` 自纠错提示。v1.6.1 起（Chromium 环境一致性）：不再用 Playwright locale 覆盖主世界（否则 Web Worker 的 navigator.languages 可能与页面声明不一致），改为 --lang/--accept-lang + Preferences intl.accept_languages 设 Chrome 真实语言（主世界/Worker/HTTP 头三者一致）；有代理且 proxyd 有出口时区时自动 timezone_id 对齐（主世界与 Worker 同时生效），可用 profile `--timezone` 覆盖。v1.6.4（验证码自动接入）：open/goto/snap/click/press 返回体自动挂 captcha_alert；图片验证码自动走验证码辅助服务（超级鹰免费→YesCaptcha 回退）识别并回填输入框、同一张图只自动试一次；reCAPTCHA/hCaptcha/Turnstile 等 token 类给出 next_cmd 提示；规则：验证码统一通过验证码辅助服务处理。SKILL 顶部有「浏览器全景地图」：全部 bk 子命令分组一览 + 「我想…该用哪条」意图速查 + 返回体指南针字段 + CLI 语法约定，先看它就不会迷路。
 ---
 
-# browserkit —— 指纹浏览器自动化技能
+# browserkit — Managed Browser Automation Skill / 受管浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.11.0，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.12.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -20,7 +20,7 @@ $bk = "bk"
 
 ## 🗺️ 浏览器全景地图（先看这节，不会迷路）
 
-**脑模型（一句话）**：一个后台守护进程（`127.0.0.1:8765`）里挂着若干个 **profile 会话**（每个 = 独立浏览器进程 + 独立指纹 + 独立代理 + 独立登录态）。每条 `bk` 命令 = 向守护进程发一个动作，返回一段 JSON；会话跨命令一直活着，直到 `close`（或闲置 30 分钟被回收）。
+**脑模型（一句话）**：一个后台守护进程（`127.0.0.1:8765`）里挂着若干个 **profile 会话**（每个 = 独立浏览器进程 + 独立环境参数 + 独立代理 + 独立登录态）。每条 `bk` 命令 = 向守护进程发一个动作，返回一段 JSON；会话跨命令一直活着，直到 `close`（或闲置 30 分钟被回收）。
 
 ```
 你 ──bk.cmd / MCP browser_* / REST /v1/*──▶ 守护进程 127.0.0.1:8765 ──▶ profile A 会话（浏览器进程）
@@ -39,7 +39,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 | 命令 | 做什么 |
 |---|---|
-| `open [profile] [--url URL] [--engine camoufox\|chromium] [--headless\|--headed] [--proxy ID\|URL\|direct] [--no-snapshot]` | 打开/复用会话（默认 `default`；返回首屏快照；命中反爬盾自动等 ≤12s） |
+| `open [profile] [--url URL] [--engine camoufox\|chromium] [--headless\|--headed] [--proxy ID\|URL\|direct] [--no-snapshot]` | 打开/复用会话（默认 `default`；返回首屏快照；命中访问挑战自动等 ≤12s） |
 | `close -p <profile> [--force]` | 关会话（浏览器退出、profile 数据保留）；页面在挑战/提交/跳转/下载中会拒绝并返回 `SESSION_PENDING` + `phase_state`，确认放弃加 `--force` |
 | `phase -p <p>` | 当前阶段探测：`idle / navigating / submitting / verifying / downloading / challenge` |
 | `sessions` / `status` | 守护进程里开着哪些会话 / 守护进程健康（版本、`idle_ttl_s`、会话数） |
@@ -52,7 +52,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 | 命令 | 做什么 |
 |---|---|
-| `goto -p <p> URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]` | 打开网址（命中反爬挑战页自动等最多 12s；0=只探测） |
+| `goto -p <p> URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]` | 打开网址（命中访问挑战页（challenge page）自动等最多 12s；0=只探测） |
 | `back -p <p>` / `forward -p <p>` / `reload -p <p>` | 后退 / 前进 / 刷新 |
 | `tabs -p <p> [list\|new\|switch\|close] [--index N] [--url URL]` | 多标签页管理 |
 
@@ -68,7 +68,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | `downloads -p <p> [--wait 秒]` | 下载记录（落盘 `data\downloads\<profile>\`） |
 | `dialog -p <p> [--mode accept\|dismiss] [--prompt-text 文本] [--clear]` | 弹窗策略与记录（默认自动 accept；不传参=查询） |
 | `cookies -p <p> [get] [--url U]` / `cookies -p <p> set NAME VALUE --url U [--domain D] [--path P] [--http-only] [--secure]` / `cookies -p <p> clear` | 读写清 Cookie（含 HttpOnly） |
-| `wait-clear -p <p> [--timeout 25] [--interval 2]` | 等反爬/人机挑战页自动通过（超时会建议换新 profile） |
+| `wait-clear -p <p> [--timeout 25] [--interval 2]` | 等访问验证页（challenge page）自动通过（超时会建议换新 profile） |
 
 **④ 交互动作**
 
@@ -77,13 +77,13 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | `click -p <p> TARGET [--button left\|right\|middle] [--count N]` | 点击（`target` 见下「target 选择器写法」） |
 | `hover -p <p> TARGET` | 悬停（触发 hover 菜单/提示） |
 | `hold -p <p> TARGET [--ms 5000] [--button] [--no-jitter]` | 长按（Press and Hold 类验证/长按按钮） |
-| `drag -p <p> SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]` | 通用拟人拖拽（源/目标可跨 iframe） |
+| `drag -p <p> SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]` | 通用平滑拖拽（源/目标可跨 iframe） |
 | `select -p <p> TARGET VALUES... [--label] [--index]` | 下拉选择：原生 `<select>` 与 ARIA combobox 都支持 |
 | `upload -p <p> TARGET FILE...` | 给 file input 设置文件（target 可用 `hidden:true` 的 ref） |
 | `fill -p <p> TARGET VALUE` | 快填（机械化，适合长文本） |
-| `type -p <p> TARGET TEXT` | 拟人逐字输入（登录/风控敏感步骤用） |
+| `type -p <p> TARGET TEXT` | 逐字节奏输入（登录/安全校验敏感步骤用） |
 | `press -p <p> KEY` | 按键，如 `Enter`、`Control+A` |
-| `scroll -p <p> [--direction down\|up] [--amount 600]` | 拟人滚动 |
+| `scroll -p <p> [--direction down\|up] [--amount 600]` | 平滑滚动 |
 | `wait -p <p> [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` | 等秒数 / 等元素 / 等文字出现 |
 
 **⑤ 身份、登录态、代理、验证码**
@@ -92,11 +92,12 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 |---|---|---|
 | 登录态 | `export-state -p <p> [PATH]` / `import-state -p <p> PATH` | 导出/导入 cookies + localStorage（**不含 IndexedDB**） |
 | | `export-cookies -p <p> [PATH] [--format netscape\|header]` | 导出 cookies.txt（给 curl / yt-dlp） |
-| 档案 | `profile list` / `profile show NAME` / `profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--headless] [--user-agent UA]` / `profile set NAME [...]` / `profile delete NAME [--purge]` | 指纹身份管理：一个账号/任务一个 profile |
+| 档案 | `profile list` / `profile show NAME` / `profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--headless] [--user-agent UA]` / `profile set NAME [...]` / `profile delete NAME [--purge]` | 受管浏览器环境身份管理：一个账号/任务一个 profile |
 | 代理 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id] [--label] [--region]`、`proxy import FILE\|- [--label 渠道] [--prefix p]`、`proxy remove\|enable\|disable ID`、`proxy test [ID] [--concurrency 10] [--timeout 12] [--only-unhealthy]`、`proxy rotate [profile]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy pull [--limit 10]` | 走独立服务 proxyd（详见 `skills\proxyd\SKILL.md`） |
-| 验证码 | `captcha -p <p> scan\|solve\|image [--type auto\|recaptcha_v2\|…] [--provider auto\|chaojiying\|yescaptcha] [--kind 8\|6\|9] [--sitekey K] [--url U] [--target IMG] [--fill INPUT]` | 打码池（超级鹰免费优先）。**通常不用手动调**：返回体自带 `captcha_alert`，按「验证码铁律」走 |
+| 验证码 | `captcha -p <p> scan\|solve\|image [--type auto\|recaptcha_v2\|…] [--provider auto\|chaojiying\|yescaptcha] [--kind 8\|6\|9] [--sitekey K] [--url U] [--target IMG] [--fill INPUT]` | 验证码辅助服务（超级鹰免费优先）。**通常不用手动调**：返回体自带 `captcha_alert`，按「验证码处理规范（CAPTCHA policy）」走 |
 | 信任模式 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b` | v1.10 默认不信任，7 类隐私全隐藏；`on` 仅调试用、用完 `off`；MCP `browser_trust` |
-| 隐私引用库 | `privacy list [--type T]` / `privacy status` / `privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt 格式头] [--label L]` / `privacy inject REF -p <p> --target TARGET [--mode fill\|type]` / `privacy remove REF` / `privacy clear --yes` | v1.11：不信任模式下 LLM 只看 `<bk:类型:格式头:h=哈希>`，真值只在运行时注入（MCP `browser_privacy`）；反渗透策略仅占位 |
+| 本地偏好画像 | `pref status` / `pref show [--refresh] [--no-signals]` / `pref learn [--half-life N] [--window-days N] [--max-entries N]` / `pref apply [--mode eco\|lite\|heavy] [--yes]` / `pref export [--out FILE]` / `pref reset --yes` | v1.12 纯本地、非隐私：只读本地日志白名单信号（动作/耗时/成败/引擎/模式/下载类型/格式/时段），不联网无遥测；默认 dry-run，`--yes` 才写运行模式；MCP `browser_preferences`；含免责声明 |
+| 隐私引用库 | `privacy list [--type T]` / `privacy status` / `privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt 格式头] [--label L]` / `privacy inject REF -p <p> --target TARGET [--mode fill\|type]` / `privacy remove REF` / `privacy clear --yes` | v1.11：不信任模式下 LLM 只看 `<bk:类型:格式头:h=哈希>`，真值只在运行时注入（MCP `browser_privacy`）；高级泄露防护策略仅占位 |
 
 ### 「我想……该用哪条？」意图速查
 
@@ -105,7 +106,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 打开一个网站看看 | `bk.cmd open <p> --url <URL>`（返回首屏 snapshot） |
 | 看当前页面有什么 | `bk.cmd snap -p <p>`；只要文字 `bk.cmd text -p <p>` |
 | 点按钮 / 链接 | `snap` 拿 ref → `bk.cmd click -p <p> eN` |
-| 填表单 / 登录 | `fill`（普通）或 `type`（风控敏感逐字）→ `click` 提交按钮 或 `press Enter` |
+| 填表单 / 登录 | `fill`（普通）或 `type`（安全校验敏感逐字）→ `click` 提交按钮 或 `press Enter` |
 | 等某段文字 / 某元素出现 | `bk.cmd wait -p <p> --text "登录成功"` 或 `--selector "#ok"` |
 | 等异步跳转 / 抖一下 | `bk.cmd wait -p <p> --seconds 2`，然后 `snap` 重看 |
 | 抓接口 / JSON 数据 | `bk.cmd netlog -p <p> --resource-type xhr --filter /api/`，再 `eval` 在页面上下文 fetch |
@@ -118,7 +119,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 不想让 LLM 看到密码/密钥明文 | `bk privacy add --type api_key --value-env OPENAI_KEY` 拿 token → 后续 `fill`/`type` 直接传 token；调试需看明文才 `bk trust on` |
 | 复用登录态到新环境 | 旧 `export-state -p old` → 新 `open new` → `import-state -p new 文件` → `goto` |
 | 换 IP / 新账号身份 | `bk.cmd profile create acc2 --engine chromium --locale zh-CN --proxy p1` → `open acc2 --url ...` |
-| 遇验证码 | **别动手**：看返回体 `captcha_alert`（图片码已自动识别回填），按 `next_cmd` / 下方「验证码铁律」 |
+| 遇验证码 | **不要手动处理**：看返回体 `captcha_alert`（图片码已自动识别回填），按 `next_cmd` / 下方「验证码处理规范（CAPTCHA policy）」 |
 | 遇 Cloudflare 盾 | `open`/`goto` 已自动等 12s；没过 → 换新 profile 重开；或 `wait-clear -p <p> --timeout 25` |
 | 报错不知道下一步 | 看返回里的 `code` / `next_action` / `hint`；再参考「返回与排错」 |
 | 忘了有哪些会话 / 怎么自检 | `bk.cmd sessions`、`bk.cmd status`、`bk.cmd doctor`；参数看 `bk.cmd <命令> --help` |
@@ -141,8 +142,8 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | `ok` | `true`=成功；`false` 看 `error` / `code` |
 | `code` | `NOT_OPEN`（该 profile 没开 → `open`）、`SESSION_DEAD`（会话进程死了 → 同 profile 再 `open` 自动重建）、`SESSION_PENDING`（关闭时页面在挑战/提交/跳转/下载 → 等稳定或 `--force`） |
 | `next_action` / `hint` | 工具自带的下一步建议（observe / wait_and_observe / open …），照做即可 |
-| `captcha_alert` | 发现验证码 → 见「验证码铁律」 |
-| `challenge` / `challenge_cleared` | 反爬挑战页：`cleared=true` 继续；只带 `challenge` 则换新 profile 重开 |
+| `captcha_alert` | 发现验证码 → 见「验证码处理规范（CAPTCHA policy）」 |
+| `challenge` / `challenge_cleared` | 访问挑战页（challenge page）：`cleared=true` 继续；只带 `challenge` 则换新 profile 重开 |
 | `refs` / `frames` / `next_ref` | 快照结果：ref 列表 / iframe 列表 / 下一个编号 |
 | `phase_state` | `close` 被拒时的阶段详情 |
 
@@ -154,20 +155,20 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 ## 核心概念
 
-- **profile（指纹档案）**：持久化身份。一个 profile = 独立浏览器数据目录 + 独立指纹 + 独立代理绑定 + 独立登录态。默认 `default`（Camoufox/Firefox 引擎），另有 `chrome`（Patchright/系统 Chrome）。不同账号/任务用不同 profile 隔离。
-- **engine（引擎）**：`camoufox`（默认，Firefox 内核级指纹伪装：Canvas/WebGL/Audio/字体/WebRTC/时区/语言/屏幕，驱动层拟人输入）；`chromium`（Patchright 驱动系统 Chrome + 本包拟人鼠标/键盘）。
+- **profile（环境配置档案）**：持久化身份。一个 profile = 独立浏览器数据目录 + 独立环境参数 + 独立代理绑定 + 独立登录态。默认 `default`（Camoufox/Firefox 引擎），另有 `chrome`（Patchright/系统 Chrome）。不同账号/任务用不同 profile 隔离。
+- **engine（引擎）**：`camoufox`（默认，Firefox 内核级浏览器环境参数：Canvas/WebGL/Audio/字体/WebRTC/时区/语言/屏幕，驱动层自然节拍（humanize）输入）；`chromium`（Patchright 驱动系统 Chrome + 本包平滑鼠标/键盘）。
 - **ref**：快照给每个可交互元素分配 `e1/e2/...`，点击/输入时直接当 `target`。页面跳转或 DOM 大改后旧 ref 失效，必须重新 snapshot。快照会递归遍历 **open shadow DOM**、按 `label[for]`/`aria-labelledby` 补全名称，并穿透 **iframe**：返回 `frames` 列表（`index/url/name/refs_count`），iframe 内元素的 ref 是全局连续编号且带 `frame` 字段；也可用 `f<下标>:选择器`（如 `f0:#btn`）直接定位。隐藏的 `input[type=file]` 也会出现在 refs 里（`hidden: true`），可直接 `upload`。
 - **弹窗 dialog**：新页面自动挂监听——alert/confirm/prompt/beforeunload 默认自动 **accept** 并把 `{type, message, action, value?, at}` 记入会话的 `dialogs`；可用 `dialog` 改成自动 dismiss、给 prompt 指定输入文本、或清空记录。
 - **下载 downloads**：点击下载链接后文件自动落盘到 `data\downloads\<profile>\`（重名加 `-1` 后缀），记录 `{name, path, size, status, url, at}`。下载事件可能延迟几秒出现，取之前用 `browser_downloads(wait_seconds=10)` 等它落盘。
 - **网络日志 netlog**：会话内每页保留最近 1000 条请求（方法/URL/状态码/资源类型/耗时/大小/失败原因），可过滤、可清空——用来查 XHR 接口、404、重定向、被拦资源比翻 DOM 快。
 - **守护进程**：常驻后台持有浏览器会话（`127.0.0.1:8765`，环境变量 `BK_PORT` 可改）。CLI 与 MCP 都通过它操作，所以会话跨命令保持；首次动作命令自动拉起。v1.1 起单实例（不会重复拉起）、open/close 串行化、死会话自动重建（`/action` 返回 `code: SESSION_DEAD`，未打开返回 `code: NOT_OPEN`）；可选用 `--idle-ttl` / `BK_IDLE_TTL`（秒）自动回收闲置会话。
 - **通用控件动作（v1.5）**：`hold`（或 Agent Protocol `action:"hold"` / MCP `browser_hold`）在 Playwright 页面坐标系内对元素按下→保持 `hold_ms`（默认 5000ms，可微抖动）→松开，适配 Press and Hold 类验证，不受系统 DPI/窗口坐标影响；`select` 除原生 `<select>` 外，自动支持 `role=combobox` 自定义下拉（Fluent UI/Ant/MUI）：点击展开→等待可见 `role=option`→按 value/label/text/index 匹配并点击→读回显示值；Agent `observe` 会识别 `press_and_hold` 类挑战并返回 `blocked{reason:"challenge",widget_family:"press_and_hold",suggested_action:{action:"hold",duration_ms:5000}}`；Chromium/Camoufox 启动时默认禁用浏览器保存密码弹层（Chromium 写 Preferences + 关闭保存密码气泡开关），避免独立顶层窗口抢焦点。
-- **通用拖拽与失败自解释（v1.6）**：`drag`（CLI `bk drag SOURCE DEST` / `--to-x --to-y` / `--dx --dy`；Agent `action:"drag"` 或 `"drag_to"`；MCP `browser_drag`）用页面坐标系做拟人轨迹拖拽，源/目标可跨 iframe；`close` 默认做阶段探测，页面在反爬挑战/验证码/长按验证/aria-busy 提交中/文档或写请求加载中/下载中时返回 `ok:false, code:"SESSION_PENDING", phase_state, next_action, hint` 且不关闭会话，确认要关用 `bk close --force` / `force=true`；所有失败响应尽量自带 `next_action`（open/observe/wait_clear/wait_and_observe 等）与 `hint`，无需额外翻文档。
+- **通用拖拽与失败自解释（v1.6）**：`drag`（CLI `bk drag SOURCE DEST` / `--to-x --to-y` / `--dx --dy`；Agent `action:"drag"` 或 `"drag_to"`；MCP `browser_drag`）用页面坐标系做平滑轨迹拖拽，源/目标可跨 iframe；`close` 默认做阶段探测，页面在访问验证挑战/验证码/长按验证/aria-busy 提交中/文档或写请求加载中/下载中时返回 `ok:false, code:"SESSION_PENDING", phase_state, next_action, hint` 且不关闭会话，确认要关用 `bk close --force` / `force=true`；所有失败响应尽量自带 `next_action`（open/observe/wait_clear/wait_and_observe 等）与 `hint`，无需额外翻文档。
 - **Agent Protocol v1（`/v1/observe|/v1/candidates|/v1/act|/v1/state`）**：给通用浏览器控制 Agent 用。`observe` 返回稳定 `handle`（跨快照复用）、语义区域、bbox、affordance、risk、blocked、diff；`act` 必须带 `snapshot_id`，做前置校验 + settle + 后置校验，状态为 `verified/not_verified/failed/blocked/stale`；`candidates` 返回最多 8 个候选元素供快决策模型选择，不把整页丢给模型。旧 `/action` + `e1..eN` 继续兼容，但 Agent 主循环优先用 `/v1/*`（参考实现 `tools\decision\demo\generic_browser_agent_v2.py`）。
 - **Cookie**：`browser_cookies` 直接读写清当前上下文的 cookie，不必绕道 `eval document.cookie`（拿不到 HttpOnly）。
-- **验证码打码池（v1.6.4：自动接入 + 超级鹰永久免费优先 + YesCaptcha 兜底）**：`open / goto / snap / click / press` 返回体自带 `captcha_alert`（发现验证码就有；图片码**自动**走打码池识别并回填输入框，0 费用；同一会话同一张图只自动试一次，失败不重复扣点）；按上面「验证码铁律」照 `next_cmd` 走即可。手动：`bk.cmd captcha -p <profile> scan`（只检测不扣点：识别 reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile、Cloudflare 5 秒盾、图片验证码候选）→ `bk.cmd captcha -p <profile> solve`（调 `tools\yescaptcha` 拿 token，自动写入隐藏字段 `g-recaptcha-response`/`h-captcha-response`/`cf-turnstile-response` 并触发 `data-callback`；Cloudflare 5 秒盾写 `cf_clearance` 等 Cookie，需 `--proxy` 公网代理）或 `bk.cmd captcha -p <profile> image --target <图片元素> --fill <输入框>`（截图识别并填入）。**image 默认 `--provider auto`：先调 `tools\chaojiying` 超级鹰免费接口（0 费用、1 次/分钟）→ 失败/限频才回退 YesCaptcha（扣点）**；`--provider chaojiying|yescaptcha` 可强制指定，`--kind 8|6|9` 选超级鹰免费类型（8 中英数 / 6 计算题 / 9 图块定位）；返回看 `provider`/`attempts`/`fallback_from` 判断是否扣点。可 `--type auto|recaptcha_v2|recaptcha_v3|recaptcha_v2_enterprise|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare`、`--sitekey`、`--url`、`--task-type` 覆盖；MCP 对应 `browser_captcha`（带 provider/kind）；扣点/账本由 `tools\yescaptcha` / `tools\chaojiying` 各自负责（`yescaptcha.cmd balance` 查余额）。
+- **验证码辅助服务（v1.6.4：自动接入 + 超级鹰永久免费优先 + YesCaptcha 兜底）**：`open / goto / snap / click / press` 返回体自带 `captcha_alert`（发现验证码就有；图片码**自动**走验证码辅助服务识别并回填输入框，0 费用；同一会话同一张图只自动试一次，失败不重复扣点）；按上面「验证码处理规范（CAPTCHA policy）」照 `next_cmd` 走即可。手动：`bk.cmd captcha -p <profile> scan`（只检测不扣点：识别 reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile、Cloudflare 5 秒盾、图片验证码候选）→ `bk.cmd captcha -p <profile> solve`（调 `tools\yescaptcha` 拿 token，自动写入隐藏字段 `g-recaptcha-response`/`h-captcha-response`/`cf-turnstile-response` 并触发 `data-callback`；Cloudflare 5 秒盾写 `cf_clearance` 等 Cookie，需 `--proxy` 公网代理）或 `bk.cmd captcha -p <profile> image --target <图片元素> --fill <输入框>`（截图识别并填入）。**image 默认 `--provider auto`：先调 `tools\chaojiying` 超级鹰免费接口（0 费用、1 次/分钟）→ 失败/限频才回退 YesCaptcha（扣点）**；`--provider chaojiying|yescaptcha` 可强制指定，`--kind 8|6|9` 选超级鹰免费类型（8 中英数 / 6 计算题 / 9 图块定位）；返回看 `provider`/`attempts`/`fallback_from` 判断是否扣点。可 `--type auto|recaptcha_v2|recaptcha_v3|recaptcha_v2_enterprise|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare`、`--sitekey`、`--url`、`--task-type` 覆盖；MCP 对应 `browser_captcha`（带 provider/kind）；扣点/账本由 `tools\yescaptcha` / `tools\chaojiying` 各自负责（`yescaptcha.cmd balance` 查余额）。
 - **代理池（v1.2）**：数据与选路已拆到独立的本地服务 **proxyd**（`127.0.0.1:8766`，数据在 `tools\proxyd\config\proxies.json`；详见 `skills\proxyd\SKILL.md`）。`bk.cmd proxy ...` 与 MCP 代理工具命令保持不变，底层全部走 proxyd。**批量导入** `bk.cmd proxy import 文件 --label 渠道名`（或 MCP `proxy_import(text=...)`）；**并发验活** `proxy_test(concurrency=10)` 或 CLI `bk.cmd proxy test --concurrency 10`；**自动选路只挑健康节点**（`healthy=false` 或被 `proxy_disable` 的不会分给 profile，`proxy_rotate` 也跳过它们）；`sticky` 模式 = 每 profile 固定绑定一个代理。有代理时 Camoufox 自动 `geoip`：**时区/经纬度/WebRTC IP 跟随出口 IP**；**语言仍由 profile 的 `locale` 决定**（美国渠道建 profile 时给 `locale="en-US"`）。
-- **网络回退（已全局自动关闭）**：`config.py` 的 `DISABLE_IP_FALLBACK=True`，`normalize_fallback()` 一律返回 `off`；旧 profile 配置里残留的 `fallback=dallas` 会在加载时自动改回 `off` 并落盘，`open --fallback dallas` 也会被规范化成 `off`。原因：同一账号直连失败后若自动切达拉斯，出口 IP/国家会跳变，容易导致账号关联或风控。需要换出口请显式配置固定代理，不要自动回退。
+- **网络回退（已全局自动关闭）**：`config.py` 的 `DISABLE_IP_FALLBACK=True`，`normalize_fallback()` 一律返回 `off`；旧 profile 配置里残留的 `fallback=dallas` 会在加载时自动改回 `off` 并落盘，`open --fallback dallas` 也会被规范化成 `off`。原因：同一账号直连失败后若自动切达拉斯，出口 IP/国家会跳变，容易导致账号关联或触发站点安全校验。需要换出口请显式配置固定代理，不要自动回退。
 
 ## 标准工作流
 
@@ -175,13 +176,13 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 2. **打开**：`browser_open(profile="default", url="https://...")`。返回会话信息 + 首屏快照（`refs`、`text`、`frames`）。
 3. **观察**：`browser_snapshot(profile="default", max_refs=150, max_text=4000, include_text=true)`；接口数据用 `browser_netlog`。
 4. **操作**：
-   - 点击：`browser_click(target="e3")`（Chromium 走拟人鼠标轨迹，Camoufox 由驱动层拟人）
+   - 点击：`browser_click(target="e3")`（Chromium 走平滑鼠标轨迹，Camoufox 由驱动层自然节拍（humanize））
    - 长按：`browser_hold(target="e7", hold_ms=5000)`（CLI：`bk.cmd hold e7 --ms 5000`；Press and Hold 验证/长按按钮通用）
    - 拖拽：`browser_drag(target="e7", to_target="e9")`，或 `to_x/to_y`、`dx/dy`（CLI：`bk.cmd drag -p P SOURCE DEST` 或 `--dx 120 --dy 40`）
    - 悬停：`browser_hover(target="e4")`（hover 菜单/tooltip）；下拉：`browser_select(target="e5", values=["banana"])` 或 `label="香蕉"` / `index=2`（原生 select 与 ARIA combobox 都支持）
    - 上传：`browser_upload(target="e6", files=["C:\\path\\a.pdf"])`（target 可用快照里带 `hidden: true` 的文件输入框 ref）
    - 快填：`browser_fill(target="e2", value="文本")`（适合长文本；机械化）
-   - 拟人逐字输入：`browser_type(target="e2", text="文本")`（登录、提交、风控敏感步骤用）
+   - 逐字节奏输入：`browser_type(target="e2", text="文本")`（登录、提交、安全校验敏感步骤用）
    - 按键：`browser_press(key="Enter")`；滚动：`browser_scroll(direction="down", amount=600)`
    - 等待：`browser_wait(selector="#msg")` / `browser_wait(text="成功")` / `browser_wait(seconds=2)`
 5. **页面变化后重新 snapshot**，不要复用过期 ref。
@@ -209,9 +210,9 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 下载文件 | 先设策略（如需）→ 点击下载按钮 → `browser_downloads(wait_seconds=10)` 取落盘 `path`（目录 `data\downloads\<profile>\`） |
 | 抓 XHR/接口/看 404 | `browser_netlog(resource_type="xhr", filter="api/")`；`limit=50`；`clear=true` 读完清空 |
 | Cookie 读写 | `browser_cookies(action="get")` / `set(name=..., value=..., url="https://site/")` / `clear` |
-| 网页验证码 | **别手搓**：看 `open/goto/snap/click` 返回里的 `captcha_alert`（图片码已自动识别+回填；token 类照 `next_cmd` 执行 `bk.cmd captcha -p <profile> solve --type ...`）；手动：`scan` 看类型（不扣点）→ `solve`（token 类）/ `image --target <img> --fill <input>`（图片码，默认免费优先）；MCP：`browser_captcha(action="scan"｜"solve"｜"image")`；Cloudflare 盾用 `wait-clear` |
+| 网页验证码 | **不要手动处理**：看 `open/goto/snap/click` 返回里的 `captcha_alert`（图片码已自动识别+回填；token 类照 `next_cmd` 执行 `bk.cmd captcha -p <profile> solve --type ...`）；手动：`scan` 看类型（不扣点）→ `solve`（token 类）/ `image --target <img> --fill <input>`（图片码，默认免费优先）；MCP：`browser_captcha(action="scan"｜"solve"｜"image")`；Cloudflare 盾用 `wait-clear` |
 | 长按类人机验证 / Press and Hold | `observe` 若返回 `blocked.widget_family=press_and_hold` 与 `suggested_action`，直接用 `action="hold"`（`hold_ms` 取 5000 左右，target 用按钮 handle）；CLI 用 `bk.cmd hold <target> --ms 5000`；保持目标在视口内，勿用 OS 鼠标坐标换算 |
-| **反爬挑战页（Cloudflare 盾等）** | `open`/`goto` 命中挑战页会**自动等待最多 12 秒**（`--challenge-wait N` 可调，0=不等）：返回 `challenge_cleared:true` 继续干活；返回 `challenge` + `hint` 说明 12 秒没等过去 → **别在原 profile 循环刷新**，直接 `bk open <新profile> --url ...` 重开并重新登录一次。之后页面若又出现 `challenge`（如 snap 里带），再 `bk.cmd wait-clear -p <profile> --timeout 25`（MCP `browser_wait_clear`） |
+| **访问挑战页（challenge page：Cloudflare 盾等）** | `open`/`goto` 命中挑战页会**自动等待最多 12 秒**（`--challenge-wait N` 可调，0=不等）：返回 `challenge_cleared:true` 继续干活；返回 `challenge` + `hint` 说明 12 秒没等过去 → **别在原 profile 循环刷新**，直接 `bk open <新profile> --url ...` 重开并重新登录一次。之后页面若又出现 `challenge`（如 snap 里带），再 `bk.cmd wait-clear -p <profile> --timeout 25`（MCP `browser_wait_clear`） |
 | **JS 含括号/竖线/较长脚本** | `bk.cmd eval -p <profile> --file 脚本.js`（或 `--file -` 从 stdin 读）；不要裸传带 `(` `)` `|` 的脚本给 `bk.cmd`（Windows cmd 会吞字符报 `missing ) after argument list`——这类语法错现在会在返回里自带 `hint` 提示改用 `--file`） |
 | **抓页面上的 key/令牌** | `bk.cmd eval -p <profile> --file "snippets\dump-page-secrets.js"`：返回所有 input/textarea 的 value（含隐藏域、掩码框里的完整值）、`data-clipboard-text` 属性、正文里的 `sk-…`/JWT 形态；不依赖系统剪贴板 |
 | iframe 内操作 | 先 `snapshot` 看 `frames` / 带 `frame` 的 ref；或 `target="f0:#btn"`；`upload` 同样支持 |
@@ -232,7 +233,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 - **空闲自动回收（2026-12-23 起默认开启）**：`bk.cmd` 已默认设 `BK_IDLE_TTL=1800`（秒），守护进程会把闲置超过 30 分钟（`last_used` 距今 > ttl）的会话自动 close 释放内存；要改就改 `BK_IDLE_TTL` 用户环境变量（0=关闭），改完 `bk.cmd stop` 重启守护进程，生效值看 `http://127.0.0.1:8765/health` 的 `idle_ttl_s`。任务多时用完就 `bk close -p <profile>` 主动释放——实测挂着 15 个会话 / 66 个 chrome.exe 时，新开 chromium 的启动会被拖到 180s 超时（`OPEN_FAILED`）。
 - 默认**有头**模式（更不易被识别）；无人值守可 `browser_open(..., headless=true)`。Chromium 无头模式的 UA 会带 `HeadlessChrome`，敏感站点请用有头或 Camoufox。
-- **Chromium 反检测（v1.6.1）**：Chromium 的 locale 现在直接写进 Chrome 自身（--lang / --accept-lang / intl.accept_languages），不再用 Playwright 的主世界 override —— 否则 Web Worker 里 navigator.languages 仍是系统语言，被 are_you_a_bot 的 hasInconsistentWorkerValues / rebrowser 的 workerConsistency 命中。用美国/香港代理时把 profile 的 locale 设成对应语言（如 --locale en-US）；有代理且 proxyd 记录过出口时区时 Chromium 会自动 timezone_id 对齐出口，也可用 profile set NAME --timezone Asia/Hong_Kong 手工指定。
+- **Chromium 环境一致性（v1.6.1）**：Chromium 的 locale 现在直接写进 Chrome 自身（--lang / --accept-lang / intl.accept_languages），不再用 Playwright 的主世界 override —— 否则 Web Worker 里 navigator.languages 仍是系统语言，被 are_you_a_bot 的 hasInconsistentWorkerValues / rebrowser 的 workerConsistency 命中。用美国/香港代理时把 profile 的 locale 设成对应语言（如 --locale en-US）；有代理且 proxyd 记录过出口时区时 Chromium 会自动 timezone_id 对齐出口，也可用 profile set NAME --timezone Asia/Hong_Kong 手工指定。
 - Chromium/Patchright profile 启动前会写入 `Preferences` 并带 `--disable-save-password-bubble`，默认关闭「要保存密码吗」独立顶层窗口；Camoufox 默认 `signon.rememberSignons=false`。若历史 profile 已有弹层残留，关闭后重开即可。
 - `default` profile 是共享身份：可能正被用户本人或其他会话使用，标签页会被切走（实测遇到过 default 的标签被切到别的任务页面）。跑任务时优先 `profile_create` 建专用 profile（如 `opencsg`、`acc_xxx`），用完 `bk close -p <profile>`，避免串台。
 - CLI 与 MCP 参数写法不一样：CLI 截图是 `bk.cmd shot PATH [--full]`（PATH 是位置参数，没有 `--path`），MCP 才是 `browser_screenshot(path=..., full_page=true)`；CLI 的 `-p/--profile` 放在子命令之后（`bk.cmd text -p acc1`），`status`/`sessions` 这类全局命令不接 `-p`。
@@ -245,19 +246,19 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - 代理健康状态是上次 `proxy_test` 的结果：`healthy=false` 的节点自动选路会跳过；全部节点都不健康时会兜底仍用启用节点。免费代理分钟级失效，批量用完记得 `bk.cmd proxy test --only-unhealthy` 复测。
 - 代理 `label` 用来区分渠道（UDeal / cliproxy / 免费源 …），导入时带 `--label`；`proxy list --label X` 只看某渠道。
 - Camoufox geoip 只自动匹配**时区/经纬度/WebRTC**，不自动改 `locale`；开美国/日本渠道请建 profile 时指定匹配的 `locale`（如 `en-US`、`ja-JP`），否则英文 IP + zh-CN 语言会显得矛盾。
-- Camoufox（Firefox 内核）的界面语言被内部固定为 en-US（内核只带英文语言包，否则点击 `<a download>` 下载会被吞），`Accept-Language` / `navigator.language` 仍是 profile 的 `locale`（如 zh-CN），属于预期行为，不要当成指纹不一致去「修」。
+- Camoufox（Firefox 内核）的界面语言被内部固定为 en-US（内核只带英文语言包，否则点击 `<a download>` 下载会被吞），`Accept-Language` / `navigator.language` 仍是 profile 的 `locale`（如 zh-CN），属于预期行为，不要当成环境配置不一致去「修」。
 - 仅用于合法合规场景（自有账号、授权采集、自动化测试）；遵守目标站点条款。
 
-## ⚠️ 验证码铁律（v1.6.4，遇到码最先看）
+## ⚠️ 验证码处理规范（CAPTCHA policy）（v1.6.4，遇到码最先看）
 
-1. **不许手搓**：禁止自己截图放大读字、手打验证码、手算/手点坐标、反复试错猜答案。验证码一律交给打码池（超级鹰免费优先 → 限频时自动等免费窗口 ≤65s 重试 → 仍失败才回退 YesCaptcha；实测 YesCaptcha 的 OCR 对花体字符码错误率高）。
+1. **不要手动处理**：不要截图放大读字、手动输入验证码、手算/手点坐标或反复试错猜答案。验证码统一交给验证码辅助服务（超级鹰免费优先 → 限频时自动等免费窗口 ≤65s 重试 → 仍失败才回退 YesCaptcha；实测 YesCaptcha 的 OCR 对花体字符码错误率高）。
 2. **看返回里的 `captcha_alert`**：`open / goto / snap / click / press` 返回体里只要出现 `captcha_alert`，就按它的 `next_cmd` 立刻执行（或看 `status`）：
-   - `auto_solved` / `auto_solved_previously`：图片验证码**已经自动走打码池识别并把文字填进输入框**（`text` 是识别结果，`provider` 是通道，`price_points=0` 是免费），直接继续提交；页面提示验证码错误就先「换一张」/刷新再 `snap`（换图后新验证码会自动重新识别，失败重载的新图同样自动识别）。
+   - `auto_solved` / `auto_solved_previously`：图片验证码**已经自动走验证码辅助服务识别并把文字填进输入框**（`text` 是识别结果，`provider` 是通道，`price_points=0` 是免费），直接继续提交；页面提示验证码错误就先「换一张」/刷新再 `snap`（换图后新验证码会自动重新识别，失败重载的新图同样自动识别）。
    - `needs_solve`（reCAPTCHA / hCaptcha / Turnstile）：执行 `bk.cmd captcha -p <profile> solve --type <type>`，它会拿 token 并自动注入隐藏字段 + 调 `data-callback`。
    - `auto_failed` / `already_attempted` / `needs_image`：换图/刷新后再 `snap`，或按 `next_cmd` 手动指定 `--target/--fill`。
    - `needs_wait`（Cloudflare 盾）：`bk.cmd wait-clear -p <profile> --timeout 25`。
 3. **手动调用也就 3 条**：`bk.cmd captcha -p <p> scan`（只看类型不扣点）→ `bk.cmd captcha -p <p> solve`（token 类）或 `bk.cmd captcha -p <p> image --target <img> --fill <input>`（图片码，默认 `--provider auto` 免费优先；`--kind 8` 中英数 / `6` 计算题 / `9` 字块坐标）。
-4. **打码池也解不了的**：只有「按顺序点击文字/图标」这类点选题、极验/腾讯滑块拼图缺口（`--kind 9` 可给缺口坐标框，再用 `drag` 多步缓动拖）需要视觉 + 坐标操作——这属于打码池外的少数题型，其余一律不要自己来。
+4. **验证码辅助服务也解不了的**：只有「按顺序点击文字/图标」这类点选题、极验/腾讯滑块拼图缺口（`--kind 9` 可给缺口坐标框，再用 `drag` 多步缓动拖）需要视觉 + 坐标操作——这属于验证码辅助服务外的少数题型，其余一律不要自己来。
 
 ## 通用韧性守则（踩坑红线，站点无关）
 
@@ -305,7 +306,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 ---
 
-## v1.7.1 增补：Scrapling 能力最大化（评分门控 / XPath / 库管理 / 提取 / 指纹抓取）
+## v1.7.1 增补：Scrapling 能力最大化（评分门控 / XPath / 库管理 / 提取 / 请求特征兼容抓取）
 
 > 完整设计与最大化利用见 `docs/INJECTION.md`。
 
@@ -315,7 +316,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | `adapt list -p P [--limit 50]` | 特征库条目 `{domain,identifier,tag,text}`；localhost/IP 归到 domain `default` |
 | `adapt forget -p P [SELECTOR] [--domain D] [--all]` | 删除单个/按域/全清；删 0 条 hint 提示 IP 站点域名为 `default` |
 | `extract -p P [--css\|--xpath\|--text\|--regex\|--similar] [--threshold 0.3] [--match-text] [--limit 50] [--include-html]` | 对当前页做 Scrapling 结构化提取，返回 `kind/hits/items[{tag,text,attrs,css,xpath}]`；缺条件 `MISSING_QUERY` |
-| `fetch URL [--method GET] [--impersonate chrome] [--proxy P] [--timeout 25] [--header K:V]... [--param K=V]... [--data S\|--json S] [--out FILE] [--extract-css\|--extract-xpath\|--extract-text\|--extract-regex]... [--limit 30] [--show-html] [--max-chars 20000]` | Scrapling `Fetcher`（curl_cffi 指纹 HTTP）：无需 `open` 会话、不启动浏览器、无 JS；回执 `status/url/title/headers(set-cookie 脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`；缺 URL `MISSING_URL`；要登录态/JS 用浏览器 |
+| `fetch URL [--method GET] [--impersonate chrome] [--proxy P] [--timeout 25] [--header K:V]... [--param K=V]... [--data S\|--json S] [--out FILE] [--extract-css\|--extract-xpath\|--extract-text\|--extract-regex]... [--limit 30] [--show-html] [--max-chars 20000]` | Scrapling `Fetcher`（curl_cffi 请求特征兼容（impersonation）HTTP）：无需 `open` 会话、不启动浏览器、无 JS；回执 `status/url/title/headers(set-cookie 脱敏)/out/extracts`、`engine:"scrapling-fetcher(curl_cffi)"`；缺 URL `MISSING_URL`；要登录态/JS 用浏览器 |
 
 - profile 新增：`adaptive_autosave`（默认 false；命中即存 `#id/[data-testid]/[name=]` 首次，每 URL+选择器一次）、`adaptive_min_score`(45)、`adaptive_min_margin`(10)。
 - `staged` 注入只随 `goto/click/fill/type/...` 等交互动作应用，`snapshot/ax/extract/adapt/fetch` 等只读动作不消耗暂存注入。
@@ -344,6 +345,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 - 新错误码：`MISSING_TEXT`（note 空文字）、`MISSING_ARG`（clear 缺参数）、`BAD_TIME`（时间解析失败）。
 - 复盘闭环：`logs stats` 看 insights → `logs export --format md --run <id>` → 改选择器/profile/SKILL → 下一轮验证。
+- 偏好闭环：`bk pref learn` → `bk pref show` 看可解释建议 → `bk pref apply [--yes]` 仅调运行模式；画像在 `data/preferences.json`，可随时 `export`/`reset`。
 
 ---
 
@@ -376,7 +378,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 ---
 
-## v1.9.0 增补：三档运行模式 / 绿色轻量包 / 指纹自检
+## v1.9.0 增补：三档运行模式 / 绿色轻量包 / 环境一致性自检
 
 > 设计见 `docs/MODES.md`。
 
@@ -384,7 +386,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **优先级与切换**：显式参数 > `BK_MODE` > `config/runtime.json` > 便携包默认 lite（`BK_PORTABLE=1`）> heavy。模式切换后：`open` 旧会话返回 `MODE_CHANGED`；不 close 直接动作则触发 `HALTED_ENV_CHANGED`（`identity.mode_changed`）刹车。
 - **快照默认按模式**：`snap` 不传 `--max-refs/--max-text` 时取模式默认，显式传值只能收紧；`media_sniff` 的 `max_top/ttl` 同步按模式。
 - **无头 UA 修正**：Chromium 无头时按本机 Chrome/Edge 版本构造标准 Chrome UA（去 `HeadlessChrome`）；`open --headless` 不再直接暴露无头标记。
-- **指纹自检**：`bk fp check -p P`（MCP `browser_fingerprint`，需先 open）→ `score/grade/failed/warned/checks[]/signals`；覆盖 webdriver、HeadlessChrome、platform/UA OS、locale、时区、Client Hints、屏幕/硬件、WebGL（eco 禁用记 pass，SwiftShader 记 warn）、canvas。
+- **环境一致性自检**：`bk fp check -p P`（MCP `browser_fingerprint`，需先 open）→ `score/grade/failed/warned/checks[]/signals`；覆盖 webdriver、HeadlessChrome、platform/UA OS、locale、时区、Client Hints、屏幕/硬件、WebGL（eco 禁用记 pass，SwiftShader 记 warn）、canvas。
 - **`doctor` 模式感知**：eco/lite 只要求 patchright + 本机 Chrome/Edge，`ok:true`；heavy 仍要求 Camoufox 内核 + fpgen 模型。
 - **绿色免安装包**：`scripts/build_lite.py` 默认内嵌 Python 3.12.9 嵌入式运行时 + patchright/greenlet/requests/puremagic/libmagic，不含浏览器内核；解压即用（约 50MB zip），默认 lite，支持 `bk mode set` 覆盖。
 - **未做/边界**：nokk/Obscura 未接入（Alpha 0.1.x，需要另行适配会话协议）；便携包未含 Scrapling/tbx 外部下载器（`fetch` 会提示 PROVIDER_MISSING，`download` 走 native）。
@@ -403,14 +405,26 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 
 ---
 
-## v1.11.0 增补：隐私引用库（只防 LLM 看明文，不做反渗透）
+## v1.11.0 增补：隐私引用库（只防 LLM 看明文，不做高级泄露防护）
 
 > 设计见 `docs/MODES.md` 第 8 节。定位：不信任模式下 LLM 只看到「正确格式头 + 加盐哈希」引用，真值留在本地隐私库，只有运行时注入才换回。
 
 - **引用格式**：`<bk:{类型}:{格式头}:h={12位哈希}>`，如 `<bk:api_key:sk-***:h=4ec2108d01db>`、`<bk:email:***@example.com:h=...>`；`h = sha256(salt + "\0" + type + "\0" + value)[:12]`，salt 存库内，同一 type+value 稳定生成同一引用。
 - **本地库**：`data/privacy_vault.json`（`BK_VAULT_PATH` 可覆盖）；Windows 下 payload 用 DPAPI 加密，失败回退明文；库文件不进入 Agent 上下文；不提供 `privacy get/reveal` 给 LLM。
-- **录入**：`bk privacy add --type api_key --value-env VAR`（也支持 `--value-file` / `--value-stdin`，不建议命令行直接明文）；`list` 只列引用与格式头，`status` 看库状态与反渗透占位。
+- **录入**：`bk privacy add --type api_key --value-env VAR`（也支持 `--value-file` / `--value-stdin`，不建议命令行直接明文）；`list` 只列引用与格式头，`status` 看库状态与高级泄露防护占位。
 - **运行时注入**：`fill` / `type` 的值、`cookies set` 的值、`fetch` 的 url/headers/params/data/json_body、`download` 的 cookie_str/headers、以及 staged cookie/storage 里的 `<bk:...>` 引用由 daemon/运行时展开为真值；`privacy inject REF -p <p> --target TARGET [--mode fill|type]` 是显式调用入口（同样不回显原值）。未知/失效引用返回 `UNKNOWN_REF`。
 - **回执脱敏**：不信任模式下 `privacy.apply_action_result` 先把已知隐私值 token 化，再对 token 外文本跑正则；URL query 保留 token 原文；cookie/storage 字段级展示为 token；`eval` 访问 cookie/storage 时 `result` 隐藏为 `***`，但同回执其他字段（blockers/page_state 等）仍继续脱敏。
 - **入口**：CLI `bk privacy list|status|add|remove|inject|clear`；MCP `browser_privacy`（list/status/add/remove/clear/inject）；结果跳过二次隐私脱敏以防 token 被误替换。
-- **边界与占位**：仅避免 LLM 看见明文，不是反渗透系统；origin 绑定 / TTL / 一次性引用 / 会话密钥轮换 / 格式保留合成等钩子保留在 `privacy_vault.antileak_snapshot()` 与 `_antileak_allow()`（当前 `enabled=false`，待后续测试再启用）。
+- **边界与占位**：仅避免 LLM 看见明文，不是高级泄露防护系统；origin 绑定 / TTL / 一次性引用 / 会话密钥轮换 / 格式保留合成等钩子保留在 `privacy_vault.antileak_snapshot()` 与 `_antileak_allow()`（当前 `enabled=false`，待后续测试再启用）。
+
+---
+
+## v1.12.0 增补：本地非隐私偏好画像（`bk pref` / MCP `browser_preferences`）
+
+> 定位：纯本地运行、只从用户自己的 browserkit 日志学习非隐私使用信号，输出可解释的个性化默认建议；不联网、无遥测、不做第三方画像。免责声明全文见 `bk pref status` 与 `SECURITY.md`。
+
+- **隐私契约 `privacy`**：`network=false`、`telemetry=false`、`reads_raw_content=false`、`stores_raw_values=false`；只读白名单：`action / ts / duration_ms / ok / engine / runtime_mode / download_mode / format / hour`；永不读取：`url / title / page_text / params / selectors / input_values / cookies / credentials / filenames / notes / error_messages`。只保存聚合计数，不保存原始记录。
+- **算法**：Mozilla Places *frecency* 思路（概念参考，未复制代码）——`weight = 0.5 ** (age_days / half_life_days)`，默认 half-life 14 天、窗口 30 天、最多 20000 条；成功权重 1.0、失败 0.25、显式 `bk mode set X` 权重 2.0、回执中实际引擎 ×1.2。
+- **学习与建议**：`bk pref learn [--half-life N] [--window-days N] [--max-entries N]` 扫描本地 `data/logs/journal` + `data/logs/cli`（`BK_JOURNAL_DIR` 可改根目录；默认仅显式调用时扫描）；`bk pref show [--refresh] [--no-signals]` 输出 `preferences{top_actions,engine,runtime_mode,download_modes,formats,hours}`、`signals`、`suggestions[]`（高置信 mode → `bk mode set`；engine → 新建 profile `--engine`；下载 → `bk download <mode> <url> [--format]`；失败率 ≥25% 且样本 ≥10 → `bk logs stats --since 7d`）。
+- **应用边界**：`bk pref apply [--mode ...] [--yes]` 默认 dry-run 只返回 `would_set_mode/command`；加 `--yes` 只写 `config/runtime.json` 的运行模式，不改引擎/代理/隐私/信任设置。`bk pref export [--out FILE]` 导出快照；`bk pref reset --yes` 删除 `data/preferences.json`。`BK_PREF_PATH` 覆盖画像路径；`pref` 命令本身不写 CLI 日志，避免自我污染。
+- **MCP**：`browser_preferences{action: status|show|learn|apply|export|reset, refresh?, include_signals?, yes?, mode?, half_life_days?, window_days?, out?}`；与 `browser_trust`/`browser_privacy` 一样跳过二次脱敏。

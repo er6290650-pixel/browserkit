@@ -16,7 +16,7 @@ $vpy = Join-Path $Root '.venv\Scripts\python.exe'
 Write-Host "==> 2/5 安装 Python 依赖（camoufox[geoip] / patchright / requests）"
 & $vpy -m pip install -r (Join-Path $Root 'requirements.txt')
 
-Write-Host "==> 3/5 下载 Camoufox(Camoucat) 隐身内核与 GeoIP 库"
+Write-Host "==> 3/5 下载 Camoufox（Camoucat）引擎与 GeoIP 库"
 & $vpy -W ignore -m camoufox fetch
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[!] camoufox fetch 失败（多为 GitHub 连接超时）；若本机 %LOCALAPPDATA%\camoucat 已有内核可继续，否则请在网络恢复后重跑： .venv\Scripts\python.exe -m camoufox fetch" -ForegroundColor Yellow

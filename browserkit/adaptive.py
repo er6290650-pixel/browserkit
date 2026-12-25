@@ -8,7 +8,7 @@
 覆盖 Scrapling 原生能力：
   自适应定位   save / relocate（css / xpath，返回 score/margin/candidates）
   结构化提取   extract（css / xpath / text / regex / similar）
-  HTTP 抓取    fetch（Fetcher：curl_cffi 指纹模拟，stealthy_headers，支持 POST/PUT/DELETE 与提取）
+  HTTP 获取    fetch（Fetcher：curl_cffi 请求特征兼容（impersonation）、stealthy_headers，支持 POST/PUT/DELETE 与提取）
   特征库管理   db_list / db_forget
 """
 from __future__ import annotations

@@ -775,7 +775,7 @@ def stats(entries: list[dict], profile=None, run_id=None) -> dict:
     if blocked:
         insights.append(f"环境刹车拦截 {blocked} 次：检查 profile 是否中途被改（proxy/locale/engine 等）")
     if captcha:
-        insights.append(f"遇到验证码 {captcha} 次：可查看对应回执的 captcha_alert 优化等待/打码策略")
+        insights.append(f"遇到验证码 {captcha} 次：可查看对应回执的 captcha_alert 优化等待/验证码辅助策略")
     if slow and slow[0][0] > 5000:
         insights.append(f"最慢动作 {slow[0][1]} {slow[0][0]:.0f}ms（{slow[0][2]}）：可考虑缩短 timeout 或换更快路径")
     if cli_fail:

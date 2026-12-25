@@ -6,7 +6,7 @@
 - perform_hold：用 Playwright 页面坐标系完成按下 → 保持（可选微抖动）→ 松开，
   避开操作系统 DPI 与窗口坐标换算，适配任意长按验证/长按按钮。
 - perform_drag：通用拖拽：元素中心 → 另一个元素中心 / 页面坐标 / dx,dy 偏移，
-  用页面坐标系 + 拟人轨迹（缓动 + 轻微弧线 + 分段移动），不绑定具体站点或 canvas 结构。
+  用页面坐标系 + 平滑轨迹（缓动 + 轻微弧线 + 分段移动），不绑定具体站点或 canvas 结构。
 """
 from __future__ import annotations
 
@@ -152,7 +152,7 @@ async def select_control(page, locator, *, values=None, label=None, index=None,
         await locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
     except Exception:
         pass
-    # 展开：优先拟人点击（Chromium），失败退回原生 click
+    # 展开：优先平滑点击（Chromium），失败退回原生 click
     try:
         if engine_kind == "chromium":
             await humanize.human_click(page, locator)
@@ -407,7 +407,7 @@ async def perform_drag(page, source_locator=None, *, dest_locator=None,
         move_total = max(0.12, min(3.0, dist / 900.0 + random.uniform(0.12, 0.28)))
     per_step = move_total / n_steps
 
-    # 拟人移动：先移到起点，按下停顿，再沿缓动曲线带一点垂直弧度移动。
+    # 平滑移动：先移到起点，按下停顿，再沿缓动曲线带一点垂直弧度移动。
     if engine_kind == "chromium":
         try:
             await humanize.human_move(page, x1, y1)

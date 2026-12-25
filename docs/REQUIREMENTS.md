@@ -1,137 +1,141 @@
-# browserkit 需求总览与状态（Requirements & Status）
+# browserkit Requirements & Status / 需求总览与实现状态
 
-> 整理自 2026-12-21 至 2026-12-25 的多轮讨论与实现。当前版本：**v1.11.0**。  
-> 本文把「已经实现」「预留占位」「暂不做/后续」分开，避免需求散落在聊天记录里。
+> Consolidated from the 2026-12-21 → 2026-12-25 design and implementation rounds. Current version / 当前版本：**v1.12.0**.  
+> 本文把「已实现 Done」「预留占位 Placeholder」「暂不做/后续 Planned」分开，避免需求散落在聊天记录里。
+>
+> **Reading guide / 阅读说明**：section titles and status labels are bilingual; row text keeps Chinese as the primary language with English technical terms inline（标题/状态双语，条目中文为主、关键术语保留英文）.
 
-## 1. 产品定位与边界
+## 1. Positioning & Scope / 产品定位与边界
 
-- **目标**：给 AI Agent 用的指纹浏览器工具包，让陌生 Agent 只读 SKILL 也能驱动真实浏览器完成登录、填表、点击、抓取、下载与排错。
-- **核心形态**：一次命令一个动作、一次一个 JSON；返回体自带「指南针」`ok / code / next_action / hint / captcha_alert / phase_state`。
-- **接口**：CLI（`bk` / `bk.cmd`）、MCP（stdio）、本地 REST（`127.0.0.1:8765`）、`/v1` Agent Protocol、`proxyd`（`127.0.0.1:8766`）。
-- **合规边界**：仅用于自有账号、授权站点、QA/隐私测试与合规采集；不用于绕过付费墙、攻击账号或违反目标站条款。
-- **隐私边界**：v1.11 只解决「LLM 不看到明文」；反渗透（origin 绑定/TTL/一次性引用等）只保留占位，后续单独测试后再实现。
+- **Goal / 目标**：给 AI Agent 用的受管浏览器自动化工具包（managed browser automation toolkit），让陌生 Agent 只读 SKILL 也能驱动真实浏览器完成登录、填表、点击、授权数据采集、下载与排错。
+- **Core shape / 核心形态**：一次命令一个动作、一次一个 JSON；返回体自带「指南针 compass」`ok / code / next_action / hint / captcha_alert / phase_state`。
+- **Interfaces / 接口**：CLI（`bk` / `bk.cmd`）、MCP（stdio）、本地 REST（`127.0.0.1:8765`）、`/v1` Agent Protocol、`proxyd`（`127.0.0.1:8766`）。
+- **Compliance boundary / 合规边界**：仅用于自有账号、授权站点、QA/隐私测试与合规数据采集；不用于规避访问控制、滥用账号、规避付费要求或违反目标站条款。
+- **Privacy boundary / 隐私边界**：v1.11 只解决「LLM 不看到明文」；高级泄露防护（origin 绑定/TTL/一次性引用等）只保留占位钩子，后续单独测试后再实现。v1.12 本地偏好画像只读取白名单非隐私信号（action/ts/duration_ms/ok/engine/runtime_mode/download_mode/format/hour），不联网、无遥测、不保存 URL/标题/正文/参数/选择器/输入值/cookie/凭据/文件名。
 
-## 2. 功能需求与实现状态
+## 2. Functional Requirements & Status / 功能需求与实现状态
 
-图例：✅ 已实现并测试 ｜ 🟡 占位/可选 ｜ ⏳ 后续或未接入
+Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional 占位/可选 ｜ ⏳ Planned / not integrated 后续或未接入
 
-### 2.1 会话、导航与观测
+### 2.1 Session, Navigation & Observation / 会话、导航与观测
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-01 | 后台常驻守护进程、多 profile 会话、空闲回收（默认 1800s） | `daemon.py`、`session.py`；`BK_IDLE_TTL` 可调 | ✅ |
-| R-02 | 打开/关闭/阶段探测/标签页/前进后退刷新 | `open/close/phase/tabs/back/forward/reload` | ✅ |
-| R-03 | 阶段保护：挑战/提交/跳转/下载中拒绝静默关闭 | `SESSION_PENDING` + `phase_state`，`--force` 才强关 | ✅ |
-| R-04 | 环境刹车：引擎/代理/模式等关键变更暂停会话 | `HALTED_ENV_CHANGED`，`bk ack` 解除，危险动作不重发请求 | ✅ |
-| R-05 | 快照：可交互 `refs` + 正文 + `frames` + 验证码/挑战提示 | `snap`；ref 支持 `eN`、iframe `fN:`、CSS/text/role/xpath/placeholder | ✅ |
-| R-06 | 无障碍树（AX）：给 Agent 语义骨架省 token | `bk ax` / `bk snap --ax`；Chromium CDP `Accessibility.getFullAXTree`，其他引擎 DOM/ARIA 回退 | ✅ |
-| R-07 | 每回合自动注入上下文，不用 Agent 额外调用 | v1.10：`page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest/auto_meta` | ✅ |
-| R-08 | 注入预算：eco/lite/heavy 逐级裁剪，不注入完整 DOM/原始 netlog/Cookie | `eco` ≤1KB / `lite` ≤2.5KB / `heavy` ≤6KB | ✅ |
-| R-09 | 会话时钟与环境变更事件流 | `session_clock`、`changes`、`window.__bkClock` | ✅ |
-| R-10 | 页面错误捕获（console.error / 未捕获异常） | Chromium CDP `Runtime.consoleAPICalled`/`Runtime.exceptionThrown`；`errors_digest` 只报新增 | ✅ |
+| R-01 | 后台常驻守护进程、多 profile 会话、空闲回收（默认 1800s） | `daemon.py`、`session.py`；`BK_IDLE_TTL` 可调 | ✅ Done |
+| R-02 | 打开/关闭/阶段探测/标签页/前进后退刷新 | `open/close/phase/tabs/back/forward/reload` | ✅ Done |
+| R-03 | 阶段保护：挑战/提交/跳转/下载中拒绝静默关闭 | `SESSION_PENDING` + `phase_state`，`--force` 才强关 | ✅ Done |
+| R-04 | 环境变更保护：引擎/代理/模式等关键变更暂停会话 | `HALTED_ENV_CHANGED`，`bk ack` 解除，避免误动作 | ✅ Done |
+| R-05 | 快照：可交互 `refs` + 正文 + `frames` + 验证码/挑战提示 | `snap`；ref 支持 `eN`、iframe `fN:`、CSS/text/role/xpath/placeholder | ✅ Done |
+| R-06 | 无障碍树（Accessibility Tree, AX）：给 Agent 语义骨架省 token | `bk ax` / `bk snap --ax`；Chromium CDP `Accessibility.getFullAXTree`，其他引擎 DOM/ARIA 回退 | ✅ Done |
+| R-07 | 每回合自动注入上下文，不用 Agent 额外调用 | v1.10：`page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest/auto_meta` | ✅ Done |
+| R-08 | 注入预算：eco/lite/heavy 逐级裁剪，不注入完整 DOM/原始 netlog/Cookie | `eco` ≤1KB / `lite` ≤2.5KB / `heavy` ≤6KB | ✅ Done |
+| R-09 | 会话时钟与环境变更事件流 | `session_clock`、`changes`、`window.__bkClock` | ✅ Done |
+| R-10 | 页面错误捕获（console.error / 未捕获异常） | Chromium CDP `Runtime.consoleAPICalled`/`Runtime.exceptionThrown`；`errors_digest` 只报新增 | ✅ Done |
 
-### 2.2 交互与自适应定位
+### 2.2 Interaction & Adaptive Relocation / 交互与自适应定位
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-11 | 常规交互动作 | `click/hover/hold/drag/drag_to/select/upload/fill/type/press/scroll/wait` | ✅ |
-| R-12 | 拟人化输入/拖拽/长按 | Camoufox humanize、贝塞尔鼠标轨迹、逐字输入、jitter、跨 iframe | ✅ |
-| R-13 | 暂存注入 `inject stage` | 暂存 cookie/localStorage/init_script，值可用 `env:变量名`，下一动作原子应用并回执 `applied` | ✅ |
-| R-14 | Scrapling 自适应定位 | `adapt save/relocate`；旧选择器 0 命中时按特征重定位，回执带 `adaptive` | ✅ |
-| R-15 | 自适应评分门控，低置信不误点 | 唯一候选 + `score≥45%` + `margin≥10`，否则 `ADAPTIVE_LOW_CONFIDENCE`；`adaptive_autosave`；支持 `xpath=` | ✅ |
-| R-16 | 页面结构化提取 | `bk extract`（CSS/XPath/文本/正则/相似元素） | ✅ |
-| R-17 | 无浏览器指纹 HTTP 抓取 | `bk fetch`（Scrapling `Fetcher`/curl_cffi，可一步 `--extract-*`）；缺失时明确 `PROVIDER_MISSING` | ✅ / 🟡 可选依赖未打进绿色包 |
+| R-11 | 常规交互动作 | `click/hover/hold/drag/drag_to/select/upload/fill/type/press/scroll/wait` | ✅ Done |
+| R-12 | 自然交互节拍：逐字输入、平滑轨迹、长按与微抖动 | Camoufox `humanize`、贝塞尔鼠标轨迹、逐字输入、jitter、跨 iframe | ✅ Done |
+| R-13 | 暂存注入 `inject stage` | 暂存 cookie/localStorage/init_script，值可用 `env:变量名`，下一动作原子应用并回执 `applied` | ✅ Done |
+| R-14 | Scrapling 自适应定位 | `adapt save/relocate`；旧选择器 0 命中时按特征重定位，回执带 `adaptive` | ✅ Done |
+| R-15 | 自适应评分门控，低置信不误点 | 唯一候选 + `score≥45%` + `margin≥10`，否则 `ADAPTIVE_LOW_CONFIDENCE`；`adaptive_autosave`；支持 `xpath=` | ✅ Done |
+| R-16 | 页面结构化提取 | `bk extract`（CSS/XPath/文本/正则/相似元素） | ✅ Done |
+| R-17 | 不启动浏览器的 HTTP 获取（browserless fetch） | `bk fetch`（Scrapling `Fetcher` / `curl_cffi` 兼容模式，可一步 `--extract-*`）；缺失时明确 `PROVIDER_MISSING` | ✅ / 🟡 绿色包未内嵌可选依赖 |
 
-### 2.3 下载与资源嗅探
+### 2.3 Downloads & Resource Sniffing / 下载与资源嗅探
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-18 | 统一包装 agent gjb 下载引擎 | `bk download` / `bk dl` / MCP `browser_download`；yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/DouyinLiveRecorder/aria2 | ✅ |
-| R-19 | 按 URL 自动路由与双后端 | `auto/video/info/gallery/xhs/stream/record/watch/file`；优先 tbx，回退 native；记录 `attempts` | ✅ |
-| R-20 | 登录态复用默认关闭 | 仅显式 `--use-cookies` 才导出已打开会话 cookies；`--no-cookies` 强制关闭；显式 `--cookies/--cookie` 优先 | ✅ |
-| R-21 | 页面资源自动嗅探与位置标注 | `bk download sniff` 合并 netlog+DOM+performance+兜底；候选带稳定 `id/format/label/origin/source_label/mode/rank` | ✅ |
-| R-22 | 候选直下与 Referer | `--candidate <id>` / `--pick N`；回执 `picked`、`media_origin` | ✅ |
-| R-23 | 每回合 `media_sniff` 注入 | 视频/音频/流/图片/文件计数 + `top[].place{area,selector,playing,duration,size,visible}`，iframe 按模式合并 | ✅ |
-| R-24 | 本地/产物格式探测 | `bk download probe`：libmagic → puremagic → ffprobe → 后缀兜底；下载产物自动补真实格式 | ✅ |
-| R-25 | 下载产物与演练 | 默认 `data/downloads/tool/<时间戳>/`；`artifacts(path/bytes/kind/sha256/format...)`；`caps/doctor/--dry-run` | ✅ |
+| R-18 | 统一包装 agent gjb 下载引擎 | `bk download` / `bk dl` / MCP `browser_download`；yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/DouyinLiveRecorder/aria2 | ✅ Done |
+| R-19 | 按 URL 自动路由与双后端 | `auto/video/info/gallery/xhs/stream/record/watch/file`；优先 tbx，回退 native；记录 `attempts` | ✅ Done |
+| R-20 | 登录态复用默认关闭 | 仅显式 `--use-cookies` 才导出已打开会话 cookies；`--no-cookies` 强制关闭；显式 `--cookies/--cookie` 优先 | ✅ Done |
+| R-21 | 页面资源自动嗅探与位置标注 | `bk download sniff` 合并 netlog+DOM+performance+兜底；候选带稳定 `id/format/label/origin/source_label/mode/rank` | ✅ Done |
+| R-22 | 候选直下与 Referer | `--candidate <id>` / `--pick N`；回执 `picked`、`media_origin` | ✅ Done |
+| R-23 | 每回合 `media_sniff` 注入 | 视频/音频/流/图片/文件计数 + `top[].place{area,selector,playing,duration,size,visible}`，iframe 按模式合并 | ✅ Done |
+| R-24 | 本地/产物格式探测 | `bk download probe`：libmagic → puremagic → ffprobe → 后缀兜底；下载产物自动补真实格式 | ✅ Done |
+| R-25 | 下载产物与预演 | 默认 `data/downloads/tool/<时间戳>/`；`artifacts(path/bytes/kind/sha256/format...)`；`caps/doctor/--dry-run` | ✅ Done |
 
-### 2.4 指纹、代理与验证码
+### 2.4 Browser Environments, Proxies & CAPTCHA / 浏览器环境、代理与验证码
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-26 | 每账号独立身份隔离 | profile 配置 + 持久化目录；Chromium locale 写入浏览器自身，主世界/Worker/HTTP 头一致 | ✅ |
-| R-27 | 无头 Chromium 指纹修正 | 自动构造标准 Chrome UA 去掉 `HeadlessChrome`；时区与代理出口对齐 | ✅ |
-| R-28 | 指纹一致性自检 | `bk fp check -p <profile>`（MCP `browser_fingerprint`）：webdriver/UA/platform/locale/时区/Client Hints/屏幕/WebGL/canvas → score | ✅ |
-| R-29 | 代理池独立服务与批量导入/验活/轮换 | `proxyd`；`proxy list/add/import/remove/enable/disable/test/rotate/mode/pull` | ✅ |
-| R-30 | IP 回退默认关闭，避免账号出口跨国跳变 | `DISABLE_IP_FALLBACK=True`；`fallback=dallas` 落盘归一为 `off` | ✅ |
-| R-31 | 验证码检测与打码池 | `captcha_alert`；图片码超级鹰免费优先→YesCaptcha 回退并自动回填；token 类给 `next_cmd`；Cloudflare 盾 `wait-clear` | ✅ |
-| R-32 | 失败自解释与可恢复建议 | 统一 `next_action/hint/retryable`；阶段/死会话/超时/验证码等错误码 | ✅ |
+| R-26 | 每账号独立的受管浏览器环境（profile isolation） | profile 配置 + 持久化目录；Chromium locale 写入浏览器自身，主世界/Worker/HTTP 头一致 | ✅ Done |
+| R-27 | 无头 Chromium 环境一致性 | 自动构造标准 Chrome UA（不含 `HeadlessChrome`）；时区与代理出口对齐 | ✅ Done |
+| R-28 | 环境一致性自检（Environment consistency check） | `bk fp check -p <profile>`（MCP `browser_fingerprint`）：webdriver/UA/platform/locale/时区/Client Hints/屏幕/WebGL/canvas → score | ✅ Done |
+| R-29 | 代理池独立服务与批量导入/验活/轮换 | `proxyd`；`proxy list/add/import/remove/enable/disable/test/rotate/mode/pull` | ✅ Done |
+| R-30 | IP 回退默认关闭，避免账号出口跨国跳变 | `DISABLE_IP_FALLBACK=True`；`fallback=dallas` 落盘归一为 `off` | ✅ Done |
+| R-31 | 验证码检测与可选验证码辅助服务 | `captcha_alert`；图片码可走配置的辅助服务（超级鹰免费优先 → YesCaptcha 回退）并回填；token 类给 `next_cmd`；Cloudflare 挑战页用 `wait-clear` | ✅ Done |
+| R-32 | 失败自解释与可恢复建议 | 统一 `next_action/hint/retryable`；阶段/死会话/超时/验证码等错误码 | ✅ Done |
 
-### 2.5 运行模式、绿色包与日志
+### 2.5 Runtime Modes, Portable Bundle & Journal / 运行模式、绿色包与日志
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-33 | 三档运行模式 | `eco` 边缘节能 / `lite` 绿色复用本机 Chrome/Edge / `heavy` 满配；`bk mode show/set`，`BK_MODE` 优先 | ✅ |
-| R-34 | 模式切换保护 | 旧会话 `open` 返回 `MODE_CHANGED`，继续动作触发 `HALTED_ENV_CHANGED`，需 close 重开 | ✅ |
-| R-35 | 绿色免安装静态包 | `scripts/build_lite.py`：内嵌 Python 3.12.9 + patchright/requests/puremagic/libmagic，不含浏览器内核；约 50MB | ✅ |
-| R-36 | 全量操作日志本地 JSONL | `data/logs/journal`（daemon）与 `data/logs/cli`（CLI）；按天轮转、可配保留天数、脱敏、单条截断 | ✅ |
-| R-37 | 日志复盘工具 | `bk logs` tail / stats / export（md/jsonl/json）/ note / path / clear | ✅ |
+| R-33 | 三档运行模式 | `eco` 边缘节能 / `lite` 绿色复用本机 Chrome/Edge / `heavy` 满配；`bk mode show/set`，`BK_MODE` 优先 | ✅ Done |
+| R-34 | 模式切换保护 | 旧会话 `open` 返回 `MODE_CHANGED`，继续动作触发 `HALTED_ENV_CHANGED`，需 close 重开 | ✅ Done |
+| R-35 | 绿色免安装静态包 | `scripts/build_lite.py`：内嵌 Python 3.12.9 + patchright/requests/puremagic/libmagic，不含浏览器内核；约 50MB | ✅ Done |
+| R-36 | 全量操作日志本地 JSONL | `data/logs/journal`（daemon）与 `data/logs/cli`（CLI）；按天轮转、可配保留天数、脱敏、单条截断 | ✅ Done |
+| R-37 | 日志复盘工具 | `bk logs` tail / stats / export（md/jsonl/json）/ note / path / clear | ✅ Done |
 
-### 2.6 信任模式与隐私引用库（v1.10 / v1.11）
+### 2.6 Trust Mode & Privacy Vault (v1.10 / v1.11) / 信任模式与隐私引用库
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-38 | 信任模式默认关闭，不信任隐藏 7 类隐私 | `secrets/cookies/credentials/personal/payment/form/url`；`bk trust show/on --hide/off/set`；MCP `browser_trust` | ✅ |
-| R-39 | 自定义隐藏类别与环境变量覆盖 | `--hide a,b`；`BK_TRUST` / `BK_TRUST_HIDE` 仅本次进程覆盖 | ✅ |
-| R-40 | 回执/日志/自动注入统一脱敏 | 所有 CLI/MCP/REST 回执过 `privacy.apply_action_result`；不信任时 `export-state/export-cookies` 返回 `TRUST_REQUIRED` 且不落盘；journal 永久脱敏 | ✅ |
-| R-41 | `eval` 访问 cookie/storage 的防护 | `result` 整体 `***`，且同回执其余字段（blockers/page_state 等）继续脱敏 | ✅ |
-| R-42 | 隐私引用格式与加盐哈希 | `<bk:{type}:{fmt}:h={hash}>`；`h=sha256(salt+"\0"+type+"\0"+value)[:12]`；同 type+value 稳定 | ✅ |
-| R-43 | 本地隐私库与 Windows 加密 | `data/privacy_vault.json`（`BK_VAULT_PATH` 可覆盖）；Windows DPAPI 加密；不提供 `get/reveal` | ✅ |
-| R-44 | 隐私录入与引用列表 | `bk privacy add --type T --value-env VAR\|--value-file F\|--value-stdin [--fmt F] [--label L]`；`list/status/remove/clear --yes` | ✅ |
-| R-45 | 运行时注入替换明文 | `fill/type/cookies set/fetch url+headers+params+data+json_body/download cookie_str+headers/staged cookie+storage/privacy inject`；未知引用 `UNKNOWN_REF` | ✅ |
-| R-46 | MCP 隐私工具 | `browser_privacy`（list/status/add/remove/clear/inject）；结果跳过二次脱敏防止 token 被替换 | ✅ |
-| R-47 | 反渗透策略占位 | `antileak_snapshot()` 返回 `enabled=false`；hooks：origin_binding/ttl/max_uses/one_time/session_key_rotation/fpe_synthetic；`_antileak_allow()` 为 no-op | 🟡 占位，后续测试 |
+| R-38 | 信任模式默认关闭，不信任时隐藏 7 类隐私 | `secrets/cookies/credentials/personal/payment/form/url`；`bk trust show/on --hide/off/set`；MCP `browser_trust` | ✅ Done |
+| R-39 | 自定义隐藏类别与环境变量覆盖 | `--hide a,b`；`BK_TRUST` / `BK_TRUST_HIDE` 仅本次进程覆盖 | ✅ Done |
+| R-40 | 回执/日志/自动注入统一脱敏 | 所有 CLI/MCP/REST 回执过 `privacy.apply_action_result`；不信任时 `export-state/export-cookies` 返回 `TRUST_REQUIRED` 且不落盘；journal 永久脱敏 | ✅ Done |
+| R-41 | `eval` 访问 cookie/storage 的防护 | `result` 整体 `***`，且同回执其余字段（blockers/page_state 等）继续脱敏 | ✅ Done |
+| R-42 | 隐私引用格式与加盐哈希 | `<bk:{type}:{fmt}:h={hash}>`；`h=sha256(salt+"\0"+type+"\0"+value)[:12]`；同 type+value 稳定 | ✅ Done |
+| R-43 | 本地隐私库与 Windows 加密 | `data/privacy_vault.json`（`BK_VAULT_PATH` 可覆盖）；Windows DPAPI 加密；不提供 `get/reveal` | ✅ Done |
+| R-44 | 隐私录入与引用列表 | `bk privacy add --type T --value-env VAR\|--value-file F\|--value-stdin [--fmt F] [--label L]`；`list/status/remove/clear --yes` | ✅ Done |
+| R-45 | 运行时注入替换明文 | `fill/type/cookies set/fetch url+headers+params+data+json_body/download cookie_str+headers/staged cookie+storage/privacy inject`；未知引用 `UNKNOWN_REF` | ✅ Done |
+| R-46 | MCP 隐私工具 | `browser_privacy`（list/status/add/remove/clear/inject）；结果跳过二次脱敏防止 token 被替换 | ✅ Done |
+| R-47 | 高级泄露防护占位（Advanced leak-prevention hooks） | `antileak_snapshot()` 返回 `enabled=false`；hooks：origin_binding/ttl/max_uses/one_time/session_key_rotation/fpe_synthetic；`_antileak_allow()` 为 no-op | 🟡 Placeholder 后续测试 |
 
-### 2.7 接口、文档与交付
+### 2.7 Interfaces, Docs & Delivery / 接口、文档与交付
 
-| ID | 需求 | 现状 | 状态 |
+| ID | Requirement / 需求 | Evidence / 现状 | Status / 状态 |
 |---|---|---|---|
-| R-48 | CLI / MCP / REST / Agent Protocol 四入口 | CLI `bk`；MCP `browser_*`/`profile_*`/`proxy_*`/`browser_privacy`；REST `/action`；`/v1/observe\|candidates\|act\|state` | ✅ |
-| R-49 | SKILL 顶部全景地图与意图速查，陌生 Agent 不迷路 | `docs/SKILL.md`；真身 `skills/browserkit/SKILL.md`；`references/reference.md` | ✅ |
-| R-50 | 文档与版本同步 | README、MODES、SKILL、reference、SECURITY、留言板；真身/release/绿色包重建 | ✅ |
-| R-51 | 离线单测与 E2E 验证 | 全量单测 52 passed；v1.10 E2E 56/56、v1.11 E2E 23/23；日志明文扫描 0 泄漏 | ✅ |
-| R-52 | GitHub 仓库与推送 | 私有仓库 `er6290650-pixel/browserkit`；`main` 跟踪 `origin/main` | ✅ |
+| R-48 | CLI / MCP / REST / Agent Protocol 四入口 | CLI `bk`；MCP `browser_*`/`profile_*`/`proxy_*`/`browser_privacy`；REST `/action`；`/v1/observe\|candidates\|act\|state` | ✅ Done |
+| R-49 | SKILL 顶部全景地图与意图速查，陌生 Agent 不迷路 | `docs/SKILL.md`；真身 `skills/browserkit/SKILL.md`；`references/reference.md` | ✅ Done |
+| R-50 | 文档与版本同步 | README、MODES、SKILL、reference、SECURITY、留言板；真身/release/绿色包重建 | ✅ Done |
+| R-51 | 离线单测与 E2E 验证 | 全量单测 58 passed；v1.10 E2E 56/56、v1.11 E2E 23/23；日志明文扫描 0 泄漏 | ✅ Done |
+| R-52 | GitHub repository & push | 私有仓库 `er6290650-pixel/browserkit`；`main` 跟踪 `origin/main` | ✅ Done |
+| R-53 | 本地非隐私偏好画像（Local non-private preference profile） | `browserkit/preferences.py`：Mozilla Places frecency 思路（`0.5 ** (age_days / half_life_days)`，默认 half-life 14d/window 30d）；只读 `data/logs/journal` + `data/logs/cli` 白名单字段；产出 `data/preferences.json`（`BK_PREF_PATH`）含 preferences/signals/suggestions/privacy/disclaimer；CLI `bk pref status\|show\|learn\|apply\|export\|reset`（`apply` 默认 dry-run，`--yes` 才写运行模式）；MCP `browser_preferences`；纯标准库、无网络/遥测；单测 6 项（共 58 passed） | ✅ Done |
 
-## 3. 非功能需求
+## 3. Non-functional Requirements / 非功能需求
 
-- **平台与依赖**：Python ≥ 3.10；绿色包面向 Windows 64 位，内嵌 Python 3.12.9；核心隐私库只用标准库（Windows DPAPI 用 ctypes）。
-- **磁盘策略**：开发仓与绿色包放 D 盘，避免占 C 盘；构建产物与本地数据 git-ignored。
-- **安全**：仓库不提交真实密钥/隐私库/登录态；`data/`、`config/runtime.json`、`dist/` 已忽略；PAT 用后建议撤销/轮换。
-- **可维护性**：薄壳包装已有能力，不重复造轮子；站点无关通用能力优先，不写站点特化；错误信息自带下一步建议。
-- **可观测性**：所有动作/回执/失败/拦截写本地 JSONL，便于 Agent 完成任务后复盘优化；日志脱敏永不落明文。
-- **资源预算**：每种模式有明确的快照/注入/日志/netlog/嗅探上限；会话空闲自动回收。
+- **Platform & dependencies / 平台与依赖**：Python ≥ 3.10；绿色包面向 Windows 64 位，内嵌 Python 3.12.9；核心隐私库只用标准库（Windows DPAPI 用 ctypes）。
+- **Disk policy / 磁盘策略**：开发仓与绿色包放 D 盘，避免占 C 盘；构建产物与本地数据 git-ignored。
+- **Security / 安全**：仓库不提交真实密钥/隐私库/登录态；`data/`、`config/runtime.json`、`dist/` 已忽略；临时 PAT 用后应撤销/轮换。
+- **Maintainability / 可维护性**：薄壳包装已有能力，不重复造轮子；站点无关通用能力优先，不写站点特化；错误信息自带下一步建议。
+- **Observability / 可观测性**：所有动作/回执/失败/拦截写本地 JSONL，便于 Agent 完成任务后复盘优化；日志脱敏永不落明文。
+- **Resource budget / 资源预算**：每种模式有明确的快照/注入/日志/netlog/嗅探上限；会话空闲自动回收。
 
-## 4. 明确暂不做 / 后续候选
+## 4. Deferred & Future Candidates / 明确暂不做或后续候选
 
-| 项 | 现状 | 说明 |
+| Item / 项 | Status / 现状 | Notes / 说明 |
 |---|---|---|
-| 反渗透策略（origin 绑定/TTL/一次性引用/会话密钥轮换/FPE 合成） | 🟡 占位 | 用户要求先保留占位符，后续单独测试再实现 |
-| nokk / Obscura 接入 | ⏳ 未接入 | Alpha 0.1.x，需要另行适配会话协议；当前主力仍是 Camoufox + Patchright |
-| 便携绿色包内嵌 Scrapling | ⏳ 未内嵌 | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
-| 独立 Web 控制台/官网页面 | ⏳ 未做 | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
-| GitHub 仓库公开 | ⏳ 待确认 | 当前为 private；切 public 前需确认 LICENSE/NOTICE/文档脱敏 |
+| Advanced leak-prevention policies（origin 绑定/TTL/一次性引用/会话密钥轮换/FPE 合成） | 🟡 Placeholder | 先保留占位符，后续单独测试再实现 |
+| nokk / Obscura 接入 | ⏳ Not integrated | Alpha 0.1.x，需要另行适配会话协议；当前主力仍是 Camoufox + Patchright |
+| 便携绿色包内嵌 Scrapling | ⏳ Not bundled | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
+| 独立 Web 控制台/官网页面 | ⏳ Planned | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
+| GitHub 仓库公开 | ⏳ Pending decision | 当前为 private；切 public 前需确认 LICENSE/NOTICE/文档脱敏 |
 
-## 5. 验收与测试索引
+## 5. Verification & Test Index / 验收与测试索引
 
-| 验证 | 结果 | 位置 |
+| Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| 单元测试全量 | 52 passed | `tests/unit/` |
-| 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
-| v1.11 隐私库 E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
-| 绿色包冒烟 | `--version`=1.11.0；`privacy status` 正常 | `dist/browserkit-lite-1.11.0.zip` |
-| 版本/同步 | D 仓提交 `cc54c60`；真身/release/绿色包已同步 | `git log -1` |
+| Full unit suite / 全量单测 | 58 passed（v1.12 新增 preferences 6 项） | `tests/unit/` |
+| Preference unit tests / 偏好画像单测 | 6 passed（白名单/不泄露/衰减/CLI 信号/dry-run/MCP） | `tests/unit/test_preferences.py` |
+| Privacy unit tests / 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
+| v1.11 privacy vault E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
+| Lite bundle smoke / 绿色包冒烟 | `--version`=1.12.0；`privacy status` 与 `pref status` 正常 | `dist/browserkit-lite-1.12.0.zip` |
+| Version & sync / 版本与同步 | D 仓提交记录见 `git log`；真身/release 已同步 | `git log -1` |
 
-## 6. 需求来源
+## 6. Sources / 需求来源
 
-- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、指纹自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘等。
+- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像等。
 - 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)。

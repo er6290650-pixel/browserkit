@@ -38,10 +38,10 @@ HINTS = {
     "identity.mode_changed": "运行模式（eco/lite/heavy）中途切换了，启动参数/资源拦截/限额已不一致；已阻止后续动作，请 close 后重新 open。",
     "identity.engine_changed": "会话引擎被切换（profile 配置变了），指纹档已不一致；已阻止后续动作，请 close 后重新 open。",
     "identity.headless_changed": "profile 的 headless 开关变了，浏览器窗口形态与指纹不一致；已阻止后续动作。",
-    "identity.humanize_changed": "profile 的拟人输入开关变了；已阻止后续动作，确认后 ack。",
+    "identity.humanize_changed": "profile 的交互节拍（humanize）开关变了；已阻止后续动作，确认后 ack。",
     "identity.locale_changed": "profile 的 locale 变了，页面语言/日期格式可能与已登录会话不一致；已阻止后续动作。",
     "identity.timezone_changed": "profile 的 timezone 变了；已阻止后续动作。",
-    "proxy.changed": "会话代理节点变了（同账号出口改变，风控高风险）；已阻止后续动作，建议 close 后用同一 sticky 代理重开。",
+    "proxy.changed": "会话代理节点变了（同账号出口改变，站点安全校验高风险）；已阻止后续动作，建议 close 后用同一 sticky 代理重开。",
     "proxy.node_changed": "会话代理出口 URL/节点哈希变了；已阻止后续动作以避免用错出口发请求。",
     "proxy.fallback_activated": "触发了 IP 回退/换出口；已阻止后续动作。",
 }

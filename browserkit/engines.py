@@ -245,7 +245,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         "--disable-features=PasswordManagerOnboarding,PasswordGeneration,AutofillServerCommunication",
     ]
     if locale:
-        # v1.6.1 反检测修复：不再用 Playwright 的 locale 参数（它只 override 主世界 navigator.language/languages，
+        # v1.6.1 环境一致性修复：不再用 Playwright 的 locale 参数（它只 override 主世界 navigator.language/languages，
         # 且把 navigator.languages 压成单元素数组，而 Web Worker 的 navigator.languages 仍是浏览器真实值，
         # 造成 are_you_a_bot 的 hasInconsistentWorkerValues / rebrowser 的 workerConsistency 命中）。
         # 改为把 Chrome 自身的语言（--lang / --accept-lang / intl.accept_languages）设成 profile locale，
@@ -266,7 +266,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     }
     if proxy_dict:
         kwargs["proxy"] = proxy_dict
-    # v1.6.1 反检测增强：有代理且 proxyd 记录过出口时区时，把 Chromium 的时区也对齐到出口地区
+    # v1.6.1 环境一致性增强：有代理且 proxyd 记录过出口时区时，把 Chromium 的时区也对齐到出口地区
     # （Playwright 的 timezone_id 走 CDP Emulation.setTimezoneOverride，实测主世界与 Web Worker 同时生效），
     # 避免「美国 IP + Asia/Shanghai 时区」这种高信号矛盾。Camoufox 由 geoip 自动处理。
     tz = cfg.get("timezone") or (proxy_entry or {}).get("timezone")

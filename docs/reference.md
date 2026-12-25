@@ -1,6 +1,6 @@
-# browserkit 参考手册（完整命令 / MCP 工具 / REST）
+# browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.11.0）
+工具根目录：`<repo>\`（当前版本 1.12.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -9,7 +9,7 @@
 | 分类 | 命令 |
 |---|---|
 | 会话 | `open [profile] [--url URL] [--engine camoufox\|chromium] [--headed\|--headless] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--no-snapshot]`、`close [-p] [--force]`（验证/提交/跳转中默认拒绝静默关闭）、`phase [-p]`、`sessions`、`status`、`serve [--port N] [--idle-ttl 秒]`、`stop` |
-| 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]`（命中反爬挑战页自动等待其通过，默认 12 秒、0=只探测）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用拟人拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000]`、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 绕开 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等反爬挑战页自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
+| 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]`（命中访问挑战页（challenge page）自动等待其通过，默认 12 秒、0=只探测）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用平滑拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000]`、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 避免 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等访问挑战页（challenge page）自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
 | 弹窗与观测 | `dialog [--mode accept\|dismiss] [--prompt-text TXT] [--clear]`、`downloads [--wait 秒]`、`netlog [--limit N] [--filter URL子串] [--resource-type document\|xhr\|fetch\|script\|image\|stylesheet...] [--clear]`、`cookies [get\|set NAME VALUE --url URL \| clear] [--url URL]... [--domain D] [--path P] [--http-only] [--secure]` |
 | 登录态 | `export-state [PATH]`、`import-state PATH`、`export-cookies [PATH] [--format netscape\|header]` |
 | 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
@@ -61,7 +61,7 @@ $bk = "bk"
 
 **登录态**：`browser_export_state{profile?,path?}`、`browser_import_state{path,profile?}`、`browser_export_cookies{profile?,path?,format?}`
 
-**信任 / 隐私引用库**：`browser_trust{action:show|list|on|off|set,hide?,reason?}`（v1.10）；`browser_privacy{action:list|status|add|remove|clear|inject,type?,value_env?,value?,fmt?,label?,ref?,target?,mode?,profile?}`（v1.11；`add` 建议传 `value_env` 而非明文 `value`；token 形如 `<bk:type:fmt:h=hash>`，真值只在 fill/type/cookies/fetch/download 运行时注入；反渗透策略仅占位；MCP 的 `clear` 直接清空，调用前需确认）。
+**信任 / 隐私引用库**：`browser_trust{action:show|list|on|off|set,hide?,reason?}`（v1.10）；`browser_privacy{action:list|status|add|remove|clear|inject,type?,value_env?,value?,fmt?,label?,ref?,target?,mode?,profile?}`（v1.11；`add` 建议传 `value_env` 而非明文 `value`；token 形如 `<bk:type:fmt:h=hash>`，真值只在 fill/type/cookies/fetch/download 运行时注入；高级泄露防护策略仅占位；MCP 的 `clear` 直接清空，调用前需确认）。
 
 **验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
 
@@ -106,7 +106,7 @@ MCP 客户端配置（通用）：
 | POST | `/shutdown` | 停止守护进程并关闭所有浏览器 |
 
 `action`：`goto / snapshot / click / hover / hold / drag / drag_to / fill / type / select / upload / dialog / downloads / netlog / cookies / press / scroll / wait / wait_clear / challenge / phase / text / eval / screenshot / tabs / back / forward / reload / export_state / import_state / export_cookies / captcha / info`
-（`goto` / `snapshot` 命中反爬/人机挑战页时返回额外带 `challenge{kind,title,url,markers}` 与 `hint`；`goto` 默认会先自动等最多 12 秒：通过则返回 `challenge_cleared:true, challenge_waited_s`，超时才带 `challenge`。`challenge` 只探测不等待，`wait_clear` 手动轮询等待，`eval` 语法错会自带指向 `--file` 的 `hint`）
+（`goto` / `snapshot` 命中访问验证页（challenge page）时返回额外带 `challenge{kind,title,url,markers}` 与 `hint`；`goto` 默认会先自动等最多 12 秒：通过则返回 `challenge_cleared:true, challenge_waited_s`，超时才带 `challenge`。`challenge` 只探测不等待，`wait_clear` 手动轮询等待，`eval` 语法错会自带指向 `--file` 的 `hint`）
 
 参数与 MCP 同名工具一致（如 `{"profile":"default","action":"click","target":"e3"}`、`{"profile":"default","action":"downloads","wait_seconds":10}`）。
 
@@ -151,6 +151,7 @@ MCP 客户端配置（通用）：
 | `data\exports\` | 导出的 storage_state JSON / cookies.txt |
 | `data\screenshots\` | 截图默认目录 |
 | `data\privacy_vault.json` | v1.11 隐私引用库（`BK_VAULT_PATH` 可覆盖；Windows 下 payload DPAPI 加密；不提供 reveal 给 LLM） |
+| `data\preferences.json` | v1.12 本地非隐私偏好画像（`BK_PREF_PATH` 可覆盖；仅聚合计数，本地运行、无遥测） |
 | `config\runtime.json` | v1.10 信任模式配置 `trust:{enabled,hide}`（默认不信任） |
 | `data\daemon.pid`、`data\logs\daemon.log` | 守护进程 pid 与日志 |
 
@@ -172,7 +173,7 @@ MCP 客户端配置（通用）：
 
 | 现象 | 处理 |
 |---|---|
-| `doctor` 里 `fpgen_model_ok=false` 或 Camoufox 报模型/指纹错误 | `.venv\Scripts\python.exe -W ignore tools\bootstrap_fpgen.py` |
+| `doctor` 里 `fpgen_model_ok=false` 或 Camoufox 报模型/环境参数错误 | `.venv\Scripts\python.exe -W ignore tools\bootstrap_fpgen.py` |
 | Chromium 引擎启动失败 | 确认本机有 Chrome/Edge，或 `.venv\Scripts\python.exe -m patchright install chromium` 后用 `profile set NAME --channel chromium` |
 | 守护进程异常 / 端口占用 | `bk.cmd stop`，或设环境变量 `BK_PORT` 换端口 |
 | `code: NOT_OPEN` / `SESSION_DEAD` | 先 `browser_open`（同 profile 重新打开即可，`/open` 会自动清理死句柄） |

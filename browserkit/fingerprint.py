@@ -2,7 +2,7 @@
 
 不是「伪造更多指纹」，而是回答：这个会话对外看起来是不是自洽的？
 检查项：webdriver、UA/platform/声明的 OS、locale/languages、时区、Client Hints、屏幕/硬件、WebGL、
-canvas 可读性；输出 score + pass/warn/fail 明细，方便 Agent 判断该不该继续访问高风控站点。
+canvas 可读性；输出 score + pass/warn/fail 明细，方便 Agent 判断该不该继续访问强校验站点。
 """
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
     if exp:
         plat_ok = _norm(platform) in exp["platform"]
         checks.append(_check("platform", "pass" if plat_ok else "fail", f"os={os_name} -> {sorted(exp['platform'])}",
-                             platform, "navigator.platform 与 profile.os 不一致，风控极易命中。"))
+                             platform, "navigator.platform 与 profile.os 不一致，容易触发站点安全校验。"))
         ua_ok = any(tok in _norm(ua) for tok in exp["ua"])
         checks.append(_check("ua_os", "pass" if ua_ok else "fail", f"UA 含 {exp['ua']} 之一", ua[:160],
                              "UA 声明的系统与 profile.os 不一致。"))
@@ -152,7 +152,7 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
     if engine_kind == "chromium":
         if not ua_data:
             checks.append(_check("client_hints", "warn", "navigator.userAgentData 存在", None,
-                                 "Chromium 缺少 Client Hints，老站点/反爬可能视为异常；检查 Chrome 版本/无痕设置。"))
+                                 "Chromium 缺少 Client Hints，部分站点访问校验可能视为异常；检查 Chrome 版本/无痕设置。"))
         else:
             brands = " ".join(str(b.get("brand") or "") for b in (ua_data.get("brands") or []))
             ch_ok = ("chromium" in brands.lower()) or ("chrome" in brands.lower())
@@ -185,10 +185,10 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
     webgl = s.get("webgl")
     if blocking and not webgl:
         checks.append(_check("webgl", "pass", "eco 已禁用 WebGL", None,
-                             "eco 模式主动关闭 WebGL：普通自动化没问题，高风控站点建议切 lite/heavy。"))
+                             "eco 模式主动关闭 WebGL：普通自动化没问题，强校验站点建议切 lite/heavy。"))
     elif not webgl:
         checks.append(_check("webgl", "warn", "可用", None,
-                             "WebGL 不可用：无头/禁用 GPU 时常见，高风控站点可能扣分。"))
+                             "WebGL 不可用：无头/禁用 GPU 时常见，强校验站点可能扣分。"))
     else:
         rend = str(webgl.get("renderer") or "")
         soft = any(t in rend.lower() for t in ("swiftshader", "llvmpipe", "software", "basic render"))
@@ -232,5 +232,5 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
             "page": s.get("page"),
         },
         "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "hint": ("指纹自洽" if not fails else "发现硬伤：先关闭会话重开干净 profile，确认引擎/OS/locale/时区一致后再访问高风控站点。"),
+        "hint": ("环境配置自洽" if not fails else "发现硬伤：先关闭会话重开干净 profile，确认引擎/OS/locale/时区一致后再访问强校验站点。"),
     }

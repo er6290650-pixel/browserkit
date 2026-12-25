@@ -1,4 +1,4 @@
-"""v1.11 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
+"""v1.12 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
 
 默认（--embed-python）：
   bundle/ 内嵌 Windows 嵌入式 Python 3.12 + patchright/greenlet/requests/puremagic/libmagic
@@ -95,7 +95,7 @@ bk.cmd close -p default
 ```
 
 - 需要本机至少有 Chrome 或 Edge（默认自动探测，`bk doctor` 会显示 `chrome_exe` / `edge_exe`）。
-- 若想恢复满配/高风控模式：`bk.cmd mode set heavy`（本包没有 Camoufox 内核，heavy 下请用 `--engine chromium`，例如 `bk.cmd open chrome --url ... --engine chromium`，或单独安装 Camoufox）。
+- 若想恢复满配/强校验模式：`bk.cmd mode set heavy`（本包没有 Camoufox 内核，heavy 下请用 `--engine chromium`，例如 `bk.cmd open chrome --url ... --engine chromium`，或单独安装 Camoufox）。
 - 想更省资源：`bk.cmd mode set eco`（Chromium 无头 + 禁图片/媒体/字体 + 小快照 + 轻日志）。
 - 数据/配置/日志都写在包目录的 `data/`、`config/` 下，整个文件夹可整体拷走；删除即卸载。
 
@@ -136,9 +136,22 @@ bk.cmd privacy inject "<bk:api_key:sk-***:h=...>" -p default --target "#api-key"
 bk.cmd privacy status
 ```
 
-仅避免 LLM 看见明文，不是反渗透系统；origin 绑定/TTL/一次性引用等仅保留占位钩子。
+仅避免 LLM 看见明文，不构成完整的高级泄露防护系统；origin 绑定/TTL/一次性引用等仅保留占位钩子。
 
-## 指纹自检
+## 本地偏好画像（v1.12）
+
+纯本地、非隐私：只读取 browserkit 自己日志里的白名单使用信号（动作/耗时/成败/引擎/模式/下载类型/格式/时段），不联网无遥测，不保存 URL/正文/参数/Cookie/凭据；只输出聚合计数与可解释建议。仅用于用户本人调整自己的偏好，详见 LITE 内免责声明与 `SECURITY.md`。
+
+```bat
+bk.cmd pref learn
+bk.cmd pref show --no-signals
+bk.cmd pref apply
+bk.cmd pref status
+```
+
+`pref apply` 默认 dry-run，确认加 `--yes`（仅修改运行模式）；`pref export --out FILE` / `pref reset --yes` 可导出或删除。
+
+## 环境一致性自检
 
 ```bat
 bk.cmd fp check -p default

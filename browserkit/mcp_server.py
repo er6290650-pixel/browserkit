@@ -8,7 +8,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, modes, paths, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, modes, paths, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -16,24 +16,24 @@ I = {"type": "integer"}
 
 TOOLS = [
     {"name": "browser_open",
-     "description": "打开（或复用）一个指纹浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/指纹都保存在该 profile 下）。engine: camoufox(Firefox 引擎级指纹伪装+拟人，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填代理池 id、代理 URL 或 direct 直连；不填则按代理池轮换策略自动分配。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
+     "description": "打开（或复用）一个受管浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/环境配置都保存在该 profile 下）。engine: camoufox(Firefox 引擎级环境参数 + 交互节拍，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填代理池 id、代理 URL 或 direct 直连；不填则按代理池轮换策略自动分配。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
      "inputSchema": {"type": "object", "properties": {
          "profile": S, "url": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]},
          "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]}}}},
     {"name": "browser_close",
-     "description": "关闭会话（浏览器进程退出，登录态与指纹档案保留在 profile 目录中，下次 open 自动恢复）。默认带阶段保护：页面在反爬挑战/验证码/提交中/跳转中会拒绝静默关闭并返回 code=SESSION_PENDING、phase_state 与 next_action；确认要立即关闭时传 force=true。",
+     "description": "关闭会话（浏览器进程退出，登录态与环境配置档案保留在 profile 目录中，下次 open 自动恢复）。默认带阶段保护：页面在访问验证/验证码/提交中/跳转中会拒绝静默关闭并返回 code=SESSION_PENDING、phase_state 与 next_action；确认要立即关闭时传 force=true。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "force": B}}},
     {"name": "browser_sessions",
      "description": "列出当前守护进程里所有活动会话。",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "browser_goto",
-     "description": "在当前页面打开网址。命中反爬/人机挑战页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
+     "description": "在当前页面打开网址。命中访问验证页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
      "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}}, "required": ["url"]}},
     {"name": "browser_snapshot",
      "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B}}},
     {"name": "browser_click",
-     "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走拟人鼠标轨迹，Camoufox 由驱动层拟人。",
+     "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走平滑鼠标轨迹，Camoufox 由驱动层自然节拍处理。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "button": S, "click_count": I}, "required": ["target"]}},
     {"name": "browser_hover",
      "description": "悬停到元素上（触发 hover 菜单、下拉浮层、tooltip）。",
@@ -44,7 +44,7 @@ TOOLS = [
                                                      "button": {"type": "string", "enum": ["left", "right", "middle"]},
                                                      "jitter": B}, "required": ["target"]}},
     {"name": "browser_drag",
-     "description": "通用拖拽（drag / drag_to）：把源元素拖到目标元素（to_target）、页面坐标（to_x/to_y）或相对偏移（dx/dy）。使用页面坐标系与拟人轨迹，适用于滑块、拼图、拖拽排序等任意站点；to_target 可直接用快照 ref/CSS。",
+     "description": "通用拖拽（drag / drag_to）：把源元素拖到目标元素（to_target）、页面坐标（to_x/to_y）或相对偏移（dx/dy）。使用页面坐标系与平滑轨迹，适用于滑块、拼图、拖拽排序等任意站点；to_target 可直接用快照 ref/CSS。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "target": S, "to_target": S,
                                                      "to_x": {"type": "number"}, "to_y": {"type": "number"},
                                                      "dx": {"type": "number"}, "dy": {"type": "number"},
@@ -64,13 +64,13 @@ TOOLS = [
      "description": "直接填充输入框（清空后赋值，速度快，适合长文本/验证码；模拟程度低）。",
      "inputSchema": {"type": "object", "properties": {"target": S, "value": S, "profile": S}, "required": ["target", "value"]}},
     {"name": "browser_type",
-     "description": "拟人逐字输入：先点击聚焦，再按真人节奏逐字符敲入（含随机停顿）。",
+     "description": "逐字节奏输入：先点击聚焦，再按真人节奏逐字符敲入（含随机停顿）。",
      "inputSchema": {"type": "object", "properties": {"target": S, "text": S, "profile": S}, "required": ["target", "text"]}},
     {"name": "browser_press",
      "description": "按键，例如 Enter、Tab、Escape、Control+A。",
      "inputSchema": {"type": "object", "properties": {"key": S, "profile": S}, "required": ["key"]}},
     {"name": "browser_scroll",
-     "description": "拟人滚动页面。direction: down/up，amount: 像素，默认 600。",
+     "description": "平滑滚动页面。direction: down/up，amount: 像素，默认 600。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "direction": {"type": "string", "enum": ["down", "up"]}, "amount": I}}},
     {"name": "browser_wait",
      "description": "等待：给 selector 等元素可见；给 text 等文本出现；都不给则等待 seconds 秒（默认 1）。",
@@ -99,7 +99,7 @@ TOOLS = [
      "description": "在页面上下文执行 JavaScript 表达式并返回结果（如 () => document.cookie）。脚本返回 Promise 时会被等待；需要多步/异步取数时可先写入 window.__tmp 再单独读取。",
      "inputSchema": {"type": "object", "properties": {"script": S, "profile": S}, "required": ["script"]}},
     {"name": "browser_wait_clear",
-     "description": "等待反爬/人机挑战页（Cloudflare 盾、浏览器检查等）自动通过：轮询页面直到离开挑战态或超时。超时返回 cleared=false 并建议新建干净 profile 重开（不要在同一个 profile 上循环刷新重试）。goto/snapshot 返回里带 challenge 字段时调用它。",
+     "description": "等待访问验证页（Cloudflare 盾、浏览器检查等）自动通过：轮询页面直到离开挑战态或超时。超时返回 cleared=false 并建议新建干净 profile 重开（不要在同一个 profile 上循环刷新重试）。goto/snapshot 返回里带 challenge 字段时调用它。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "timeout": {"type": "number"}, "interval": {"type": "number"}}}},
     {"name": "browser_screenshot",
      "description": "截图保存为 PNG，返回文件路径。不传 path 则存到 data/screenshots。",
@@ -108,7 +108,7 @@ TOOLS = [
      "description": "标签页管理：action=list/new/switch/close；new 可带 url，switch/close 用 index。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": I, "url": S}}},
     {"name": "browser_captcha",
-     "description": "验证码处理（打码池：超级鹰免费 + YesCaptcha）：action=scan 检测当前页面验证码（不扣点）；action=solve 调 YesCaptcha 拿 token 并写入 g-recaptcha-response/h-captcha-response/cf-turnstile-response 及 data-callback（支持 reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile，Cloudflare 5 秒盾返回 cf_clearance cookies）；action=image 对图片元素截图识别英数字（可 fill_target 填入；provider=auto 默认先试超级鹰永久免费接口，失败/限频自动回退 YesCaptcha）。type 可覆盖自动检测（auto/recaptcha_v2/recaptcha_v3/hcaptcha/turnstile/cloudflare）；provider（auto/chaojiying/yescaptcha）；kind（8 中英数/6 计算题/9 图块定位）；sitekey/url 可覆盖；cloudflare 需 proxy 公网代理。",
+     "description": "验证码处理（验证码辅助服务：超级鹰免费 + YesCaptcha）：action=scan 检测当前页面验证码（不扣点）；action=solve 调 YesCaptcha 拿 token 并写入 g-recaptcha-response/h-captcha-response/cf-turnstile-response 及 data-callback（支持 reCAPTCHA v2/v3/企业版、hCaptcha、Turnstile，Cloudflare 5 秒盾返回 cf_clearance cookies）；action=image 对图片元素截图识别英数字（可 fill_target 填入；provider=auto 默认先试超级鹰永久免费接口，失败/限频自动回退 YesCaptcha）。type 可覆盖自动检测（auto/recaptcha_v2/recaptcha_v3/hcaptcha/turnstile/cloudflare）；provider（auto/chaojiying/yescaptcha）；kind（8 中英数/6 计算题/9 图块定位）；sitekey/url 可覆盖；cloudflare 需 proxy 公网代理。",
      "inputSchema": {"type": "object", "properties": {
          "profile": S, "action": {"type": "string", "enum": ["scan", "solve", "image"]},
          "type": {"type": "string", "enum": ["auto", "recaptcha_v2", "recaptcha_v2_enterprise", "recaptcha_v3", "recaptcha_v3_enterprise", "hcaptcha", "turnstile", "cloudflare"]},
@@ -168,7 +168,7 @@ TOOLS = [
     {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
      "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
     {"name": "browser_fingerprint",
-     "description": "指纹一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。高风控站点操作前建议跑一次。",
+     "description": "环境一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。强校验站点操作前建议跑一次。",
      "inputSchema": {"type": "object", "properties": {"profile": S}}},
     {"name": "browser_mode",
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
@@ -186,7 +186,13 @@ TOOLS = [
          "action": {"type": "string", "enum": ["list", "status", "add", "remove", "clear", "inject"]},
          "type": S, "value_env": S, "value": S, "fmt": S, "label": S,
          "ref": S, "target": S, "mode": {"type": "string", "enum": ["fill", "type"]}, "profile": S}}},
-    {"name": "doctor", "description": "环境自检：引擎、内核、指纹模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "browser_preferences",
+     "description": "本地偏好画像（v1.12，不联网/无遥测）：只扫描本地操作日志白名单非隐私字段（动作、时间、引擎、运行模式、下载 mode/format、成功/失败），学习个人使用偏好并给建议。绝不读取/保存 URL、页面内容、输入值、Cookie、凭据、文件名或错误原文。action=status(默认)/show/learn/apply/export/reset；apply 默认 dry-run，需 yes=true 才写入运行模式。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "show", "learn", "apply", "export", "reset"]},
+         "refresh": B, "include_signals": B, "yes": B, "mode": {"type": "string", "enum": ["eco", "lite", "heavy"]},
+         "half_life_days": {"type": "number"}, "window_days": {"type": "number"}, "out": S}}},
+    {"name": "doctor", "description": "环境自检：引擎、内核、环境参数模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
 
@@ -403,6 +409,29 @@ def call_tool(name, args):
             return {"ok": False, "code": e.code, "error": e.message}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if name == "browser_preferences":
+        act = args.get("action") or "status"
+        try:
+            if act == "learn":
+                doc = preferences.learn(half_life_days=args.get("half_life_days") or preferences.DEFAULT_HALF_LIFE_DAYS,
+                                        window_days=args.get("window_days") or preferences.DEFAULT_WINDOW_DAYS)
+                doc.update({"ok": True, "local_only": True, "path": str(preferences.pref_path()),
+                            "hint": "本地偏好画像已更新；不联网、不含隐私原文；应用模式建议前先 dry-run。"})
+                return doc
+            if act == "show":
+                inc = args.get("include_signals")
+                return preferences.show(refresh=bool(args.get("refresh")),
+                                        include_signals=True if inc is None else bool(inc))
+            if act == "apply":
+                return preferences.apply(mode=args.get("mode"), yes=bool(args.get("yes")))
+            if act == "export":
+                return preferences.export(args.get("out"))
+            if act == "reset":
+                return preferences.reset(yes=bool(args.get("yes")))
+            return preferences.status()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}",
+                    "hint": "browser_preferences action=status/learn 重试；数据仅在本机 data/preferences.json"}
     if name == "doctor":
         from .cli import _doctor
         return _doctor()
@@ -450,7 +479,7 @@ def serve():
                 targs = params.get("arguments") or {}
                 try:
                     data = call_tool(tname, targs)
-                    if isinstance(data, dict) and tname not in ("browser_trust", "browser_privacy"):
+                    if isinstance(data, dict) and tname not in ("browser_trust", "browser_privacy", "browser_preferences"):
                         data = privacy.apply_action_result(data, action=str(tname), params=targs)
                     is_err = isinstance(data, dict) and data.get("ok") is False
                 except Exception as e:  # noqa: BLE001

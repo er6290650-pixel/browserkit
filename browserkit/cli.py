@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, modes, paths, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, modes, paths, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -208,7 +208,7 @@ def _cmd_logs(args):
 def build_parser():
     ap = argparse.ArgumentParser(
         prog="bk",
-        description="browserkit —— 指纹浏览器 Agent 工具包：Camoufox(指纹伪装+拟人) + Patchright(Chromium) + 代理池轮换 + 登录态导出导入 + CLI/REST/MCP",
+        description="browserkit —— 面向 AI Agent 的受管浏览器自动化工具包：Camoufox（环境一致性 + 交互节拍）+ Patchright（Chromium）+ 代理池轮换 + 登录态导出导入 + CLI/REST/MCP",
     )
     ap.add_argument("--version", action="version", version=f"browserkit {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -236,12 +236,12 @@ def build_parser():
     sub.add_parser("stop", help="停止守护进程并关闭所有浏览器")
 
     # --- 页面动作 ---
-    p = _add_profile_opt(sub.add_parser("goto", help="打开网址（命中反爬/人机挑战页时自动等待其通过，默认最多 12 秒）"))
+    p = _add_profile_opt(sub.add_parser("goto", help="打开网址（命中访问验证页时自动等待其通过，默认最多 12 秒）"))
     p.add_argument("url")
     p.add_argument("--wait-until", default="domcontentloaded", choices=["commit", "domcontentloaded", "load", "networkidle"])
     p.add_argument("--timeout", type=int, default=45000)
     p.add_argument("--challenge-wait", dest="challenge_wait", type=float, default=12.0,
-                   help="命中反爬挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
+                   help="命中访问挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
 
     # --- v1.9 运行模式 + 指纹自检 ---
     mp = sub.add_parser("mode", help="运行模式：eco(边缘节能) / lite(绿色轻量) / heavy(重型满配)")
@@ -265,7 +265,7 @@ def build_parser():
     pp = sub.add_parser("privacy", help="隐私引用库：不信任时给 LLM 看「格式头+加盐哈希」，真值只在运行时注入")
     pps = pp.add_subparsers(dest="privacy_cmd")
     pps.add_parser("list", help="列出引用 token 与格式头（默认不显示原值）")
-    pps.add_parser("status", help="查看隐私库状态与反渗透占位钩子")
+    pps.add_parser("status", help="查看隐私库状态与高级泄露防护占位钩子")
     pa = pps.add_parser("add", help="把一个隐私值加入隐私库（建议用 --value-env / --value-file / --value-stdin）")
     pa.add_argument("--type", default="secret", help="类型，如 api_key / password / email / cookie / personal（默认 secret）")
     pa.add_argument("--value-env", default=None, help="从环境变量读取原值（推荐，命令行不留明文）")
@@ -278,11 +278,30 @@ def build_parser():
     pi = pps.add_parser("inject", help="显式调用隐私库：把引用运行时注入到 fill/type 目标（不回显原值）")
     pi.add_argument("ref", help="完整 <bk:...> 引用或 hash")
     pi.add_argument("--target", required=True, help="目标元素 ref / CSS / text= / role=")
-    pi.add_argument("--mode", choices=["fill", "type"], default="fill", help="注入方式：fill（默认）/ type（拟人输入）")
+    pi.add_argument("--mode", choices=["fill", "type"], default="fill", help="注入方式：fill（默认）/ type（逐字节奏输入）")
     _add_profile_opt(pi)
     pc = pps.add_parser("clear", help="清空隐私库（需 --yes）")
     pc.add_argument("--yes", action="store_true", help="确认清空")
-    fp = sub.add_parser("fingerprint", aliases=["fp"], help="指纹一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
+    # v1.12 本地偏好画像：只读本地日志白名单字段，不联网/不采集隐私
+    pf = sub.add_parser("pref", aliases=["prefs"], help="本地偏好画像：从本地日志学习非隐私偏好（不联网，仅自己使用）")
+    pfs = pf.add_subparsers(dest="pref_cmd")
+    pfs.add_parser("status", help="查看本地偏好画像状态与免责声明（默认）")
+    pfs_show = pfs.add_parser("show", help="查看本地偏好画像与建议（无画像时自动学习）")
+    pfs_show.add_argument("--refresh", action="store_true", help="重新扫描本地日志后再展示")
+    pfs_show.add_argument("--no-signals", action="store_true", help="不输出原始加权信号，只看偏好与建议")
+    pfs_learn = pfs.add_parser("learn", help="扫描本地操作日志，生成/刷新非隐私偏好画像")
+    pfs_learn.add_argument("--half-life", type=float, default=preferences.DEFAULT_HALF_LIFE_DAYS, help="frecency 半衰期（天，默认 14）")
+    pfs_learn.add_argument("--window-days", type=float, default=preferences.DEFAULT_WINDOW_DAYS, help="统计窗口（天，默认 30）")
+    pfs_learn.add_argument("--max-entries", type=int, default=preferences.DEFAULT_MAX_ENTRIES, help="最多扫描日志条数（默认 20000）")
+    pfs_apply = pfs.add_parser("apply", help="按高置信偏好调整运行模式（默认 dry-run，加 --yes 才写入）")
+    pfs_apply.add_argument("--mode", choices=list(modes.MODE_ORDER), default=None, help="显式指定要应用的运行模式")
+    pfs_apply.add_argument("--yes", action="store_true", help="确认写入 config/runtime.json（仅修改运行模式）")
+    pfs_export = pfs.add_parser("export", help="导出本地偏好画像 JSON（聚合计数，无隐私原文）")
+    pfs_export.add_argument("--out", default=None, help="输出文件（默认 data/exports/preferences-时间.json）")
+    pfs_reset = pfs.add_parser("reset", help="删除本地偏好画像文件（需 --yes）")
+    pfs_reset.add_argument("--yes", action="store_true", help="确认删除 preferences.json")
+
+    fp = sub.add_parser("fingerprint", aliases=["fp"], help="环境一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
     _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
     _add_profile_opt(fps.add_parser("show", help="同 check"))
@@ -339,25 +358,25 @@ def build_parser():
     p.add_argument("target")
     p.add_argument("value")
 
-    p = _add_profile_opt(sub.add_parser("type", help="拟人逐字输入（慢但像真人）"))
+    p = _add_profile_opt(sub.add_parser("type", help="逐字节奏输入（较慢，适合登录/安全校验步骤）"))
     p.add_argument("target")
     p.add_argument("text")
 
     p = _add_profile_opt(sub.add_parser("press", help="按键，如 Enter / Control+A"))
     p.add_argument("key")
 
-    p = _add_profile_opt(sub.add_parser("scroll", help="拟人滚动"))
+    p = _add_profile_opt(sub.add_parser("scroll", help="平滑滚动"))
     p.add_argument("--direction", default="down", choices=["down", "up"])
     p.add_argument("--amount", type=int, default=600)
 
     p = _add_profile_opt(sub.add_parser("text", help="读取页面正文文本"))
     p.add_argument("--max-chars", type=int, default=8000)
 
-    p = _add_profile_opt(sub.add_parser("eval", help="执行 JS 表达式；脚本含括号/竖线等特殊字符时用 --file 或 - 从 stdin 读，绕开 Windows 命令行转义"))
+    p = _add_profile_opt(sub.add_parser("eval", help="执行 JS 表达式；脚本含括号/竖线等特殊字符时用 --file 或 - 从 stdin 读，避免 Windows 命令行转义"))
     p.add_argument("script", nargs="?", help="JS 表达式（与 --file 二选一）")
     p.add_argument("--file", "-f", dest="script_file", help="从 UTF-8 文件读取 JS 脚本；'-' 表示从标准输入读")
 
-    p = _add_profile_opt(sub.add_parser("wait-clear", help="等待反爬/人机挑战页（Cloudflare 盾等）自动通过；超时会建议换新 profile"))
+    p = _add_profile_opt(sub.add_parser("wait-clear", help="等待访问验证页（Cloudflare 盾等）自动通过；超时会建议换新 profile"))
     p.add_argument("--timeout", type=float, default=25, help="最长等待秒数（默认 25，上限 120）")
     p.add_argument("--interval", type=float, default=2.0, help="轮询间隔秒数（默认 2）")
 
@@ -404,13 +423,13 @@ def build_parser():
     p.add_argument("--http-only", action="store_true", default=None)
     p.add_argument("--secure", action="store_true", default=None)
 
-    # --- 验证码（打码池：超级鹰免费 + YesCaptcha） ---
-    p = _add_profile_opt(sub.add_parser("captcha", help="验证码打码池：scan 检测（不扣点）/ solve 出 token 并注入（YesCaptcha）/ image 图片识别并可选填入（默认先试超级鹰免费接口，失败回退 YesCaptcha）"))
+    # --- 验证码（验证码辅助服务：超级鹰免费 + YesCaptcha） ---
+    p = _add_profile_opt(sub.add_parser("captcha", help="验证码辅助服务：scan 检测（不扣点）/ solve 出 token 并注入（YesCaptcha）/ image 图片识别并可选填入（默认先试超级鹰免费接口，失败回退 YesCaptcha）"))
     p.add_argument("action", nargs="?", default="scan", choices=["scan", "solve", "image"])
     p.add_argument("--type", dest="captcha_type", default="auto",
                    choices=["auto", "recaptcha_v2", "recaptcha_v2_enterprise", "recaptcha_v3", "recaptcha_v3_enterprise", "hcaptcha", "turnstile", "cloudflare"])
     p.add_argument("--provider", default="auto", choices=["auto", "chaojiying", "yescaptcha"],
-                   help="打码池选择：auto（默认，image 先试超级鹰免费再回退 YesCaptcha）/ chaojiying（只用超级鹰免费）/ yescaptcha（只用 YesCaptcha）")
+                   help="验证码辅助服务选择：auto（默认，image 先试超级鹰免费再回退 YesCaptcha）/ chaojiying（只用超级鹰免费）/ yescaptcha（只用 YesCaptcha）")
     p.add_argument("--kind", default="8", choices=["8", "6", "9"],
                    help="超级鹰免费接口类型：8 中英数（默认）/ 6 计算题 / 9 字块图形块定位")
     p.add_argument("--sitekey")
@@ -599,13 +618,13 @@ def main(argv=None):
     global _CLI_LOG_CTX, _CLI_LOGGED
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
-    if cmd not in ("serve", "mcp", "logs"):
+    if cmd not in ("serve", "mcp", "logs", "pref", "prefs"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
                 cli_profile = "default"
         else:
-            cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode", "trust")
+            cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode", "trust", "pref", "prefs")
                            else (p if cmd == "fetch" else None))
         _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
                         "cmd": cmd, "t0": time.time(), "skip": False}
@@ -745,6 +764,30 @@ def main(argv=None):
                             "hint": "bk privacy list 查看可用引用；bk privacy status 查看库状态。"}, 1)
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "error": f"{type(e).__name__}: {e}"}, 1)
+        if cmd in ("pref", "prefs"):
+            scmd = getattr(args, "pref_cmd", None) or "status"
+            try:
+                if scmd == "learn":
+                    doc = preferences.learn(half_life_days=args.half_life, window_days=args.window_days,
+                                            max_entries=args.max_entries)
+                    doc.update({"ok": True, "local_only": True, "path": str(preferences.pref_path()),
+                                "hint": "已更新本地偏好画像；查看 bk pref show，应用模式建议 bk pref apply --yes（默认 dry-run）"})
+                    return out(doc)
+                if scmd == "show":
+                    return out(preferences.show(refresh=args.refresh, include_signals=not args.no_signals))
+                if scmd == "apply":
+                    res = preferences.apply(mode=args.mode, yes=args.yes)
+                    return out(res, 0 if res.get("ok") else 1)
+                if scmd == "export":
+                    res = preferences.export(args.out)
+                    return out(res, 0 if res.get("ok") else 1)
+                if scmd == "reset":
+                    res = preferences.reset(yes=args.yes)
+                    return out(res, 0 if res.get("ok") else 1)
+                return out(preferences.status())
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk pref status / bk pref learn 重试；数据仅在本机 data/preferences.json"}, 1)
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
             res = client.api_action(p, "fingerprint")
@@ -937,7 +980,7 @@ def main(argv=None):
                     http_only=args.http_only, secure=args.secure))
             return out(client.api_action(p, "cookies", cookie_action="clear"))
 
-        # --- 验证码（打码池） ---
+        # --- 验证码（验证码辅助服务） ---
         if cmd == "captcha":
             return out(client.api_action(
                 p, "captcha", action_kind=args.action, captcha_type=args.captcha_type, sitekey=args.sitekey,

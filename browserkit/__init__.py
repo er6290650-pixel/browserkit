@@ -1,3 +1,6 @@
-"""browserkit —— 指纹浏览器 Agent 工具包（Camoufox/Camoucat + Patchright 整合）。"""
+"""browserkit — managed browser automation & access toolkit for AI agents (Camoufox/Camoucat + Patchright).
 
-__version__ = "1.11.0"
+browserkit —— 面向 AI Agent 的受管浏览器自动化与访问工具包（Camoufox/Camoucat + Patchright 整合）。
+"""
+
+__version__ = "1.12.0"

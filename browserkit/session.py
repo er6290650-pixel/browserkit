@@ -21,7 +21,7 @@ _NET_MAX = 1000
 _NET_INDEX_MAX = 3000
 _DIALOG_MAX = 50
 
-# 通用反爬/人机挑战页特征（站点无关）：Cloudflare 盾、浏览器检查、人机验证页
+# 通用访问验证页特征（站点无关）：Cloudflare 盾、浏览器检查、人机验证页
 _CHALLENGE_TITLE_HINTS = (
     "just a moment", "just a second", "checking your browser", "verify you are human",
     "attention required", "security check", "human verification",
@@ -30,7 +30,7 @@ _CHALLENGE_TITLE_HINTS = (
 _CHALLENGE_URL_HINTS = ("/cdn-cgi/challenge-platform", "challenges.cloudflare.com", "__cf_chl")
 CHALLENGE_DOM_SEL = ('iframe[src*="challenges.cloudflare.com"], #challenge-form, #cf-challenge-running, '
                      '#challenge-running, #challenge-stage, .cf-turnstile, [id*="cf-chl"]')
-_CHALLENGE_HINT = ("页面疑似/仍停在反爬/人机挑战页：可先用 bk wait-clear -p <profile> --timeout 25 等它自动通过（不要盲目循环刷新）；"
+_CHALLENGE_HINT = ("页面疑似/仍停在访问验证页：可先用 bk wait-clear -p <profile> --timeout 25 等它自动通过（不要盲目循环刷新）；"
                    "≤20 秒仍未通过时不要在同一个 profile 上继续重试，直接新建一个干净 profile 重新 open（新身份通常 10 秒左右自动通过，之后需重新登录一次）。")
 
 # 会话阶段探测：只读取页面状态，不操作页面、不扣点。用于 close 前保护，避免把验证/提交/跳转中的会话静默关掉。
@@ -1195,12 +1195,12 @@ class Session:
         return await self._finalize_nav(res, challenge_wait)
 
     async def _finalize_nav(self, res, challenge_wait=12.0):
-        """导航收尾（v1.6.3）：先做反爬挑战页等待（core），再挂验证码告警/自动处理（captcha_alert）。"""
+        """导航收尾（v1.6.3）：先做访问挑战页等待（core），再挂验证码告警/自动处理（captcha_alert）。"""
         res = await self._finalize_nav_core(res, challenge_wait)
         return await self._attach_captcha_alert(res)
 
     async def _finalize_nav_core(self, res, challenge_wait=12.0):
-        """导航收尾：探测反爬/人机挑战页。命中且允许自动等待时，内部等它自动放行（默认最多 12 秒），
+        """导航收尾：探测访问验证页。命中且允许自动等待时，内部等它自动放行（默认最多 12 秒），
         通过则去掉 challenge 字段并补 challenge_cleared/challenge_waited_s；超时则保留 challenge + hint（建议换新 profile）。
         challenge_wait<=0 时只探测不等待。"""
         ch = await self.challenge_probe()
@@ -1225,7 +1225,7 @@ class Session:
         if wc.get("cleared"):
             res["url"] = self.page.url
             res["title"] = await self._safe_title()
-            res["note"] = f"页面曾停在反爬/人机挑战页，已自动等待 {wc.get('waited_s', 0)}s 后通过"
+            res["note"] = f"页面曾停在访问验证页，已自动等待 {wc.get('waited_s', 0)}s 后通过"
             return res
         res["challenge"] = wc.get("challenge") or ch
         res["hint"] = wc.get("hint") or _CHALLENGE_HINT
@@ -1374,7 +1374,7 @@ class Session:
         if self.engine_kind == "chromium":
             await humanize.human_type(self.page, str(text))
         else:
-            # Camoufox 驱动层拟人：逐字符事件
+            # Camoufox 驱动层自然节拍：逐字符事件
             await loc.press_sequentially(str(text), timeout=max(int(timeout), 30000))
         res = {"ok": True, "typed": len(str(text)), "target": str(target)}
         if adapt:
@@ -1407,7 +1407,7 @@ class Session:
     async def drag(self, target=None, to_target=None, *, to_x=None, to_y=None,
                    from_x=None, from_y=None, dx=None, dy=None, steps=None,
                    duration_ms=None, button="left", jitter=True, timeout=15000):
-        """通用拖拽：源元素/坐标 → 目标元素/坐标/偏移（页面坐标系 + 拟人轨迹）。"""
+        """通用拖拽：源元素/坐标 → 目标元素/坐标/偏移（页面坐标系 + 平滑轨迹）。"""
         src_loc = self._resolve(target) if target else None
         dst_loc = self._resolve(to_target) if to_target else None
         src_pt = (from_x, from_y) if (from_x is not None and from_y is not None) else None
@@ -1456,7 +1456,7 @@ class Session:
 
     async def scroll(self, direction="down", amount=600):
         dy = abs(int(amount)) * (1 if str(direction).lower() != "up" else -1)
-        # 惯性分段滚动 + 阅读停顿（Chromium/Camoufox 都走统一拟人实现）
+        # 惯性分段滚动 + 阅读停顿（Chromium/Camoufox 都走统一交互节拍实现）
         await humanize.human_scroll(self.page, dy)
         await asyncio.sleep(0.3)
         pos = await self.page.evaluate("() => ({x: Math.round(window.scrollX), y: Math.round(window.scrollY)})")
@@ -1474,7 +1474,7 @@ class Session:
         return {"ok": True, "waited_seconds": sec}
 
     async def challenge_probe(self):
-        """检测当前页面是否停在反爬/人机挑战页（Cloudflare 盾、浏览器检查等）。只读，不扣点、不操作页面。
+        """检测当前页面是否停在访问验证页（Cloudflare 盾、浏览器检查等）。只读，不扣点、不操作页面。
         返回 None 表示未检测到；否则返回 {kind, title, url, markers}。"""
         try:
             url = self.page.url or ""
@@ -1537,8 +1537,8 @@ class Session:
                 True, "challenge", "anti_bot_challenge",
                 {"markers": ch.get("markers") or [], "kind": ch.get("kind")},
                 {"action": "wait_clear", "params": {"timeout": 25},
-                 "why": "页面正停在反爬挑战页，等待自动通过后再关闭；如果确认放弃则显式 force=true"},
-                "会话正停在反爬/人机挑战页，已拒绝静默关闭；先 wait_clear 等待通过，或显式 force=true 强制关闭。",
+                 "why": "页面正停在访问挑战页，等待自动通过后再关闭；如果确认放弃则显式 force=true"},
+                "会话正停在访问验证页，已拒绝静默关闭；先 wait_clear 等待通过，或显式 force=true 强制关闭。",
             )
         captcha = info.get("captcha") or []
         if captcha:
@@ -1546,7 +1546,7 @@ class Session:
                 True, "challenge", "human_verification",
                 {"widgets": captcha},
                 {"action": "wait_or_solve_captcha", "params": {"family": captcha[0]},
-                 "why": "页面存在可见验证码/人机验证，先完成或绕过后再关闭"},
+                 "why": "页面存在可见验证码/人机验证，先完成验证后再关闭"},
                 f"页面仍有可见验证码（{captcha[0]}），已拒绝静默关闭；完成验证后再 close，或显式 force=true。",
             )
         hold = info.get("hold") or ""
@@ -1602,7 +1602,7 @@ class Session:
         return result(False, "idle", "none", {}, None, "")
 
     async def wait_clear(self, timeout=25, interval=2.0):
-        """等待反爬/人机挑战页自动通过（最多 timeout 秒）。用于取代「盲目循环刷新」：
+        """等待访问验证页自动通过（最多 timeout 秒）。用于取代「盲目循环刷新」：
         轮询 challenge_probe 直到页面离开挑战态；超时返回 cleared=false + 下一步建议。"""
         timeout = max(1.0, min(float(timeout or 25), 120.0))
         interval = max(0.5, min(float(interval or 2.0), 10.0))
@@ -1675,8 +1675,8 @@ class Session:
         return {"ok": True, "result": res}
 
     async def _attach_captcha_alert(self, res, auto=True):
-        """v1.6.3：给动作返回体挂 captcha_alert（发现验证码就报警 + 图片码自动走打码池识别回填），
-        让 Agent 在返回值里一眼看到、不用自己想起来，也别徒手手搓。出错一律吞掉，不影响主流程。"""
+        """v1.6.3：给动作返回体挂 captcha_alert（发现验证码就报警 + 图片码自动走验证码辅助服务识别回填），
+        让 Agent 在返回值里一眼看到、不用自己想起来，也不要手动处理。出错一律吞掉，不影响主流程。"""
         try:
             from . import captcha as _captcha
             alert = await _captcha.auto_handle(self) if auto else None
@@ -1687,13 +1687,13 @@ class Session:
         res["captcha_alert"] = alert
         st = alert.get("status")
         if st == "auto_solved":
-            add = (f"【验证码已自动处理】页面有图片验证码，打码池（{alert.get('provider')}）识别为「{alert.get('text')}」"
+            add = (f"【验证码已自动处理】页面有图片验证码，验证码辅助服务（{alert.get('provider')}）识别为「{alert.get('text')}」"
                    f"并已填入输入框，直接继续提交即可。")
         elif st == "auto_solved_previously":
             add = (f"【验证码已自动处理过】该图片验证码本会话已识别为「{alert.get('text')}」并填入，直接继续提交；"
                    f"若提示验证码错误就先换图再 snap。")
         elif alert.get("next_cmd"):
-            add = (f"【检测到验证码 {alert.get('type')}】禁止自己截图读字/手算/手点，立刻执行：{alert.get('next_cmd')}"
+            add = (f"【检测到验证码 {alert.get('type')}】不要截图读字、手算或手点，立刻执行：{alert.get('next_cmd')}"
                    f"（详见 captcha_alert）")
         else:
             add = ""
