@@ -11,7 +11,7 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 from . import (__version__, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
-               preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety)
+               preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -131,6 +131,19 @@ def _cmd_confirm(args):
                 "error": "用法：bk confirm <confirm_id> --yes（或 bk confirm --list）",
                 "hint": "从 CONFIRMATION_REQUIRED 回执读取 confirm_id"}
     return safety.approve_confirmation(cid, yes=bool(getattr(args, "yes", False)))
+
+
+def _cmd_telemetry(args):
+    sub = getattr(args, "telemetry_cmd", None) or "status"
+    if sub in ("on", "enable"):
+        return telemetry.set_enabled(True)
+    if sub in ("off", "disable"):
+        return telemetry.set_enabled(False)
+    if sub == "report":
+        return telemetry.report(days=int(getattr(args, "days", telemetry.DEFAULT_DAYS) or telemetry.DEFAULT_DAYS))
+    if sub == "clear":
+        return telemetry.clear_events(yes=bool(getattr(args, "yes", False)))
+    return telemetry.status()
 
 
 def _doctor():
@@ -494,6 +507,19 @@ def build_parser():
     cf.add_argument("--yes", action="store_true", help="显式确认（缺少则拒绝，不做默认同意）")
     cf.add_argument("--list", action="store_true", help="列出待确认项")
     cf.add_argument("--clear", action="store_true", help="清空本地待确认项与未使用 token")
+
+    # v1.17：本地策略遥测（默认关闭、纯本地、无上传；显式 on 才采集）
+    tp = sub.add_parser("telemetry", aliases=["tele"],
+                        help="本地策略遥测（默认关闭）：status / on / off / report / clear")
+    tps = tp.add_subparsers(dest="telemetry_cmd")
+    tps.add_parser("status", help="查看遥测开关、隐私契约与本地文件状态（默认）")
+    tps.add_parser("on", help="显式开启本地紧凑遥测（只写本机，不联网、不上传）")
+    tps.add_parser("off", help="关闭遥测采集（保留已有本地遥测文件）")
+    q = tps.add_parser("report", help="生成本地策略遥测报告：效率/失败码/站点规则失效候选/指纹趋势")
+    q.add_argument("--days", type=int, default=telemetry.DEFAULT_DAYS,
+                   help=f"统计最近多少天（默认 {telemetry.DEFAULT_DAYS}，1–{telemetry.MAX_DAYS}）")
+    q = tps.add_parser("clear", help="清理本地遥测事件（必须 --yes）")
+    q.add_argument("--yes", action="store_true", help="显式确认清理本地遥测事件")
 
     p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
     p.add_argument("--max-refs", type=int, default=None, help="最多返回交互元素数（默认按运行模式：eco 40 / lite 120 / heavy 400；显式传值只能收紧）")
@@ -921,7 +947,7 @@ def main(argv=None):
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
     if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace",
-                   "manage", "hub", "eco", "ecosystem", "site"):
+                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -1123,6 +1149,13 @@ def main(argv=None):
                 return out(res, 0 if res.get("ok") else 1)
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "CONFIRM_CLI_ERROR", "error": f"{type(e).__name__}: {e}"}, 1)
+        if cmd in ("telemetry", "tele"):
+            try:
+                res = _cmd_telemetry(args)
+                return out(res, 0 if res.get("ok") else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "TELEMETRY_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk telemetry status；详见 docs/TELEMETRY.md"}, 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":

@@ -15,6 +15,7 @@
 | 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
 | 代理池 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id p1] [--label 名称] [--region US]`、`proxy import FILE [--label 渠道] [--region US] [--prefix 前缀]`（`-` 读 stdin）、`proxy remove ID`、`proxy enable ID`、`proxy disable ID`、`proxy test [ID] [--concurrency 8] [--timeout 12] [--only-unhealthy]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy rotate [profile]`、`proxy pull [--source auto\|proxmint\|monosans\|goodips\|zdaye\|89ip\|geonode] [--limit N] [--timeout N] [--dry-run]` |
 | 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
+| 本地策略遥测 (v1.17) | `telemetry status`（默认）、`telemetry on`、`telemetry off`、`telemetry report [--days N]`、`telemetry clear --yes`（默认关闭、纯本地、不联网、不上传仓库；`BK_TELEMETRY` / `BK_TELEMETRY_DIR` 可覆盖） |
 | 其他 | `doctor`、`mcp`（stdio MCP 服务）、`mode show\|set eco\|lite\|heavy`、`fp check`、`--version` |
 
 示例：
@@ -62,6 +63,8 @@ $bk = "bk"
 **登录态**：`browser_export_state{profile?,path?}`、`browser_import_state{path,profile?}`、`browser_export_cookies{profile?,path?,format?}`
 
 **信任 / 隐私引用库**：`browser_trust{action:show|list|on|off|set,hide?,reason?}`（v1.10）；`browser_privacy{action:list|status|add|remove|clear|inject,type?,value_env?,value?,fmt?,label?,ref?,target?,mode?,profile?}`（v1.11；`add` 建议传 `value_env` 而非明文 `value`；token 形如 `<bk:type:fmt:h=hash>`，真值只在 fill/type/cookies/fetch/download 运行时注入；高级泄露防护策略仅占位；MCP 的 `clear` 直接清空，调用前需确认）。
+
+**本地策略遥测（v1.17）**：`browser_telemetry{action:status|on|off|report|clear,days?,yes?}`（默认关闭、opt-in、纯本地、无网络、不上传仓库；`report` 返回效率/失败码/站点规则失效候选/指纹趋势；`clear` 需 `yes=true`；完整契约见 `docs/TELEMETRY.md`）。
 
 **验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
 
@@ -152,6 +155,8 @@ MCP 客户端配置（通用）：
 | `data\screenshots\` | 截图默认目录 |
 | `data\privacy_vault.json` | v1.11 隐私引用库（`BK_VAULT_PATH` 可覆盖；Windows 下 payload DPAPI 加密；不提供 reveal 给 LLM） |
 | `data\preferences.json` | v1.12 本地非隐私偏好画像（`BK_PREF_PATH` 可覆盖；仅聚合计数，本地运行、无遥测） |
+| `data\health\fingerprints.jsonl` | v1.16 本地指纹摘要历史（`BK_HEALTH_DIR` 可覆盖；不含 URL/标题/正文/signals） |
+| `data\telemetry\config.json`、`data\telemetry\events.jsonl` | v1.17 本地策略遥测（`BK_TELEMETRY_DIR` 可覆盖；默认关闭；纯本地白名单事件；不联网不上传仓库；`bk telemetry clear --yes` 清理） |
 | `data\plugins\` | v1.13 本地插件安装目录（`BK_PLUGIN_DIR` 可覆盖；第三方插件默认禁用；含 runs.jsonl/hooks.jsonl） |
 | `config\plugins.json` | v1.13 插件配置（disabled 列表、registries、hooks_auto；git-ignored） |
 | `marketplace\index.json` | v1.13 社区市场精选索引（25 条既有开源工具适配；schema 见 `marketplace/schema.json`） |
@@ -213,3 +218,16 @@ MCP 客户端配置（通用）：
 - `CONFIRMATION_REQUIRED`: `ok=false, code="CONFIRMATION_REQUIRED", blocked=true, confirmation_required=true, confirm_id, expires_in, risk{irreversible,risk,action,source,matched,reasons}, next_action{action:"confirm",params:{confirm_id,yes:true}}, hint`
 - `CONFIRM_INVALID` / `CONFIRM_YES_REQUIRED` / `CONFIRM_NOT_FOUND`: `ok=false, code=...`
 - 确认通过后的动作回执：`confirmed_irreversible: true`
+
+## v1.17.0 新增：本地策略遥测（`bk telemetry` / MCP `browser_telemetry`）
+
+| 命令 / Tool | 说明 |
+|---|---|
+| `bk telemetry status` | 默认；返回 `enabled/default_enabled/env_override/config/events_file/events_count/events_bytes/storage_dir` 与固定隐私契约 `local_only=true, network=false, upload=false, repo_upload=false`、完整中英免责声明。MCP `browser_telemetry action=status`。 |
+| `bk telemetry on` / `bk telemetry off` | 显式开启/关闭本地遥测（写 `data/telemetry/config.json`；`BK_TELEMETRY=1\|0\|on\|off` 优先覆盖）。开启只追加本地白名单事件；关闭保留已有文件。MCP `action=on\|off`。 |
+| `bk telemetry report [--days N]` | 默认 14 天（1–3650）；有遥测事件时 `source=telemetry_events`，否则按需只读降维 journal（`journal_fallback`，不写文件）；返回 totals/efficiency/by_action/by_engine/failure_codes/by_host/by_rule/stale_candidates/fingerprint_health/recommendations/insights。MCP `action=report, days?`。 |
+| `bk telemetry clear --yes` | 清理本地 `events.jsonl`（缺 `--yes` 返回 `code=CONFIRM_REQUIRED`，不删除）；返回 `events_removed/bytes_removed`。MCP `action=clear, yes=true`。 |
+
+- **事件字段**：`ts/time/kind/action/ok/code/duration_ms/receipt_bytes/step/run(12位摘要)/engine/mode/host(仅主机名)/rule_id/rule_applied/blocked/confirmed_irreversible/challenge/has_next_action`；不存 URL 路径/查询、标题、正文、选择器、输入值、Cookie、凭据、备注、错误原文、profile 名或原始 run_id；`receipt_bytes` 为成本代理非 token 计数。
+- **报告阈值**：规则失效候选 = 同 `(host, rule_id)` ≥2 动作、≥2 失败、失败率 ≥30%；高步数建议 = 平均 ≥15 步且 ≥2 runs；指纹建议 = trend `declining` 或最新分 <60；全部建议只读、不自动改配置/不联网。
+- **不建议**：无网络导入（单测 AST 断言），无自动上传/仓库同步路径；反渗透/加密保险箱不在范围内。完整说明与免责声明见 [`docs/TELEMETRY.md`](TELEMETRY.md)。

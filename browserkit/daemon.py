@@ -30,7 +30,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
-                        privacy_vault, runtime, safety)
+                        privacy_vault, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -319,9 +319,15 @@ async def handle_open(payload):
             res = _fire_plugin_hooks(res, "on_open", profile, t0, action="open")
         return res
     finally:
+        dur = (time.time() - t0) * 1000
+        s = SESSIONS.get(profile)
+        fake_res = res if res is not None else {"ok": False}
         try:
-            journal.record_action("open", "open", profile, params, res, (time.time() - t0) * 1000,
-                                  session=SESSIONS.get(profile))
+            journal.record_action("open", "open", profile, params, fake_res, dur, session=s)
+        except Exception:
+            pass
+        try:
+            telemetry.observe_action(profile, "open", params, fake_res, dur, session=s, kind="open")
         except Exception:
             pass
 
@@ -810,14 +816,19 @@ async def handle_action(payload):
     finally:
         if action != "close":
             dur = (time.time() - t0) * 1000
+            s = SESSIONS.get(profile)
+            fake_res = res if res is not None else {"ok": False, "error": f"{type(err).__name__}: {err}" if err else "unknown"}
             try:
-                s = SESSIONS.get(profile)
-                fake_res = res if res is not None else {"ok": False, "error": f"{type(err).__name__}: {err}" if err else "unknown"}
                 extra = {"text": str(params.get("text") or "")[:1000]} if action == "note" else None
                 journal.record_action("note" if action == "note" else "action", action, profile, params,
                                       fake_res, dur, session=s, extra=extra)
             except Exception:
                 pass
+            if action != "note":
+                try:
+                    telemetry.observe_action(profile, action, params, fake_res, dur, session=s, kind="action")
+                except Exception:
+                    pass
 
 
 async def _handle_v1_inner(kind, payload):
@@ -886,9 +897,16 @@ async def handle_v1(kind, payload):
             res = privacy.apply_action_result(res, action="v1_" + str(kind), params=params, profile=profile)
         return res
     finally:
+        dur = (time.time() - t0) * 1000
+        s = SESSIONS.get(profile)
+        fake_res = res if res is not None else {"ok": False}
         try:
-            journal.record_action("v1", "v1_" + str(kind), profile, params, res,
-                                  (time.time() - t0) * 1000, session=SESSIONS.get(profile))
+            journal.record_action("v1", "v1_" + str(kind), profile, params, fake_res, dur, session=s)
+        except Exception:
+            pass
+        try:
+            telemetry.observe_action(profile, "v1_" + str(kind), params, fake_res, dur,
+                                     session=s, kind="action")
         except Exception:
             pass
 

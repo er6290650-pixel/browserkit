@@ -9,7 +9,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from . import (__version__, client, config, downloader, engine_health, modes, paths, plugins, preferences,  # noqa: E402
-               privacy, privacy_vault, proxy_pool, proxy_sources, safety)
+               privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
 from .ecosystem import common as eco_common, feedback as eco_feedback, manager as eco_manager, sites as eco_sites  # noqa: E402
 
 S = {"type": "string"}
@@ -184,6 +184,10 @@ TOOLS = [
      "description": "不可逆动作确认刹车（v1.16）：action=pending(默认) 列出待确认项；action=approve 需要 confirm_id + yes=true，返回一次性 confirm_token（绑定 profile/动作/参数摘要，过期或重放失效）。注意：这是协议级第二次确认，不是沙箱；若需要人工把关，请勿让 Agent 自动调用本工具的 approve。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pending", "approve", "clear"]},
                                                        "confirm_id": S, "yes": B, "profile": S}}},
+    {"name": "browser_telemetry",
+     "description": "本地策略遥测（v1.17，默认关闭、opt-in、纯本地离线）：不联网、不上传、不回传仓库；只保存白名单非隐私计数（动作/耗时/成功失败/错误码/回执大小代理/站点规则 id/仅主机名/布尔标记），绝不保存 URL 路径/查询串、标题、正文、选择器、输入值、Cookie、凭据、备注或错误原文。action=status(默认)/on/off/report/clear；report 汇总效率、失败码、站点规则失效候选与本地指纹趋势，仅用于用户自我优化。clear 需 yes=true。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "on", "off", "report", "clear"]},
+                                                       "days": I, "yes": B}}},
     {"name": "browser_mode",
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
@@ -407,6 +411,17 @@ def call_tool(name, args):
         if act == "approve":
             return safety.approve_confirmation(args.get("confirm_id"), yes=bool(args.get("yes")))
         return safety.list_pending()
+    if name == "browser_telemetry":
+        act = args.get("action") or "status"
+        if act == "on":
+            return telemetry.set_enabled(True)
+        if act == "off":
+            return telemetry.set_enabled(False)
+        if act == "report":
+            return telemetry.report(days=args.get("days") or telemetry.DEFAULT_DAYS)
+        if act == "clear":
+            return telemetry.clear_events(yes=bool(args.get("yes")))
+        return telemetry.status()
     if name == "browser_mode":
         act = args.get("action") or "show"
         if act == "list":

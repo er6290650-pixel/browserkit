@@ -6,8 +6,8 @@
 One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环，以及 v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.16.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环、v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车，以及 v1.17 **默认关闭、纯本地、不上传仓库**的策略遥测与自我优化报告。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.17.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -40,6 +40,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Site adaptation loop / 站点适配闭环 (v1.15) | `bk site` + `bk eco` + MCP `browser_ecosystem`：本地非隐私反馈（仅主机名计数）→ 站点规则提案 → 审核 → 本地启用 → 导出/投稿 → 社区 feed `sync --yes` 一键更新（sha256 校验/默认禁用/备份/回滚）；全链路双语免责声明，纯声明式规则禁止绕过登录/验证码/访问控制/风控/限流 |
 | Engine health & fingerprint trends / 引擎健康度与指纹趋势 (v1.16) | `bk engine health -p P [--check] / matrix / history` + MCP `browser_engine`：本机引擎/浏览器可用性 + 本地指纹摘要趋势（不含 URL/标题/signals）+ 显式降级建议；`bk fp check` 自动记录摘要；绝不在会话中途静默切引擎 |
 | Irreversible-action confirmation brake / 不可逆动作确认刹车 (v1.16) | `bk click ... --risk irreversible` / 目标文案启发式 → `CONFIRMATION_REQUIRED`（不执行）→ `bk confirm <id> --yes` 换一次性 `confirm_token` → 带 token 重试；MCP `browser_confirm`；绑定参数摘要、过期/重放拒绝；信任模式不绕过 |
+| Local policy telemetry / 本地策略遥测 (v1.17) | `bk telemetry status / on / off / report [--days N] / clear --yes` + MCP `browser_telemetry`：**默认关闭、显式开启、纯本地、无网络、不上传仓库**；只存白名单非隐私计数（动作/耗时/成败/失败码/回执字节代理/规则 id/仅主机名），不存 URL 路径/标题/正文/输入值/Cookie/凭据；报告关联站点规则失效候选、效率与指纹趋势，仅用于用户自我优化；关闭时支持只读 journal 回退复盘 |
 
 ## Quick start / 快速开始
 
@@ -192,10 +193,16 @@ bk engine matrix                      # mode × engine availability matrix
 bk click e9 --risk irreversible       # risky action -> CONFIRMATION_REQUIRED (nothing executed)
 bk confirm cf-xxxxxxxx --yes          # independent confirmation -> one-time confirm_token
 bk click e9 --confirm-token ct-...    # retry with token; consumed and bound to profile/action/params
+bk telemetry status                   # v1.17: local-only policy telemetry, OFF by default
+bk telemetry on                       # explicit opt-in: compact non-sensitive local events only
+bk telemetry report --days 14         # efficiency / failure codes / stale site-rule candidates / fingerprint trend
+bk telemetry off                      # stop collecting (keeps existing local telemetry)
+bk telemetry clear --yes              # remove local telemetry events
 python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
 ```
 
-See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_SAFETY.md) for the full mode matrix, health model, confirmation flow and disclaimers（完整模式矩阵、健康模型、确认流程与免责声明）.
+See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_SAFETY.md) for the full mode matrix, health model, confirmation flow and disclaimers（完整模式矩阵、健康模型、确认流程与免责声明）.  
+Policy telemetry (v1.17) is **default OFF, local-only, never uploaded to this repository or any third party**; see [`docs/TELEMETRY.md`](docs/TELEMETRY.md) for data fields, opt-in switch, report thresholds and the full bilingual disclaimer（数据字段、开关、报告口径与完整中英免责声明）.
 
 ## The map / 命令地图
 
@@ -210,6 +217,7 @@ See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_S
 - **Ecosystem management & site rules / 统一生态管理与站点规则 (v1.15)** `manage` (`overview / list / show / enable / disable / remove / attach / detach / health / report / disclaimer`) · `eco` (`status / feed / sync / rollback / import / export / feedback / propose / proposals / approve / reject / publish`) · `site` (`list / show / match / enable / disable / remove / validate / install / status / disclaimer`)
 - **Modes & tooling / 模式与工具** `mode / engine / fetch / extract / adapt / logs`（`engine` 子命令：`health / matrix / history`）
 - **Safety & confirmation / 安全与确认 (v1.16)** `confirm` (`<confirm_id> --yes / --list / --clear`)；动作命令支持 `--risk irreversible` 与 `--confirm-token`
+- **Local policy telemetry / 本地策略遥测 (v1.17)** `telemetry` (`status / on / off / report [--days N] / clear --yes`)；默认关闭、纯本地、不联网、不上传仓库
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  

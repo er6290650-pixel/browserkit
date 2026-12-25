@@ -49,16 +49,17 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 | Module | Responsibility | Notes / Boundaries |
 |---|---|---|
 | `cli.py` | argparse for all `bk` commands, local command log writer, dispatch | Only registers/dispatches; `manage/hub/eco/ecosystem/site` delegate to `ecosystem.cli`. |
-| `mcp_server.py` | MCP JSON-RPC stdio server, tool schemas + `call_tool` dispatch | `browser_manage` / `browser_ecosystem` call `ecosystem.*`; no business logic in schema handlers. |
-| `daemon.py` | background HTTP daemon, session lifecycle | v1.16: `safety` confirmation brake before execution; `engine_health.record_report` on fingerprint actions; read-only `engine_health/engine_matrix/engine_history` and independent `confirm/confirm_list` actions (no open required). |
+| `mcp_server.py` | MCP JSON-RPC stdio server, tool schemas + `call_tool` dispatch | `browser_manage` / `browser_ecosystem` call `ecosystem.*`; `browser_telemetry` calls `telemetry.*`; no business logic in schema handlers. |
+| `daemon.py` | background HTTP daemon, session lifecycle | v1.16: `safety` confirmation brake before execution; `engine_health.record_report` on fingerprint actions; read-only `engine_health/engine_matrix/engine_history` and independent `confirm/confirm_list` actions (no open required). v1.17: after journal write in `open` / `handle_action` / `handle_v1`, calls `telemetry.observe_action()` (fast no-op when disabled; never records `note` text or `confirm_token`; exceptions swallowed). |
 | `session.py` | Playwright session abstraction: navigation, snapshot/actions, auto context, downloads/media/network, adaptive/ax, site-rule hook | `_finalize_nav` calls `ecosystem.sites.apply_after_nav`; `context_summary` adds static `site_rule` context. Failures are non-fatal. |
 | `plugins.py` | **Single engine** for plugins (script/hook/adapter/builtin), Chrome/Edge extensions (MV2/MV3), user scripts (`.user.js`, minimal GM layer), marketplace index, registry aggregation, hook bus | v1.13/v1.14 engine retained as-is; v1.15 consumes it via `ecosystem.manager`. |
-| `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation reads it incrementally. |
+| `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation and v1.17 telemetry `journal_fallback` read it incrementally/read-only; telemetry writes no journal data. |
 | `preferences.py` | Local non-private behavior profile (`pref`) | Independent from feedback; both use non-private signals but different purposes (auto runtime mode vs site rules). |
 | `privacy_vault.py`, `trust.py`, `private_refs` | Trust mode (default off) privacy vault + salted hashes + runtime placeholder substitution | v1.10/v1.11; unchanged. |
 | `engines.py`, `modes.py`, `axtree.py`, `adaptive.py`, `captcha.py`, `downloader.py`, `media_sniff.py`, `down` tools | Foundation capabilities | Exposed through session/CLI; ecosystem must not duplicate them. |
 | `engine_health.py` (v1.16) | Local engine/dependency inventory, mode×engine matrix, fingerprint summary history + trend, explicit health advice | Only reads local deps + `data/health/fingerprints.jsonl`; never stores URLs/titles/signals; never switches engines mid-session. |
 | `safety.py` (v1.16) | Irreversible-action heuristic + local confirmation store (pending/one-time token bound to profile/action/payload digest) | Protocol guardrail only (not sandbox/anti-exfiltration); daemon calls it before env-brake/execution; trust mode never bypasses it. |
+| `telemetry.py` (v1.17) | Local-only, opt-in policy telemetry + self-tuning report (efficiency, failure codes, stale site-rule candidates, fingerprint trend) | Uses stdlib local modules only (no network imports); default off; writes whitelist-only `data/telemetry/events.jsonl`; never stores URL paths/queries, titles, page text, inputs, cookies, credentials; falls back to read-only journal projection when no events file; no upload/repo sync path. |
 
 ### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
 
@@ -98,6 +99,7 @@ browserkit/ecosystem/
 | `plugins/action-audit/` | Builtin hook plugin example | Shown in `bk manage` (hook type normalized to `plugin`). |
 | `docs/ECOSYSTEM.md` | Bilingual manual | Commands, schema, workflow, security boundaries, full disclaimer. |
 | `data/ecosystem/` (runtime, gitignored) | User state | site rules local dir/state, feedback, proposals, backups, feeds cache, reports. |
+| `data/telemetry/` (runtime, gitignored) | User state | v1.17 local policy telemetry config + compact whitelist events only; no network/upload; user may clear via `bk telemetry clear --yes` (or keep disabled). |
 
 ---
 
@@ -170,6 +172,7 @@ local journal (journal.py)
 - Remote-capable operations must default to no network unless explicit `yes`/`--yes`; validate checksum when provided; backup before overwrite; keep rollback path.
 - Keep CLI/MCP responses JSON-serializable with `ok`, `code` on errors, actionable `hint`, and compact disclaimer when relevant.
 - Keep all new user-facing docs bilingual (Chinese + English) and update the canonical disclaimer only in `common.py` (single source).
+- Telemetry (v1.17) must remain opt-in, local-only, and free of network/upload imports; add new event fields only through the `_sanitize_event` whitelist + tests proving sensitive keys are dropped, and never persist raw receipts/URLs/titles/inputs in `telemetry.py`.
 
 ---
 
@@ -177,5 +180,6 @@ local journal (journal.py)
 
 - `plugins.py` remains a monolith by design for compatibility; only ecosystem-layer convergence is done in v1.15.
 - Site-rule runtime waits/probes depend on Playwright page methods; unit tests use fakes; no live Chromium E2E for site rules in v1.15 (same caveat as v1.14 extension GUI E2E).
+- v1.17 telemetry is a local self-tuning aid, not an anti-exfiltration/encrypted vault; `receipt_bytes` is a context-size cost proxy, not a token count; journal fallback may lack `rule_id` for old/trimmed logs; there is intentionally no upload/share path.
 - Builtin `site_rules/` is copied into the portable lite bundle by `scripts/build_lite.py`; pip-installed wheels without the top-level `site_rules/` directory will simply have no builtin rules (local/feed rules still work) — use the lite bundle or repo checkout for builtin starter rules.
 - Site rules intentionally do **not** include any bypass/anti-detection capability; requests for CAPTCHA/login/rate-limit bypass are out of scope and rejected by validator/policy.

@@ -112,6 +112,7 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | R-58 | 相似生态架构收敛与反屎山（Architecture convergence & anti-spaghetti） | 新增 `browserkit/ecosystem/` 作为统一生态层（common/sites/feedback/manager/cli）；`plugins.py` 保留为唯一插件/扩展/用户脚本引擎并作为稳定契约复用；`session.py` 仅两个薄挂点；`docs/ARCHITECTURE.md` 记录分层/依赖方向/数据流/扩展准则；`docs/ECOSYSTEM.md`、`site_rules/README.md`、`CONTRIBUTING.md` 全双语；`pyproject.toml` 加入 `browserkit.ecosystem`，`build_lite.py` 打包 `site_rules/` | ✅ Done |
 | R-59 | 引擎健康度与指纹趋势（Engine health & fingerprint trends, v1.16） | 新增 `browserkit/engine_health.py`：`inventory`（camoufox/patchright/Chrome/Edge 可用性，不联网不下载）、`matrix`（模式×引擎矩阵，`no-hard-pin` 不伪造版本范围）、`record_report`/`load_history`/`summarize`（`data/health/fingerprints.jsonl`，仅摘要 key，不含 URL/标题/正文/signals/Cookie/凭据）、`health`/`brief`（`healthy/degraded/unsupported/unknown` + `suggested_engine/suggested_mode/switch_with` + `recommendation`）。`bk engine health\|matrix\|history`、`bk fp check` 默认记录（`--no-record`）、MCP `browser_engine` / `browser_fingerprint record`；daemon `/action` 只读 `engine_health/engine_matrix/engine_history`，`open` 健康告警不阻塞；**绝不在会话中途静默切引擎** | ✅ Done |
 | R-60 | 不可逆动作确认刹车（Irreversible-action confirmation brake, v1.16） | 新增 `browserkit/safety.py`：显式 `risk=irreversible` / `irreversible=true` + 保守关键词启发式（目标文本/aria-label/title/value/type/name；英文词边界；press 仅 Enter/Return 焦点；eval 查 `.submit(` 等）；`request_confirmation` 复用 pending（`data/confirmations.json`，TTL 默认 120s，`BK_CONFIRM_TTL`）、`approve_confirmation` 必须 `--yes`/`yes=true` 才发一次性 `ct-` token、`verify_confirmation` 绑定 `(profile, action, payload_digest)` 并消费，过期/参数不匹配/重放返回 `CONFIRM_INVALID`；daemon 在环境刹车/执行前拦截并返回 `CONFIRMATION_REQUIRED`（动作不执行），成功后回执带 `confirmed_irreversible=true`；CLI `--risk/--confirm-token`、`bk confirm <id> --yes\|--list\|--clear`，CLI 日志脱敏 token；MCP `browser_confirm` 与动作工具 `risk/confirm_token`；信任模式不绕过；协议护栏非沙箱/非反渗透 | ✅ Done |
+| R-61 | 本地策略遥测（Local policy telemetry, v1.17.0） | 新增 `browserkit/telemetry.py`：默认关闭（opt-in）、纯本地、无网络/无上传/不向仓库回传（只导入标准库本地模块，无网络库导入）；`BK_TELEMETRY` 环境变量优先于 `data/telemetry/config.json`（`BK_TELEMETRY_DIR` 可覆盖；损坏配置安全回退关闭）；`events.jsonl` 只追加白名单非隐私事件（动作/耗时/成败/失败码/回执字节代理/`run` 12位摘要/引擎/模式/仅主机名/规则 id/布尔标记），绝不保存 URL 路径/查询、标题、正文、选择器、输入值、Cookie、凭据、备注、错误原文、profile 名或完整回执；>8MB 原子裁剪保留 5000 行；`report(days)` 汇总 totals/efficiency/by_action/by_engine/failure_codes/by_host/by_rule/stale_candidates（≥2 动作、≥2 失败、失败率 ≥30%）/fingerprint_health/recommendations；关闭时可按需只读 journal 降维回退但不写遥测文件；`bk telemetry status\|on\|off\|report [--days N]\|clear --yes`（缺 `--yes` 返回 `CONFIRM_REQUIRED`）、MCP `browser_telemetry`；daemon 在 open/action/v1 写 journal 后接入（`note` 与 `confirm_token` 不记录）；CLI `telemetry` 命令不写 CLI 日志；完整双语免责声明 `docs/TELEMETRY.md` | ✅ Done |
 
 ## 3. Non-functional Requirements / 非功能需求
 
@@ -119,7 +120,7 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 - **Disk policy / 磁盘策略**：开发仓与绿色包放 D 盘，避免占 C 盘；构建产物与本地数据 git-ignored。
 - **Security / 安全**：仓库不提交真实密钥/隐私库/登录态；`data/`、`config/runtime.json`、`dist/` 已忽略；临时 PAT 用后应撤销/轮换。远程同步/导入必须 `--yes` 且默认禁用，sha256 校验、覆盖前备份、可回滚；站点规则纯声明式且单点校验拒绝可执行字段；反馈本地化且脱敏。
 - **Maintainability / 可维护性**：薄壳包装已有能力，不重复造轮子；站点无关通用能力优先，站点差异下沉为 `site_rules/` 声明式元数据而非硬编码脚本；生态能力统一收敛到 `browserkit/ecosystem/`，每种资产单一存储/引擎；错误信息自带下一步建议。
-- **Observability / 可观测性**：所有动作/回执/失败/拦截写本地 JSONL，便于 Agent 完成任务后复盘优化；日志脱敏永不落明文。
+- **Observability / 可观测性**：所有动作/回执/失败/拦截写本地 JSONL，便于 Agent 完成任务后复盘优化；日志脱敏永不落明文。策略遥测（v1.17）默认关闭、显式开启、纯本地、不联网不上传仓库，只保存白名单非隐私计数；报告仅用于用户自我优化，不自动改配置或上传。
 - **Resource budget / 资源预算**：每种模式有明确的快照/注入/日志/netlog/嗅探上限；会话空闲自动回收。
 
 ## 4. Deferred & Future Candidates / 明确暂不做或后续候选
@@ -131,14 +132,14 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | 便携绿色包内嵌 Scrapling | ⏳ Not bundled | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
 | 独立 Web 控制台/官网页面 | ⏳ Planned | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
 | GitHub 仓库公开 | ✅ Done (2026-12-25) | 已清理本地路径/补测试依赖并推送 `6ce0516`；仓库 public，GitHub 识别 Apache-2.0；CI success |
-| v1.17 批量/脚本模式（Batch / opt-in script mode） | ⏳ Planned | 目标：减少一步一调用的 token/延迟开销；声明式批量步骤 + compact 回执 + 聚合结果，保留自解释回执为可选；任意代码执行仅作为显式 opt-in |
-| v1.18 策略遥测（Policy telemetry） | ⏳ Planned | 基于已有 journal/fingerprint 历史增加站点规则失效关联、引擎健康时间线、回执字节/耗时等成本代理指标（不冒充精确 token 统计） |
+| v1.18 批量/脚本模式（Batch / opt-in script mode） | ⏳ Planned | 目标：减少一步一调用的 token/延迟开销；声明式批量步骤 + compact 回执 + 聚合结果，保留自解释回执为可选；任意代码执行仅作为显式 opt-in |
 
 ## 5. Verification & Test Index / 验收与测试索引
 
 | Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| Full unit suite / 全量单测 | 95 passed（v1.16 新增 health/safety 13 项） | `tests/unit/` |
+| Full unit suite / 全量单测 | 107 passed（v1.17 新增 telemetry 12 项；v1.16 含 health/safety 13 项） | `tests/unit/` |
+| Telemetry unit tests / 策略遥测单测（v1.17） | 12 passed（默认关闭/显式开关与环境变量/损坏配置回退/白名单与敏感字段丢弃/仅主机名/run 摘要/窗口过滤/报告效率与规则失效候选/指纹下降建议/journal 只读回退不泄露/clear --yes/CLI/无网络导入约束） | `tests/unit/test_telemetry.py` |
 | Health/safety unit tests / 健康与确认单测（v1.16） | 13 passed（健康状态转换/趋势/矩阵/历史隐私/确认状态机/过期/CLI 脱敏/MCP 工具/daemon 拦截与指纹记录） | `tests/unit/test_health_safety.py` |
 | Ecosystem unit tests / 生态单测 | 11 passed（schema 禁止可执行字段/匹配与启停/运行时等待与只读 probes/feed 确认与同步更新回滚与 sha256 篡改/非隐私增量反馈/提案审核导出导入/统一管理健康报告/MCP/CLI） | `tests/unit/test_ecosystem.py` |
 | Plugin unit tests / 插件单测 | 8 passed（生态适配/脚手架/validate/zip 穿越/registry+sha256/hooks/MCP） | `tests/unit/test_plugins.py` |
