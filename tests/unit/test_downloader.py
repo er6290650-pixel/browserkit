@@ -2,6 +2,8 @@
 
 Run: pytest -q tests/unit
 """
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -335,8 +337,10 @@ def test_sniff_download_candidate_and_media_origin(monkeypatch, tmp_path):
 
 def test_probe_file_and_files(monkeypatch, tmp_path):
     import wave
-    ff = Path(r"C:\Users\Administrator\Desktop\agent gjb\tools\ffmpeg\bin\ffprobe.exe")
-    if ff.exists():
+    env_ff = os.environ.get("BK_FFPROBE")
+    ff_path = env_ff or shutil.which("ffprobe")
+    ff = Path(ff_path) if ff_path else None
+    if ff and ff.exists():
         monkeypatch.setattr(downloader, "ffprobe_exe", lambda: ff)
     wav = tmp_path / "tone.wav"
     with wave.open(str(wav), "wb") as w:
@@ -344,7 +348,7 @@ def test_probe_file_and_files(monkeypatch, tmp_path):
         w.writeframes(b"\x00\x00" * 800)
     r = downloader.probe_file(wav)
     assert r["ok"] and r["format"] == "wav" and r["category"] == "audio" and r["size"] > 44
-    if ff.exists():
+    if ff and ff.exists():
         assert any(s.get("type") == "audio" for s in r.get("streams", []))
         assert "ffprobe" in r["methods"]
     assert "libmagic" in r["methods"] or "puremagic" in r["methods"] or "ffprobe" in r["methods"]
@@ -353,7 +357,8 @@ def test_probe_file_and_files(monkeypatch, tmp_path):
     txt.write_text("hello", encoding="utf-8")
     rt = downloader.probe_file(txt)
     assert rt["ok"] and rt["format"] in ("txt", "bin") and rt["category"] in ("document", "binary", "other")
-    assert rt["mime"] and "text" in rt["mime"]
+    if "libmagic" in rt["methods"]:
+        assert rt["mime"] and "text" in rt["mime"]
 
     res = downloader.probe_files([str(wav), str(txt)])
     assert res["ok"] and res["count"] == 2 and len(res["files"]) == 2

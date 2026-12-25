@@ -138,8 +138,7 @@ def toolkit_root():
     if env:
         cands.append(Path(env).expanduser())
     r = paths.ROOT.resolve()
-    cands += [r.parent.parent, r.parent, Path.home() / "Desktop" / "agent gjb",
-              Path("C:/Users/Administrator/Desktop/agent gjb")]
+    cands += [r.parent.parent, r.parent, Path.home() / "Desktop" / "agent gjb"]
     seen = set()
     for c in cands:
         try:

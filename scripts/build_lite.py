@@ -211,11 +211,13 @@ def _find_venv_site() -> Path:
     cand = _site_packages()
     if cand.exists() and (cand / "patchright").exists():
         return cand
-    # 允许从真身 venv 借依赖（开发机常见）
-    alt = Path(r"C:\Users\Administrator\Desktop\agent gjb\tools\browserkit\.venv\Lib\site-packages")
-    if alt.exists() and (alt / "patchright").exists():
-        return alt
-    raise SystemExit("找不到含 patchright 的 site-packages；请用 browserkit 的 venv python 运行本脚本")
+    # 允许显式指定含依赖的 site-packages（开发机 / CI 可用 BK_BUILD_SITE_PACKAGES）
+    env_site = os.environ.get("BK_BUILD_SITE_PACKAGES")
+    if env_site:
+        alt = Path(env_site).expanduser()
+        if alt.exists() and (alt / "patchright").exists():
+            return alt
+    raise SystemExit("找不到含 patchright 的 site-packages；请用 browserkit 的 venv python 运行本脚本，或设置 BK_BUILD_SITE_PACKAGES")
 
 
 def _download_embed(cache: Path) -> Path:
