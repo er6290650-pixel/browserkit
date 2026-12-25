@@ -19,6 +19,9 @@ Thumbs.db
 .env
 config/*.local.json
 config/secrets.json
+# local release paths (never commit)
+release.local.json
+
 # build outputs
 dist/
 .pytest_cache/

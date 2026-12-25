@@ -272,3 +272,20 @@ MCP 客户端配置（通用）：
 - **错误码**：`BAD_ENGINE`、`LIGHTPANDA_MISSING`、`LIGHTPANDA_TIMEOUT`、`LIGHTPANDA_FAILED`、`LIGHTPANDA_EMPTY`、`LIGHTPANDA_BAD_URL`、`LIGHTPANDA_BAD_OPTION`、`LIGHTPANDA_UNSUPPORTED`；daemon 为 Lightpanda 缺失/超时/失败/空输出附 `next_action`（引导 `open`），不支持项引导改用 `--engine http` 或 `open`。
 - **AGPL-3.0 边界**：Lightpanda 是第三方独立项目（AGPL-3.0）；browserkit 仓库与绿色包只含 Apache-2.0 的 `browserkit/lightpanda.py`，不含 Lightpanda 二进制/源码，不复制/内嵌/链接其代码，不自动下载/安装；单测使用本地假二进制且完全离线。
 - 完整说明、能力矩阵、错误码与**完整中英免责声明**见 [`docs/LIGHTPANDA.md`](LIGHTPANDA.md)。摘要：browserkit 仅以外部进程方式可选调用你本机自行安装的 Lightpanda；只用于你已获授权的只读抓取与文本提取；Lightpanda 执行 JS 并构造 DOM 但没有图形渲染，不支持截图、坐标点击、登录态、扩展或真实浏览器指纹，不是沙箱也不是反检测/反风控工具；请遵守目标站点条款、robots 规则与适用法律，不得用于绕过登录、验证码、访问控制、付费墙、风控或限流，不得用于批量注册、撞库、抢购、刷量、抓取个人隐私或规避版权；其性能数字来自项目自测，是否安装与使用由你自行决定并承担全部责任。
+
+
+## v1.20.0 新增：发布编排与绿色包冒烟（`scripts/release.py` / `scripts/smoke_bundle.py`）
+
+| 命令 / Tool | 说明 |
+|---|---|
+| `python scripts/release.py [--dry-run]` | 只读预检（版本一致性/git/目标目录/gh 可用）+ 打印完整执行计划；不执行测试/构建/写入/提交/推送/联网。 |
+| `python scripts/release.py [--skip-tests] [--skip-build] [--skip-smoke] [--skip-browser-smoke] [--skip-sync]` | 本地发布流水线：compileall/pytest → build_lite → smoke_bundle（默认含真实浏览器）→ 真身/release/Skill/references/留言板同步；不同步时自动跳过版本核对。 |
+| `python scripts/release.py --commit [--message "release: vX"]` | `git add -A` + 提交（默认消息 `release: v<version>`）；无改动自动跳过。 |
+| `python scripts/release.py --push --wait-ci [--ci-timeout 900]` | 要求工作区干净且处于配置分支（默认 `main`）；经 `gh` Git Data API 上传变更并带重试；被 GitHub 归一化 message 后自动 `fetch` + 校验 tree + `reset --soft` 对齐 hash；拒绝非快进/强制推送；随后轮询 Actions。 |
+| `python scripts/smoke_bundle.py --bundle <zip|dir> [--expect-version V] [--browser] [--keep]` | 安全解压（拒绝绝对路径/盘符/`..` 穿越）；独立 `BK_PORT` 临时 daemon；检查 version/help/fetch_help/batch_validate/`lightpanda_missing`；`--browser` 追加 `profile create → open 本地 file:// HTML → snap → close`；结束清理临时会话/daemon/目录。 |
+
+- **本地配置 `release.local.json`（git 忽略）**：键 `github_repo/branch/gh_cli/truth_dir/release_dir/skill_dir/board/build_site_packages/ci_workflow`；模板 `release.local.example.json`。相对路径按配置文件目录解析；命令行参数优先；路径为逻辑绝对路径（不解析 junction/符号链接）。
+- **同步规则**：只复制仓库跟踪 + 未忽略新文件；真身/release 保留 `data/`、`config/`、`.venv/`、根 launcher 等运行时文件，不删除额外文件；Skill 由 `docs/SKILL.md` 渲染（仅 description 行 `docs/→references/`，工具本体行写实际路径），`docs/*.md`（不含 `SKILL.md`）平铺到 `references/`；留言板按第一个 `## ` 标题去重。
+- **安全边界**：默认不联网；不读取/保存/打印任何 token（只调用已登录 `gh`）；不自动上传绿色包、不发布市场、不签名、不审批、不生成更新日志；`--browser` 依赖本机 Chrome/Edge 且只验证本地 `file://` 页；不是沙箱，不是绕过工具。
+- **CI**：`windows-smoke` job 在 `windows-latest` 构建 `--no-embed` 源码绿色包并执行基础冒烟与单测；真实浏览器冒烟由本地发布脚本执行。
+- 完整流程、CI 说明、已知限制与**完整中英免责声明**见 [`docs/RELEASE.md`](RELEASE.md)。测试：`tests/unit/test_release_tooling.py` 10 项离线单测。

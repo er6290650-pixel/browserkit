@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.19）
+# browserkit Architecture / 架构说明（v1.20）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -63,6 +63,8 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 | `batch.py` (v1.18) | Batch mode + declarative script workflow (`mode=batch|script`): spec validation/normalization, redacted plan, template/condition evaluator (no `eval`), bounded execution engine (`repeat`/`foreach`/`if`/`when`/`set`/`as`), compact receipt whitelist, aggregate result, bilingual disclaimer constants | Pure stdlib (`copy/json/re/time/typing`; no subprocess/socket/urllib/eval); each step is executed by an injected executor (daemon calls the existing pipeline), so no duplicated action logic; never allows `confirm` inside steps; confirmation brake always stops the flow even under `on_error=continue`; `dry_run` echoes no params/vars. |
 | `lightpanda.py` (v1.19) | Optional external Lightpanda backend for read-only `fetch`: local binary discovery (`BK_LIGHTPANDA_BIN` > PATH > sibling `lightpanda/`), capability/AGPL metadata, subprocess call to `lightpanda fetch --dump html --wait-until ... --wait-ms ... [--http-proxy ...] [--obey-robots] URL`, HTML result + error codes | Pure stdlib (no network/download imports); never bundled or auto-downloaded; AGPL-3.0 external process only (no code copied/linked); only GET fetch (no render/screenshot/layout/interactive/cookies/extensions/fingerprint); not imported by `engines.py`/`modes.py`/`session.py`; `adaptive.py` calls it only when `engine=lightpanda` (default remains http), `engine_health.py` registers `external_engines.lightpanda`; not a session engine and not a sandbox. |
 | `script.py` (v1.18) | Explicit opt-in local Python script runner (`bk script run <file.py> --allow-code`) + thin `Browser` wrapper over `client.api_*` | Not reachable from MCP or daemon `/batch`; runs code in a separate Python subprocess with total timeout (default 120s, max 900s); envelope explicitly reports `allow_code=true, sandbox=false`; browser actions still go through daemon pipelines. Not a sandbox. |
+| `scripts/release.py` (v1.20) | Local release orchestrator: version preflight, compileall/pytest, lite-bundle build, bundle smoke, truth/release/Skill/board sync, optional commit, `gh` Git Data API push with retries + local hash align, optional CI wait | Pure stdlib; paths/GitHub repo come from git-ignored `release.local.json` or CLI; default local, `--dry-run` performs no writes/network; never reads/stores/prints tokens (uses local `gh` auth); sync overwrites tracked files only and preserves runtime dirs; push rejects dirty tree/non-ff; not a sandbox or signing/approval system. |
+| `scripts/smoke_bundle.py` (v1.20) | Safe zip/dir extraction, isolated-`BK_PORT` temporary daemon smoke for version/help/fetch-help/batch-validate/`LIGHTPANDA_MISSING`, optional chromium `profile → open → snap → close` on a local `file://` page | Pure stdlib; no network; cleans temp dirs/sessions; `--browser` requires local Chrome/Edge; smoke scope is intentionally minimal and not a sandbox. |
 
 ### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
 
@@ -216,6 +218,32 @@ and keeps the external markers in compact receipts. No `open`/session/plugin/fin
 `lightpanda.py` is pure stdlib with no network/download imports; the repository and lite bundle contain no Lightpanda
 binary (AGPL-3.0 boundary: external process invocation only).
 
+### 4.6 Release orchestration & bundle smoke (v1.20)
+
+```text
+python scripts/release.py [--dry-run] [--commit] [--push] [--wait-ci] [--note-file release_note.md]
+  → preflight: version check (browserkit/__init__.py == pyproject.toml), git branch/status, target dirs, gh auth (only when push/wait)
+  → tests: compileall + pytest -q tests/unit
+  → build: scripts/build_lite.py -> dist/browserkit-lite-<version>.zip
+  → smoke: scripts/smoke_bundle.py --expect-version <version> [--browser]
+      → safe extract (reject absolute/drive/..) -> temp dir
+      → isolated BK_PORT daemon: version / help / fetch --help / batch validate / LIGHTPANDA_MISSING
+      → optional: profile create (chromium/headless) -> open local file:// page -> snap -> close
+  → sync: tracked + non-ignored repo files -> truth_dir / release_dir (preserve data/config/.venv/root launchers)
+          docs/SKILL.md -> skill_dir/SKILL.md (description docs/→references/, tool-line paths); docs/*.md -> references/*.md
+          optional --note-file -> board (dedupe by first "## " heading)
+  → commit (optional) -> push via gh Git Data API: blobs -> tree(base_tree) -> commit -> PATCH ref
+      → retries on network errors; fetch + verify tree + `git reset --soft` to align GitHub-normalized hash; no force push
+  → ci (optional): poll workflow runs for head_sha until completed/timeout
+```
+
+Design rule: `release.py` owns orchestration and GitHub publishing; `smoke_bundle.py` owns bundle extraction and runtime checks;
+`build_lite.py` remains the only bundle builder. No personal paths or GitHub owner are stored in the repository: they live in
+git-ignored `release.local.json` (template `release.local.example.json`), and all target paths are treated as logical absolute
+paths (junctions/symlinks are not resolved into displayed paths). Release tooling is optional developer tooling; the runtime
+CLI/MCP/daemon never import it.
+
+
 ---
 
 ## 5. Extension rules for future contributors / 后续扩展准则
@@ -230,6 +258,7 @@ binary (AGPL-3.0 boundary: external process invocation only).
 - Keep all new user-facing docs bilingual (Chinese + English) and update the canonical disclaimer only in `common.py` (single source).
 - Telemetry (v1.17) must remain opt-in, local-only, and free of network/upload imports; add new event fields only through the `_sanitize_event` whitelist + tests proving sensitive keys are dropped, and never persist raw receipts/URLs/titles/inputs in `telemetry.py`.
 - Lightpanda (v1.19): keep it an **optional external fetch-only backend**. Do not import `lightpanda` from `engines.py`/`modes.py`/`session.py`, do not add it to `open` engine selection/plugin/fingerprint/captcha paths, do not bundle or auto-download its binary, and do not add download/network code to `lightpanda.py`. Any new Lightpanda option must be implemented as a strict allowlist (reject rather than silently ignore), reflected in `CAPABILITIES`/README/docs and covered by offline tests using a fake binary. Keep AGPL-3.0 boundary language and the full bilingual disclaimer in `docs/LIGHTPANDA.md` + `lightpanda.py`.
+- Release tooling (v1.20): keep `scripts/release.py`/`scripts/smoke_bundle.py` stdlib-only and local-first. Never commit `release.local.json` or machine-specific paths/GitHub owners; keep `--dry-run` free of writes/network; keep `--push` clean-tree, non-force, retried via `gh` Git Data API and hash-aligned only after tree verification; never read/store/print tokens; sync must overwrite tracked files only and preserve runtime dirs; smoke must use an isolated `BK_PORT` and clean up temp sessions/dirs. Keep the full bilingual disclaimer in `docs/RELEASE.md`.
 - Batch/script (v1.18): add new batchable actions to `batch.ALLOWED_ACTIONS` + compact `_ACTION_FIELDS` only when the daemon pipeline already handles them (keep `handle_action` as the single implementation). Never add `confirm`/`confirm_list` or nested `batch`/`script` to steps; never auto-approve confirmation inside a batch; never expose local Python execution via MCP or daemon `/batch`. New limits/control nodes require validation caps + runtime guards + tests. New summary logging must remain whitelist-only (no raw spec/params/URLs/variable values).
 
 ---
@@ -243,3 +272,4 @@ binary (AGPL-3.0 boundary: external process invocation only).
 - Site rules intentionally do **not** include any bypass/anti-detection capability; requests for CAPTCHA/login/rate-limit bypass are out of scope and rejected by validator/policy.
 - v1.19 Lightpanda is an **optional external process** for read-only `fetch` only (AGPL-3.0; not bundled, never auto-downloaded; no rendering/screenshots/coordinate clicks/login state/cookies/extensions/fingerprint spoofing; not a sandbox; not an `open` engine). Its `fetch --dump html` CLI returns `status=null` (no HTTP status); custom headers/request bodies/non-GET are explicitly rejected (`LIGHTPANDA_UNSUPPORTED`) instead of silently ignored. Performance figures quoted upstream come from Lightpanda's own benchmarks and may not hold for every page. Unit tests use a fake local binary and are offline; the lite bundle ships no Lightpanda binary.
 - v1.18 batch/script is an orchestration and receipt-compaction layer, **not** a sandbox or anti-exfiltration system. `bk script run --allow-code` executes arbitrary local Python with the user's OS privileges and no isolation; it is CLI-only, opt-in, never exposed via MCP/daemon, and documented as such. Advanced anti-exfiltration policies stay a placeholder. Batch/script unit tests are offline (fake executors/daemons); the portable-bundle smoke test covers `batch validate` / `script --dry-run` / `script run --allow-code` in the lite package.
+- v1.20 release tooling is local developer automation, **not** a sandbox, code-signing system, approval workflow or uploader. It relies on local git/gh auth and GitHub API availability (retries may still fail on network outages); `windows-smoke` CI builds a `--no-embed` source bundle and runs the basic smoke only (no embedded Python, no browser); real-browser smoke is run locally through `smoke_bundle.py --browser` and covers only a local `file://` page via chromium. Sync never deletes extra files in target dirs.

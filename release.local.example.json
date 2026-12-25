@@ -1,0 +1,11 @@
+{
+  "github_repo": "your-name/browserkit",
+  "branch": "main",
+  "gh_cli": "gh",
+  "truth_dir": "tools/browserkit",
+  "release_dir": "release/browserkit",
+  "skill_dir": "skills/browserkit",
+  "board": "workspace/留言板.md",
+  "build_site_packages": ".venv/Lib/site-packages",
+  "ci_workflow": "ci"
+}

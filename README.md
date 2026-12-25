@@ -43,6 +43,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Local policy telemetry / 本地策略遥测 (v1.17) | `bk telemetry status / on / off / report [--days N] / clear --yes` + MCP `browser_telemetry`：**默认关闭、显式开启、纯本地、无网络、不上传仓库**；只存白名单非隐私计数（动作/耗时/成败/失败码/回执字节代理/规则 id/仅主机名），不存 URL 路径/标题/正文/输入值/Cookie/凭据；报告关联站点规则失效候选、效率与指纹趋势，仅用于用户自我优化；关闭时支持只读 journal 回退复盘 |
 | Batch & script workflow / 批量与脚本工作流 (v1.18) | `bk batch run/validate`、`bk script run/validate`（JSON 声明式流程 + 显式 `--allow-code` 本地 Python 子进程）+ MCP `browser_batch` + REST `POST /batch`：一次执行多步既有动作，默认 compact 白名单回执 + 聚合结果；`mode=script` 支持 `vars/${var}/as/set/when/if/repeat/foreach` 纯 JSON 控制流；`on_error`、`max_seconds`（默认 120，上限 600）、`max_steps`（上限 100）、`final_snapshot`、`dry_run`；复用隐私脱敏/导出拦截/journal/遥测/站点规则/插件 hooks/不可逆确认刹车；`confirm` 禁止在步骤内，命中确认强制停止；MCP/daemon 永不执行本地代码 |
 | Lightpanda external fetch / Lightpanda 外部只读抓取 (v1.19) | `bk fetch <url> --engine lightpanda [--wait-until ...] [--wait-ms N] [--obey-robots]` + MCP `browser_fetch` + REST `action=fetch` + batch `fetch` 步骤：可选调用**你本机自行安装**的 Lightpanda 二进制（AGPL-3.0）；执行 JS 后返回 HTML 并复用 `out/queries/show_html` 提取流程；**不随仓库/绿色包分发、不自动下载、仅 GET 只读、非 `open` 主会话引擎**；无渲染/截图/坐标点击/登录态/Cookie/扩展/反指纹；不是沙箱；`bk engine health/matrix` 的 `external_engines` 登记能力与可用性；完整中英免责声明见 `docs/LIGHTPANDA.md` |
+| Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
 
 ## Quick start / 快速开始
 
@@ -71,14 +72,15 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.19.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.20.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
-- 全量需求、验收状态与后续候选（R-01 ~ R-63）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+- 全量需求、验收状态与后续候选（R-01 ~ R-64）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 - Planned / 明确占位：隐私引用库的高级泄露防护策略（origin 绑定 / TTL / 一次性引用等，`antileak.enabled=false`）
 - Not yet integrated / 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
 - Optional external fetch / 可选外部抓取 (v1.19)：Lightpanda 需自行安装并设 `BK_LIGHTPANDA_BIN`（或 PATH / 同级 `tools/lightpanda`）；不随包分发、不自动下载，仅 `fetch --engine lightpanda` 只读抓取
+- Release automation / 发布自动化 (v1.20)：`scripts/release.py`（默认本地/可 `--dry-run`；`--push/--wait-ci` 才经已登录 `gh` 访问 GitHub）+ `scripts/smoke_bundle.py`（绿色包基础冒烟与可选真实浏览器冒烟）+ CI `windows-smoke`；配置模板 `release.local.example.json`
 
 ### Trust mode & auto-injection / 信任模式与自动注入 (v1.10)
 
@@ -208,12 +210,17 @@ bk script run my_flow.py --allow-code -p demo   # explicit opt-in local Python s
 bk fetch https://example.com --engine lightpanda --show-html   # v1.19: optional external Lightpanda (self-installed; AGPL-3.0); JS + DOM, no rendering
 bk engine health                      # v1.19: includes external_engines.lightpanda availability/capabilities
 python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
+python scripts/release.py --dry-run                               # v1.20: preflight/tests/build/smoke/sync/push/CI plan, no writes/network
+python scripts/release.py --commit --push --wait-ci --note-file release_note.md   # one-click release (configure release.local.json first)
+python scripts/smoke_bundle.py --bundle dist/browserkit-lite-<version>.zip --browser   # bundle + optional real-browser smoke
 ```
 
 See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_SAFETY.md) for the full mode matrix, health model, confirmation flow and disclaimers（完整模式矩阵、健康模型、确认流程与免责声明）.  
 Policy telemetry (v1.17) is **default OFF, local-only, never uploaded to this repository or any third party**; see [`docs/TELEMETRY.md`](docs/TELEMETRY.md) for data fields, opt-in switch, report thresholds and the full bilingual disclaimer（数据字段、开关、报告口径与完整中英免责声明）.
 
 Batch & script workflow (v1.18) cuts per-step round-trips while reusing the same privacy/redaction/confirmation/journal pipeline; Python `--allow-code` runs with your OS privileges and **no sandbox** — never run untrusted scripts. See [`docs/BATCH.md`](docs/BATCH.md) for the full bilingual disclaimer（完整中英免责声明）.
+
+Release automation (v1.20) chains preflight, unit tests, lite-bundle build, bundle smoke, truth/release/Skill/board sync, commit, retried `gh` Git Data API push and CI polling; it is local-first (`--dry-run` performs no writes or network), reads paths from git-ignored `release.local.json`, never reads/stores tokens, and is **not** a signing/approval system or sandbox. See [`docs/RELEASE.md`](docs/RELEASE.md) for configuration, flags, boundaries and the full bilingual disclaimer（完整中英免责声明）.
 
 Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bundled, never auto-downloaded** (upstream **AGPL-3.0**, invoked only as an external process), and **not** an `open` session engine. It runs JS and returns HTML for read-only GET fetches, but has **no rendering/screenshots/coordinate clicks/login state/extensions/fingerprint spoofing** and is **not a sandbox**. See [`docs/LIGHTPANDA.md`](docs/LIGHTPANDA.md) for usage, error codes, AGPL boundary and the full bilingual disclaimer（完整中英免责声明）.
 
@@ -295,10 +302,10 @@ plugins/         builtin plugin examples / 内置插件示例 (action-audit hook
 marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范
 site_rules/      builtin declarative site adaptation pack, schema, README, CONTRIBUTING / 内置声明式站点规则包与投稿规范
 proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
-docs/            SKILL.md, REQUIREMENTS.md, ECOSYSTEM.md, ARCHITECTURE.md, HEALTH_SAFETY.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
+docs/            SKILL.md, REQUIREMENTS.md, RELEASE.md, ECOSYSTEM.md, ARCHITECTURE.md, HEALTH_SAFETY.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
 tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)
 tools/           bootstrap_fpgen.py, fix_fpgen_model.py
-scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
+scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, release.py (v1.20), smoke_bundle.py (v1.20), install.sh
 ```
 
 ## Security & acceptable use / 安全与合规使用

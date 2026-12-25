@@ -32,3 +32,21 @@ jobs:
           python -m compileall -q browserkit proxyd
           python -m pip install pytest requests puremagic
           pytest -q tests/unit
+
+  windows-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test deps (offline-safe subset)
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest requests puremagic
+      - name: Build source-only bundle (no embed)
+        run: python scripts/build_lite.py --no-embed --out dist/browserkit-lite-ci.zip
+      - name: Smoke bundle on Windows
+        run: python scripts/smoke_bundle.py --bundle dist/browserkit-lite-ci.zip
+      - name: Unit tests (Windows)
+        run: pytest -q tests/unit
