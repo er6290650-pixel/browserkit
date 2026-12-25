@@ -45,6 +45,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Lightpanda external fetch / Lightpanda 外部只读抓取 (v1.19) | `bk fetch <url> --engine lightpanda [--wait-until ...] [--wait-ms N] [--obey-robots]` + MCP `browser_fetch` + REST `action=fetch` + batch `fetch` 步骤：可选调用**你本机自行安装**的 Lightpanda 二进制（AGPL-3.0）；执行 JS 后返回 HTML 并复用 `out/queries/show_html` 提取流程；**不随仓库/绿色包分发、不自动下载、仅 GET 只读、非 `open` 主会话引擎**；无渲染/截图/坐标点击/登录态/Cookie/扩展/反指纹；不是沙箱；`bk engine health/matrix` 的 `external_engines` 登记能力与可用性；完整中英免责声明见 `docs/LIGHTPANDA.md` |
 | Real-device fingerprint alignment / 真机指纹对齐 (v1.20.1) | 无头 Chromium 自动对齐本机主屏逻辑尺寸/DPR、真实桌面窗口大小、原生 UA-CH（`platformVersion=12.0.0` 不再被降级为 10.0）和主世界/Worker/iframe 一致；`bk fp check` 增加 `host_screen/client_hints_high/worker_consistency/iframe_consistency/window_metrics`；`BK_HOST_SCREEN=1707x1067@1.5` 可手动指定基线；边界见 `docs/MODES.md` |
 | Fingerprint protocol probes & online benchmark audit / 指纹协议探针与外部基准审计 (v1.21) | `bk fp check` 新增 CDP `Runtime.enable` 泄漏探针（`cdp_runtime_leak/automation_globals/webdriver_native`）与 WebRTC 候选检查（`webrtc_leak/proxy_timezone`）；Chromium 代理/`block_webrtc` 自动加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`；`bk fp audit [--online] [--only ...] [--timeout N]`（MCP `browser_fingerprint action=audit`）默认只做本地检查，显式 `--online` 才访问公开测试页并只返回脱敏摘要（不存完整页面/截图/Cookie，不自动上传）；不承诺任何站点 100% 不识别 |
+| Prompt-injection guard / 提示词注入防护 (v1.22) | 本地确定性分层防护，非模型判官：`snapshot/text` 的网页正文用随机 nonce 包裹为不可信数据（防边界伪造）；扫描可见/隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta、URL 与 `fetch/extract` 字段；当前页高风险或会话 `tainted` 时，`click/fill/type/press/select/upload/goto/eval/export` 等敏感动作复用 v1.16 确认刹车；`bk guard status/scan/mode off\|warn\|strict/reset --yes`（MCP `browser_guard`；batch `prompt_guard_status/scan`）；仅缓解不承诺 100%，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力；完整中英免责声明见 `docs/MODES.md` 第 11 节 |
 | Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
 
 ## Quick start / 快速开始
@@ -74,7 +75,7 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.21.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.22.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
@@ -199,6 +200,9 @@ bk open demo --url https://example.com && bk fp check -p demo
 # BK_HOST_SCREEN=1707x1067@1.5 bk fp check -p demo
 bk fp audit -p demo                    # v1.21: local check + protocol probes; NO network by default
 bk fp audit -p demo --online --only sannysoft,creepjs   # explicit opt-in public benchmark pages; redacted summary only
+bk guard status -p demo               # v1.22: prompt-injection guard status (mode/risk/taint/findings)
+bk guard scan -p demo                 # rescan visible + hidden DOM/comment/hidden-input signals
+bk guard mode strict                  # opt-in strict: all write/navigation/script actions on web pages require confirmation
 bk engine health -p demo              # v1.16: engine availability + fingerprint trend + explicit fallback advice
 bk engine matrix                      # mode × engine availability matrix
 bk click e9 --risk irreversible       # risky action -> CONFIRMATION_REQUIRED (nothing executed)
@@ -231,6 +235,8 @@ Release automation (v1.20) chains preflight, unit tests, lite-bundle build, bund
 Real-device fingerprint alignment (v1.20.1) makes headless Chromium match the host machine's real Chrome baseline on verifiable page signals: logical screen size/DPR, realistic window bounds, native UA-CH metadata and main-world/Worker/iframe consistency; `bk fp check` now compares against the host screen baseline. It is a local consistency check for sites you own or are authorized to test — **not** a guarantee of passing every site's anti-bot checks, not a sandbox, and not a tool for bypassing login, CAPTCHA, access controls, paywalls, risk controls or rate limits. IP/proxy egress, account behavior and network/TLS fingerprints remain your responsibility. See [`docs/MODES.md`](docs/MODES.md) for the full bilingual disclaimer.
 
 Fingerprint protocol probes & online benchmark audit (v1.21) add local CDP `Runtime.enable` leak and WebRTC/proxy-timezone checks to `bk fp check`; `bk fp audit` stays offline unless you explicitly pass `--online` (MCP `online=true`). Online mode visits public test pages for QA on sites you own or are authorized to test, keeps only redacted keyword/failed-row summaries (no full HTML/screenshots/Cookies, IPs masked), never uploads anything, and is **not** a guarantee of passing any site's anti-bot checks or a tool for bypassing login, CAPTCHA, access controls, paywalls, risk controls or rate limits. See [`docs/MODES.md`](docs/MODES.md) for the full bilingual disclaimer.
+
+Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web text is explicitly marked untrusted, common injection/exfiltration signals and hidden DOM instructions are scanned, and risky actions can reuse the confirmation brake. It is **not** a model judge, sandbox, or a 100% guarantee, and it does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; see the full bilingual disclaimer in [`docs/MODES.md`](docs/MODES.md).
 
 Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bundled, never auto-downloaded** (upstream **AGPL-3.0**, invoked only as an external process), and **not** an `open` session engine. It runs JS and returns HTML for read-only GET fetches, but has **no rendering/screenshots/coordinate clicks/login state/extensions/fingerprint spoofing** and is **not a sandbox**. See [`docs/LIGHTPANDA.md`](docs/LIGHTPANDA.md) for usage, error codes, AGPL boundary and the full bilingual disclaimer（完整中英免责声明）.
 

@@ -153,3 +153,27 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 外部基准审计仅用于自有或明确授权站点的 QA/可访问性/合规自动化测试；结果是公开测试页的观测摘要，不代表任何具体站点的风控结论，也不保证 100% 不被识别；不得用于绕过登录、验证码、访问控制、付费墙、风控或限流。
 
 The external benchmark audit is only for QA, accessibility and compliant automation testing on sites you own or are explicitly authorized to test. Results are observations from public test pages, not a guarantee about any specific site or 100% undetectability, and it must not be used to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits.
+
+## 11. v1.22 提示词注入防护层（Prompt-Injection Guard）
+
+参考行业标杆（非逐字照搬，按 browserkit 本地优先架构落地）：
+- **OWASP LLM01 Prompt Injection**：输入/输出过滤、最小权限、敏感动作人工确认、隔离不可信内容、对抗测试、辅助分类器只做补充。
+- **Microsoft Spotlighting + Prompt Shields**：不可信内容用随机边界/datamark 包裹；确定性规则优先，分类器不是唯一防线。
+- **Google 安全监督 Agent**：确定性规则 + 独立状态追踪（taint/provenance）+ 选择性 LLM judge + 严格失败策略；本项目不调用模型，采用确定性规则与扫描失败时 strict 默认确认。
+- **Anthropic Claude for Chrome**：站点权限、动作确认、高危类别阻止、面向浏览器特有注入面（隐藏 DOM 字段/注释/属性/URL/标签页）。
+- **OpenAI ChatGPT Atlas**：显式权限与确认、敏感数据来源-目标约束、持续监控；本项目复用 v1.16 确认刹车并标记不可信数据。
+- **双 LLM / CaMeL 思路**：不可信数据不能直接决定控制流、工具调用需能力约束；本项目用“数据标记 + taint + 动作门控”实现轻量版。
+
+本项目的实现：
+- **不可信数据边界（Spotlighting）**：默认 `warn` 模式下，`snapshot` 与 `text` 返回的 `text` 用 `<<UNTRUSTED_WEB_CONTENT nonce="..." source="...">> ... <<END_UNTRUSTED_WEB_CONTENT nonce="...">>` 包裹，页面内伪造的边界标记会被转义；同时返回 `content_trust="untrusted"` 与 `prompt_guard` 摘要。
+- **确定性扫描**：`bk guard scan` / 每次快照自动扫描可见文本、隐藏 DOM（`display:none` / `visibility:hidden` / `opacity:0` / `aria-hidden` / 1px / 屏外 / 透明字 / clip / 小字号）、HTML 注释、隐藏 input、`title` / `alt` / `aria-label` / `placeholder` / `meta`、URL 查询串；`fetch` / `extract` 扫描结构化文本字段；检测指令覆盖、角色标签伪造、诱导泄露敏感数据、诱导调用工具/脚本、AI 话术、Markdown 图片外链、Base64/转义载荷、零宽/双向控制字符。隐藏文本一旦出现任何指令信号升级为高风险。
+- **状态追踪（taint）**：会话发现高风险注入内容后标记 `tainted`，即使用户之后跳到干净页面，后续敏感动作仍继续受保护；`bk guard reset -p P --yes` 可显式清除。
+- **动作确认门控**：`warn`（默认）下，当前页高风险或会话 `tainted` 时，`click / hold / drag / press / select / upload / fill / type / eval / goto / back / forward / reload / export_state / export_cookies` 复用 v1.16 一次性确认刹车（`CONFIRMATION_REQUIRED` → `bk confirm <id> --yes` → 带 `confirm_token` 重试）；`strict` 下不可信网页上的这些动作一律需确认，扫描失败也默认需确认；`off` 完全关闭。
+- **CLI / MCP / batch**：`bk guard status|scan|mode off|warn|strict|reset --yes`；MCP `browser_guard`（`action=status|scan|mode|reset`）；batch 允许 `prompt_guard_status` / `prompt_guard_scan`。优先级：环境变量 `BK_PROMPT_GUARD` > `profile.prompt_guard` > `config/runtime.json` 的 `prompt_guard` > 默认 `warn`。
+- **边界**：本地确定性规则不是模型判官、不是沙箱、不保证 100% 防住提示词注入；扫描失败在 `warn` 下放行并记录、在 `strict` 下默认确认；不自动联网、不上传网页内容；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力。
+
+### 完整中英免责声明 / Full bilingual disclaimer
+
+提示词注入防护层是本地、确定性的分层缓解能力，不是模型判官、不是沙箱，也不承诺 100% 防住提示词注入或所有间接注入载体（如图片像素内文字、音频、第三方脚本动态生成内容）；仅用于合法授权的自动化与 QA 测试。网页内容始终应视为不可信数据。不得用于绕过登录、验证码、访问控制、付费墙、风控或限流。
+
+The prompt-injection guard is a local, deterministic mitigation layer, not a model judge, not a sandbox, and does not guarantee 100% protection against prompt injection or every indirect channel (e.g. text inside image pixels, audio, or dynamically generated third-party script content). It is for authorized automation and QA only. Web content must always be treated as untrusted data, and it must not be used to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits.

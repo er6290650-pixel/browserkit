@@ -31,7 +31,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, batch, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
-                        privacy_vault, runtime, safety, telemetry)
+                        privacy_vault, prompt_guard, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -56,7 +56,7 @@ _STAGED_ACTIONS = {
     "goto", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "back", "forward", "reload", "wait", "wait_clear", "tabs",
 }
-_PAUSE_ALLOW = {"ack", "close", "inject", "info", "fingerprint", "fingerprint_audit"}
+_PAUSE_ALLOW = {"ack", "close", "inject", "info", "fingerprint", "fingerprint_audit", "prompt_guard_status", "prompt_guard_scan"}
 
 
 def _alive(s):
@@ -148,7 +148,8 @@ async def _prepare_action(s, action, payload):
 
 # v1.10：自动注入上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust）
 _AUTO_SKIP = {"netlog", "cookies", "fingerprint", "fingerprint_audit", "downloads", "export_state", "export_cookies",
-              "phase", "info", "close", "ack", "inject"}
+              "phase", "info", "close", "ack", "inject", "prompt_guard_status", "prompt_guard_scan",
+              "prompt_guard_mode", "prompt_guard_reset"}
 
 
 async def _attach_auto(s, res, action):
@@ -396,6 +397,12 @@ async def _dispatch(s, action, p):
         return await s.fingerprint_check()
     if action == "fingerprint_audit":
         return await s.fingerprint_audit(online=bool(p.get("online")), only=p.get("only"), timeout=p.get("timeout", 20))
+    if action == "prompt_guard_status":
+        return await s.prompt_guard_status()
+    if action == "prompt_guard_scan":
+        return await s.prompt_guard_scan(max_text=p.get("max_text", 12000))
+    if action == "prompt_guard_reset":
+        return prompt_guard.reset_session(s, yes=bool(p.get("yes")))
     if action == "snapshot":
         res = await s.snapshot(max_refs=p.get("max_refs"), max_text=p.get("max_text"),
                                include_text=p.get("include_text", True),
@@ -604,7 +611,7 @@ async def _handle_extract(s, p):
     return r
 
 
-async def _handle_fetch(p):
+async def _handle_fetch(p, profile=None):
     """v1.7.1/v1.19 fetch：默认 Scrapling Fetcher（curl_cffi）；可选 engine=lightpanda 外部只读 JS 渲染抓取；无需 open 会话。"""
     url = p.get("url")
     if not url:
@@ -662,6 +669,11 @@ async def _handle_fetch(p):
     elif r.get("code") in ("BAD_ENGINE", "LIGHTPANDA_UNSUPPORTED", "LIGHTPANDA_BAD_OPTION", "LIGHTPANDA_BAD_URL"):
         r.setdefault("hint", ("Lightpanda 仅支持 GET 只读抓取（不支持请求体/自定义头/登录态）；"
                               "可用默认 --engine http，或 bk open -p P --url URL 做交互/登录/截图。"))
+    if r.get("ok"):
+        try:
+            r = prompt_guard.attach_external_result(r, action="fetch", profile=profile)
+        except Exception:
+            pass
     return r
 
 
@@ -679,7 +691,10 @@ async def _handle_action_inner(payload):
         return {"ok": True, "profile": profile, "noted": True, "text": text[:1000], "run_id": _run_id(SESSIONS.get(profile))}
     if action == "fetch":
         # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
-        return enrich_failure(await _handle_fetch(payload), context="/action")
+        return enrich_failure(await _handle_fetch(payload, profile=profile), context="/action")
+    # v1.22 提示词注入防护：全局模式设置（不需要 open 会话）
+    if action == "prompt_guard_mode":
+        return prompt_guard.set_mode(payload.get("mode") or payload.get("value"))
     # v1.16 引擎健康度（只读、本地）：不需要 open 会话；若已打开则带会话信息
     if action == "engine_health":
         return engine_health.health(profile, session=SESSIONS.get(profile))
@@ -748,8 +763,16 @@ async def _handle_action_inner(payload):
             return res
         # v1.16 不可逆动作确认刹车：在环境刹车/执行之前拦截；不因信任模式绕过
         confirmed_irreversible = False
-        if action not in ("ack", "inject", "close", "fingerprint", "fingerprint_audit"):
+        if action not in ("ack", "inject", "close", "fingerprint", "fingerprint_audit",
+                          "prompt_guard_status", "prompt_guard_scan", "prompt_guard_mode", "prompt_guard_reset"):
             risk = await safety.inspect_action(s, action, payload)
+            if not risk.get("irreversible"):
+                try:
+                    grisk = await prompt_guard.inspect_action(s, action, payload)
+                    if grisk.get("irreversible"):
+                        risk = grisk
+                except Exception:
+                    pass
             if risk.get("irreversible"):
                 token = payload.get("confirm_token")
                 if token:
@@ -818,6 +841,11 @@ async def _handle_action_inner(payload):
                 pass
         if error is not None:
             raise error
+        if isinstance(res, dict):
+            try:
+                res = await prompt_guard.enrich_result(s, action, res, payload)
+            except Exception:
+                pass
         await _attach_auto(s, res, action)
         return _decorate(s, res, ctx)
 

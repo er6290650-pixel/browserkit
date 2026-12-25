@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins, privacy, runtime, state, ui
+from . import adaptive, axtree, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins, privacy, prompt_guard, runtime, state, ui
 from .ecosystem import sites as site_rules
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
@@ -614,6 +614,34 @@ class Session:
         except Exception:
             pass
         return out
+
+    async def prompt_guard_scan(self, max_text=12000):
+        """v1.22：重新扫描当前页面可见/隐藏 DOM 的提示词注入信号并更新会话 taint 状态。"""
+        try:
+            if self.page is None:
+                self.ensure_live_page()
+            scan = await prompt_guard.inspect_page(self, force=True, max_text=int(max_text or 12000))
+            meta = prompt_guard.state_summary(self, include_findings=True)
+            meta.update({"ok": True, "profile": self.profile, "url": scan.get("url") or "",
+                         "frames": scan.get("frames"),
+                         "tldr": (f"扫描到 {len(scan.get('findings') or [])} 个注入信号，"
+                                  f"最高风险 {meta.get('risk')}，隐藏文本 {meta.get('hidden_count', 0)} 条。"),
+                         "disclaimer": {"zh": prompt_guard.DISCLAIMER_ZH, "en": prompt_guard.DISCLAIMER_EN}})
+            return meta
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "PROMPT_GUARD_SCAN_FAILED", "profile": self.profile,
+                    "error": f"{type(e).__name__}: {e}"[:200],
+                    "hint": "先 bk open 并确认页面可用后重试；strict 模式下扫描失败会默认要求确认。"}
+
+    async def prompt_guard_status(self):
+        """v1.22：查看提示词注入防护模式、当前页风险与会话 taint 状态。"""
+        try:
+            if self.page is None:
+                self.ensure_live_page()
+            return await prompt_guard.status(self)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "PROMPT_GUARD_STATUS_FAILED", "profile": self.profile,
+                    "error": f"{type(e).__name__}: {e}"[:200]}
 
     async def fingerprint_check(self):
         """v1.9：指纹一致性自检（页面真实信号 vs profile 声明 / 当前模式）。"""

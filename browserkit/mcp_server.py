@@ -190,6 +190,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"profile": S, "record": B,
                                                        "action": {"type": "string", "enum": ["check", "audit"]},
                                                        "online": B, "only": S, "timeout": I}}},
+    {"name": "browser_guard",
+     "description": "提示词注入防护（v1.22，本地确定性、非模型判官）：action=status(默认) 查看当前模式/当前页风险/会话 taint；scan 重新扫描当前页可见与隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta，返回 findings；mode 设置全局防护 off/warn/strict；reset 需 yes=true 清除会话 taint。warn(默认) 会包裹 snapshot/text 的不可信正文并用随机 nonce 标界，出现高风险或会话 tainted 时，click/fill/type/press/select/upload/goto/eval/export 等敏感动作自动复用 v1.16 确认刹车；strict 下不可信网页上的这些动作都需确认。仅用于合法授权自动化与 QA，不承诺 100% 防住注入，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "scan", "mode", "reset"]},
+                                                       "profile": S, "value": {"type": "string", "enum": ["off", "warn", "strict"]},
+                                                       "mode": {"type": "string", "enum": ["off", "warn", "strict"]},
+                                                       "max_text": I, "yes": B}}},
     {"name": "browser_engine",
      "description": "引擎健康度与指纹趋势（v1.16，本地离线）：action=health(默认) 评估当前模式/引擎是否可用 + 指纹历史趋势 + 显式降级建议（绝不在会话中途静默切引擎）；matrix 返回模式×引擎可用性矩阵；history 查看本地摘要历史。check=true 且已打开会话时先跑一次 fp check 并记录。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["health", "matrix", "history"]},
@@ -419,6 +425,18 @@ def call_tool(name, args):
     if name == "proxy_pull":
         return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
                                        timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
+    if name == "browser_guard":
+        act = args.get("action") or "status"
+        if act == "mode":
+            return client.api_action(prof, "prompt_guard_mode", mode=args.get("value") or args.get("mode"))
+        if act == "reset":
+            if args.get("yes") is not True:
+                return {"ok": False, "code": "CONFIRM_YES_REQUIRED",
+                        "error": "清除提示词注入 taint 需显式 yes=true"}
+            return client.api_action(prof, "prompt_guard_reset", yes=True)
+        if act == "scan":
+            return client.api_action(prof, "prompt_guard_scan", max_text=args.get("max_text") or 12000)
+        return client.api_action(prof, "prompt_guard_status")
     if name == "browser_fingerprint":
         if args.get("action") == "audit":
             return client.api_action(prof, "fingerprint_audit", online=bool(args.get("online")),

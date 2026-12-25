@@ -58,7 +58,8 @@ ON_ERROR_MODES = ("stop", "continue")
 # 明确排除 confirm / confirm_list（不可在批内自我批准），以及 batch/script 嵌套。
 ALLOWED_ACTIONS = (
     "open", "close",
-    "goto", "snapshot", "fingerprint", "fingerprint_audit", "ax", "adapt", "extract",
+    "goto", "snapshot", "fingerprint", "fingerprint_audit", "prompt_guard_status", "prompt_guard_scan",
+                    "ax", "adapt", "extract",
     "click", "hover", "hold", "drag", "drag_to", "phase",
     "fill", "type", "select", "upload", "dialog", "downloads", "netlog",
     "cookies", "press", "scroll", "wait", "wait_clear", "challenge",
@@ -155,6 +156,8 @@ _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
     "note": ("noted", "text"),
     "fingerprint": ("score", "grade", "failed", "warned", "checks", "history_recorded", "engine_health"),
     "fingerprint_audit": ("score", "grade", "local", "online", "checked_at"),
+    "prompt_guard_status": ("mode", "risk", "tainted", "hidden_count", "findings", "current_url"),
+    "prompt_guard_scan": ("mode", "risk", "tainted", "hidden_count", "findings", "current_url", "url"),
     "fetch": ("status", "status_code", "url", "queries", "text", "json", "out", "engine",
               "headers", "bytes", "truncated", "max_chars", "title", "html_len", "elapsed_ms",
               "extracts", "cookies", "renderer", "external", "license", "render", "screenshot",

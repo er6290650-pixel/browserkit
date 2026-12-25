@@ -11,7 +11,7 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 from . import (__version__, batch, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
-               preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
+               preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, safety, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -595,6 +595,17 @@ def build_parser():
     q.add_argument("--online", action="store_true", help="显式联网访问公开测试页（默认只做本地检查）")
     q.add_argument("--only", default=None, help="逗号分隔站点: sannysoft,creepjs,browserscan,browserleaks_webrtc,browserleaks_tls,deviceinfo 或 all")
     q.add_argument("--timeout", type=int, default=20, help="单站点加载超时秒数（5-60，默认 20）")
+
+    # v1.22 提示词注入防护：不可信内容标记 + 隐藏/注入扫描 + 动作确认
+    gp = sub.add_parser("guard", aliases=["pg"], help="提示词注入防护（v1.22）：不可信网页内容标记/扫描/动作确认")
+    gps = gp.add_subparsers(dest="guard_cmd")
+    _add_profile_opt(gps.add_parser("status", help="查看防护模式、当前页风险与会话 taint（默认）"))
+    q = _add_profile_opt(gps.add_parser("scan", help="重新扫描当前页面可见/隐藏文本与注入信号"))
+    q.add_argument("--max-text", type=int, default=12000, help="最多扫描的可见文本字符数（默认 12000）")
+    q = gps.add_parser("mode", help="设置全局防护模式（写入 config/runtime.json）")
+    q.add_argument("value", choices=list(prompt_guard.MODES))
+    q = _add_profile_opt(gps.add_parser("reset", help="清除当前会话 taint 与历史告警（需 --yes）"))
+    q.add_argument("--yes", action="store_true", help="确认清除")
 
     # v1.16：引擎健康度 / 模式矩阵 / 指纹趋势（本地离线、只读摘要）
     en = sub.add_parser("engine", aliases=["eng"], help="引擎健康度与指纹趋势：health（默认）/ matrix / history")
@@ -1287,6 +1298,25 @@ def main(argv=None):
                                         only=getattr(args, "only", None), timeout=getattr(args, "timeout", 20))
                 return out(res, 0 if res.get("ok") else 1)
             res = client.api_action(p, "fingerprint", no_record=bool(getattr(args, "no_record", False)))
+            return out(res, 0 if res.get("ok") else 1)
+        if cmd in ("guard", "pg"):
+            gcmd = getattr(args, "guard_cmd", None) or "status"
+            if gcmd == "mode":
+                try:
+                    return out(prompt_guard.set_mode(getattr(args, "value", None)))
+                except Exception as e:  # noqa: BLE001
+                    return out({"ok": False, "error": str(e), "hint": "bk guard mode off|warn|strict"}, 1)
+            if gcmd == "reset":
+                if not getattr(args, "yes", False):
+                    return out({"ok": False, "code": "CONFIRM_YES_REQUIRED",
+                                "error": "清除提示词注入 taint 需显式 --yes",
+                                "hint": "bk guard reset -p <profile> --yes"}, 1)
+                res = client.api_action(p, "prompt_guard_reset", yes=True)
+                return out(res, 0 if res.get("ok") else 1)
+            if gcmd == "scan":
+                res = client.api_action(p, "prompt_guard_scan", max_text=int(getattr(args, "max_text", 12000)))
+            else:
+                res = client.api_action(p, "prompt_guard_status")
             return out(res, 0 if res.get("ok") else 1)
         if cmd in ("engine", "eng"):
             try:

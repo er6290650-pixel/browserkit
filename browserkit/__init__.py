@@ -3,4 +3,4 @@
 browserkit —— 面向 AI Agent 的受管浏览器自动化与访问工具包（Camoufox/Camoucat + Patchright 整合）。
 """
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"

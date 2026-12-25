@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "browserkit-agent"
-version = "1.21.0"
+version = "1.22.0"
 description = "Managed browser automation and accessibility toolkit for AI agents: ref-driven snapshots, natural pacing input, proxy pool, runtime modes, local non-private preference learning. CLI + MCP + REST. / 面向 AI Agent 的受管浏览器自动化工具包：页面观测、交互动作、运行模式、本地非隐私偏好画像。"
 readme = "README.md"
 requires-python = ">=3.10"

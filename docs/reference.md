@@ -301,3 +301,11 @@ MCP 客户端配置（通用）：
 - `bk fp audit [-p P] [--online] [--only ...] [--timeout N]`；默认不联网，显式 `--online` 才访问公开测试页并仅输出脱敏摘要。
 - MCP `browser_fingerprint` 增加 `action=audit` / `online` / `only` / `timeout`；batch 新增 `fingerprint_audit`。
 - 完整中英免责声明见 `docs/MODES.md` 第 10 节。
+
+
+## v1.22 新增：提示词注入防护（`bk guard`）
+
+- `bk guard status|scan|mode off|warn|strict|reset --yes`；MCP `browser_guard`；batch `prompt_guard_status/prompt_guard_scan`。
+- `snapshot/text` 的不可信正文用随机 nonce 边界包裹；`prompt_guard` 字段返回 `mode/risk/tainted/hidden_count/findings`。
+- `warn`（默认）/ `strict` 下敏感动作复用确认刹车；`bk guard reset -p P --yes` 清除会话 taint。
+- 完整中英免责声明见 `docs/MODES.md` 第 11 节：本地确定性缓解，不是模型判官/沙箱，不保证 100%，不提供绕过能力。
