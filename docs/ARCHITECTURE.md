@@ -50,13 +50,15 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 |---|---|---|
 | `cli.py` | argparse for all `bk` commands, local command log writer, dispatch | Only registers/dispatches; `manage/hub/eco/ecosystem/site` delegate to `ecosystem.cli`. |
 | `mcp_server.py` | MCP JSON-RPC stdio server, tool schemas + `call_tool` dispatch | `browser_manage` / `browser_ecosystem` call `ecosystem.*`; no business logic in schema handlers. |
-| `daemon.py` | background HTTP daemon, session lifecycle | Unchanged by v1.15 except logging/previous integrations. |
+| `daemon.py` | background HTTP daemon, session lifecycle | v1.16: `safety` confirmation brake before execution; `engine_health.record_report` on fingerprint actions; read-only `engine_health/engine_matrix/engine_history` and independent `confirm/confirm_list` actions (no open required). |
 | `session.py` | Playwright session abstraction: navigation, snapshot/actions, auto context, downloads/media/network, adaptive/ax, site-rule hook | `_finalize_nav` calls `ecosystem.sites.apply_after_nav`; `context_summary` adds static `site_rule` context. Failures are non-fatal. |
 | `plugins.py` | **Single engine** for plugins (script/hook/adapter/builtin), Chrome/Edge extensions (MV2/MV3), user scripts (`.user.js`, minimal GM layer), marketplace index, registry aggregation, hook bus | v1.13/v1.14 engine retained as-is; v1.15 consumes it via `ecosystem.manager`. |
 | `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation reads it incrementally. |
 | `preferences.py` | Local non-private behavior profile (`pref`) | Independent from feedback; both use non-private signals but different purposes (auto runtime mode vs site rules). |
 | `privacy_vault.py`, `trust.py`, `private_refs` | Trust mode (default off) privacy vault + salted hashes + runtime placeholder substitution | v1.10/v1.11; unchanged. |
 | `engines.py`, `modes.py`, `axtree.py`, `adaptive.py`, `captcha.py`, `downloader.py`, `media_sniff.py`, `down` tools | Foundation capabilities | Exposed through session/CLI; ecosystem must not duplicate them. |
+| `engine_health.py` (v1.16) | Local engine/dependency inventory, mode×engine matrix, fingerprint summary history + trend, explicit health advice | Only reads local deps + `data/health/fingerprints.jsonl`; never stores URLs/titles/signals; never switches engines mid-session. |
+| `safety.py` (v1.16) | Irreversible-action heuristic + local confirmation store (pending/one-time token bound to profile/action/payload digest) | Protocol guardrail only (not sandbox/anti-exfiltration); daemon calls it before env-brake/execution; trust mode never bypasses it. |
 
 ### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
 

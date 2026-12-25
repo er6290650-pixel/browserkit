@@ -8,12 +8,17 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, modes, paths, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import (__version__, client, config, downloader, engine_health, modes, paths, plugins, preferences,  # noqa: E402
+               privacy, privacy_vault, proxy_pool, proxy_sources, safety)
 from .ecosystem import common as eco_common, feedback as eco_feedback, manager as eco_manager, sites as eco_sites  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
 I = {"type": "integer"}
+RISK_OPTS = {"risk": {"type": "string", "enum": ["normal", "irreversible"],
+                      "description": "irreversible 强制走确认刹车；不传时对 click/hold/drag/press/eval 做保守关键词启发式"},
+             "confirm_token": {"type": "string",
+                               "description": "CONFIRMATION_REQUIRED 后经 browser_confirm 换取的一次性 token；绑定动作与参数"}}
 
 TOOLS = [
     {"name": "browser_open",
@@ -34,8 +39,8 @@ TOOLS = [
      "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B}}},
     {"name": "browser_click",
-     "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走平滑鼠标轨迹，Camoufox 由驱动层自然节拍处理。",
-     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "button": S, "click_count": I}, "required": ["target"]}},
+     "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走平滑鼠标轨迹，Camoufox 由驱动层自然节拍处理。v1.16：命中不可逆动作（显式 risk=irreversible 或目标文案含提交/支付/删除/发送等）首次返回 CONFIRMATION_REQUIRED，经 browser_confirm 换 token 后带 confirm_token 重试。",
+     "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "button": S, "click_count": I, **RISK_OPTS}, "required": ["target"]}},
     {"name": "browser_hover",
      "description": "悬停到元素上（触发 hover 菜单、下拉浮层、tooltip）。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S}, "required": ["target"]}},
@@ -43,7 +48,7 @@ TOOLS = [
      "description": "长按元素指定毫秒后松开（通用 Press and Hold 验证/长按按钮）：页面坐标系内按下→保持（可选微抖动）→松开，不受系统 DPI/窗口坐标影响。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "hold_ms": I,
                                                      "button": {"type": "string", "enum": ["left", "right", "middle"]},
-                                                     "jitter": B}, "required": ["target"]}},
+                                                     "jitter": B, **RISK_OPTS}, "required": ["target"]}},
     {"name": "browser_drag",
      "description": "通用拖拽（drag / drag_to）：把源元素拖到目标元素（to_target）、页面坐标（to_x/to_y）或相对偏移（dx/dy）。使用页面坐标系与平滑轨迹，适用于滑块、拼图、拖拽排序等任意站点；to_target 可直接用快照 ref/CSS。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "target": S, "to_target": S,
@@ -51,25 +56,25 @@ TOOLS = [
                                                      "dx": {"type": "number"}, "dy": {"type": "number"},
                                                      "steps": I, "duration_ms": I,
                                                      "button": {"type": "string", "enum": ["left", "right", "middle"]},
-                                                     "jitter": B}, "required": ["target"]}},
+                                                     "jitter": B, **RISK_OPTS}, "required": ["target"]}},
     {"name": "browser_select",
      "description": "下拉选择：原生 select 按 values/label/index 选择；role=combobox 自定义下拉（Fluent UI 等）自动点击展开、等待 role=option 匹配并点击、读回显示值。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S,
                                                      "values": {"type": "array", "items": S},
-                                                     "label": S, "index": I}, "required": ["target"]}},
+                                                     "label": S, "index": I, **RISK_OPTS}, "required": ["target"]}},
     {"name": "browser_upload",
      "description": "给文件输入框（input[type=file]，可用快照 ref 定位，隐藏的也会出现在 refs 里）设置要上传的本地文件（绝对路径或相对工具目录）。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S,
-                                                     "files": {"type": "array", "items": S}}, "required": ["target", "files"]}},
+                                                     "files": {"type": "array", "items": S}, **RISK_OPTS}, "required": ["target", "files"]}},
     {"name": "browser_fill",
      "description": "直接填充输入框（清空后赋值，速度快，适合长文本/验证码；模拟程度低）。",
-     "inputSchema": {"type": "object", "properties": {"target": S, "value": S, "profile": S}, "required": ["target", "value"]}},
+     "inputSchema": {"type": "object", "properties": {"target": S, "value": S, "profile": S, **RISK_OPTS}, "required": ["target", "value"]}},
     {"name": "browser_type",
      "description": "逐字节奏输入：先点击聚焦，再按真人节奏逐字符敲入（含随机停顿）。",
-     "inputSchema": {"type": "object", "properties": {"target": S, "text": S, "profile": S}, "required": ["target", "text"]}},
+     "inputSchema": {"type": "object", "properties": {"target": S, "text": S, "profile": S, **RISK_OPTS}, "required": ["target", "text"]}},
     {"name": "browser_press",
      "description": "按键，例如 Enter、Tab、Escape、Control+A。",
-     "inputSchema": {"type": "object", "properties": {"key": S, "profile": S}, "required": ["key"]}},
+     "inputSchema": {"type": "object", "properties": {"key": S, "profile": S, **RISK_OPTS}, "required": ["key"]}},
     {"name": "browser_scroll",
      "description": "平滑滚动页面。direction: down/up，amount: 像素，默认 600。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "direction": {"type": "string", "enum": ["down", "up"]}, "amount": I}}},
@@ -98,7 +103,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"profile": S, "max_chars": I}}},
     {"name": "browser_eval",
      "description": "在页面上下文执行 JavaScript 表达式并返回结果（如 () => document.cookie）。脚本返回 Promise 时会被等待；需要多步/异步取数时可先写入 window.__tmp 再单独读取。",
-     "inputSchema": {"type": "object", "properties": {"script": S, "profile": S}, "required": ["script"]}},
+     "inputSchema": {"type": "object", "properties": {"script": S, "profile": S, **RISK_OPTS}, "required": ["script"]}},
     {"name": "browser_wait_clear",
      "description": "等待访问验证页（Cloudflare 盾、浏览器检查等）自动通过：轮询页面直到离开挑战态或超时。超时返回 cleared=false 并建议新建干净 profile 重开（不要在同一个 profile 上循环刷新重试）。goto/snapshot 返回里带 challenge 字段时调用它。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "timeout": {"type": "number"}, "interval": {"type": "number"}}}},
@@ -169,8 +174,16 @@ TOOLS = [
     {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
      "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
     {"name": "browser_fingerprint",
-     "description": "环境一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。强校验站点操作前建议跑一次。",
-     "inputSchema": {"type": "object", "properties": {"profile": S}}},
+     "description": "环境一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。强校验站点操作前建议跑一次。默认把摘要（不含 URL/标题/signals）记入本地健康历史，并附 engine_health 趋势提示；record=false 不记录。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "record": B}}},
+    {"name": "browser_engine",
+     "description": "引擎健康度与指纹趋势（v1.16，本地离线）：action=health(默认) 评估当前模式/引擎是否可用 + 指纹历史趋势 + 显式降级建议（绝不在会话中途静默切引擎）；matrix 返回模式×引擎可用性矩阵；history 查看本地摘要历史。check=true 且已打开会话时先跑一次 fp check 并记录。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["health", "matrix", "history"]},
+                                                       "profile": S, "check": B, "record": B, "limit": I}}},
+    {"name": "browser_confirm",
+     "description": "不可逆动作确认刹车（v1.16）：action=pending(默认) 列出待确认项；action=approve 需要 confirm_id + yes=true，返回一次性 confirm_token（绑定 profile/动作/参数摘要，过期或重放失效）。注意：这是协议级第二次确认，不是沙箱；若需要人工把关，请勿让 Agent 自动调用本工具的 approve。",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pending", "approve", "clear"]},
+                                                       "confirm_id": S, "yes": B, "profile": S}}},
     {"name": "browser_mode",
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
@@ -236,20 +249,27 @@ def call_tool(name, args):
         "browser_snapshot": ("snapshot", {"max_refs": args.get("max_refs"), "max_text": args.get("max_text"),
                                           "include_text": args.get("include_text")}),
         "browser_click": ("click", {"target": args.get("target"), "button": args.get("button"),
-                                    "click_count": args.get("click_count")}),
+                                    "click_count": args.get("click_count"),
+                                    "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
         "browser_hover": ("hover", {"target": args.get("target")}),
         "browser_hold": ("hold", {"target": args.get("target"), "hold_ms": args.get("hold_ms"),
-                                  "button": args.get("button"), "jitter": args.get("jitter")}),
+                                  "button": args.get("button"), "jitter": args.get("jitter"),
+                                  "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
         "browser_drag": ("drag", {"target": args.get("target"), "to_target": args.get("to_target"),
                                   "to_x": args.get("to_x"), "to_y": args.get("to_y"),
                                   "dx": args.get("dx"), "dy": args.get("dy"),
                                   "steps": args.get("steps"), "duration_ms": args.get("duration_ms"),
-                                  "button": args.get("button"), "jitter": args.get("jitter")}),
+                                  "button": args.get("button"), "jitter": args.get("jitter"),
+                                  "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
         "browser_select": ("select", {"target": args.get("target"), "values": args.get("values"),
-                                      "label": args.get("label"), "index": args.get("index")}),
-        "browser_upload": ("upload", {"target": args.get("target"), "files": args.get("files")}),
-        "browser_fill": ("fill", {"target": args.get("target"), "value": args.get("value")}),
-        "browser_type": ("type", {"target": args.get("target"), "text": args.get("text")}),
+                                      "label": args.get("label"), "index": args.get("index"),
+                                      "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
+        "browser_upload": ("upload", {"target": args.get("target"), "files": args.get("files"),
+                                      "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
+        "browser_fill": ("fill", {"target": args.get("target"), "value": args.get("value"),
+                                  "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
+        "browser_type": ("type", {"target": args.get("target"), "text": args.get("text"),
+                                  "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
         "browser_dialog": ("dialog", {"mode": args.get("mode"), "prompt_text": args.get("prompt_text"),
                                       "clear": args.get("clear")}),
         "browser_downloads": ("downloads", {"wait_seconds": args.get("wait_seconds")}),
@@ -261,11 +281,13 @@ def call_tool(name, args):
                                         "domain": args.get("domain"), "path": args.get("path"),
                                         "http_only": args.get("http_only"), "secure": args.get("secure"),
                                         "same_site": args.get("same_site")}),
-        "browser_press": ("press", {"key": args.get("key")}),
+        "browser_press": ("press", {"key": args.get("key"), "risk": args.get("risk"),
+                                    "confirm_token": args.get("confirm_token")}),
         "browser_scroll": ("scroll", {"direction": args.get("direction"), "amount": args.get("amount")}),
         "browser_wait": ("wait", {"seconds": args.get("seconds"), "selector": args.get("selector"), "text": args.get("text")}),
         "browser_text": ("text", {"max_chars": args.get("max_chars")}),
-        "browser_eval": ("eval", {"script": args.get("script")}),
+        "browser_eval": ("eval", {"script": args.get("script"), "risk": args.get("risk"),
+                                  "confirm_token": args.get("confirm_token")}),
         "browser_wait_clear": ("wait_clear", {"timeout": args.get("timeout"), "interval": args.get("interval")}),
         "browser_screenshot": ("screenshot", {"path": args.get("path"), "full_page": args.get("full_page")}),
         "browser_tabs": ("tabs", {"tab_action": args.get("action"), "index": args.get("index"), "url": args.get("url")}),
@@ -360,7 +382,31 @@ def call_tool(name, args):
         return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
                                        timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
     if name == "browser_fingerprint":
-        return client.api_action(prof, "fingerprint")
+        return client.api_action(prof, "fingerprint", no_record=(args.get("record") is False))
+    if name == "browser_engine":
+        act = args.get("action") or "health"
+        if act == "matrix":
+            return engine_health.matrix()
+        if act == "history":
+            hist = engine_health.load_history(prof, limit=args.get("limit") or 20)
+            return {"ok": True, "profile": prof, "count": len(hist), "history": hist,
+                    "summary": engine_health.summarize(prof),
+                    "privacy": "仅本地摘要；不含 URL/标题/页面正文/signals"}
+        if args.get("check"):
+            rep = client.api_action(prof, "fingerprint", no_record=(args.get("record") is False))
+            if not rep.get("ok"):
+                return rep
+            h = engine_health.health(prof)
+            h["check"] = engine_health.brief(prof, report=rep)
+            return h
+        return engine_health.health(prof)
+    if name == "browser_confirm":
+        act = args.get("action") or "pending"
+        if act == "clear":
+            return safety.clear()
+        if act == "approve":
+            return safety.approve_confirmation(args.get("confirm_id"), yes=bool(args.get("yes")))
+        return safety.list_pending()
     if name == "browser_mode":
         act = args.get("action") or "show"
         if act == "list":

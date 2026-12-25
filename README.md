@@ -6,8 +6,8 @@
 One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场，以及 v1.15 统一生态管理与声明式站点适配规则闭环。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.15.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环，以及 v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.16.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -38,6 +38,8 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Third-party browser ecosystem / 第三方浏览器生态 (v1.14) | 适配 Chrome/Edge 扩展（MV2/MV3 本地目录/zip/crx/本机已装 `chrome:<extid>`，chromium profile 会话内 `--load-extension` 加载）与 Tampermonkey/Greasemonkey `.user.js`（`add_init_script` + @match/@run-at 守卫）；`bk plugin extension/userscript/ecosystem`；MCP `browser_plugin` 对应 action |
 | Unified ecosystem management / 统一生态管理 (v1.15) | `bk manage overview/list/show/enable/disable/remove/attach/health/report` + MCP `browser_manage`：一个入口统一管理插件/Chrome·Edge 扩展/用户脚本/声明式站点规则；离线单文件 HTML 仪表盘；风险标签仅提示非沙箱 |
 | Site adaptation loop / 站点适配闭环 (v1.15) | `bk site` + `bk eco` + MCP `browser_ecosystem`：本地非隐私反馈（仅主机名计数）→ 站点规则提案 → 审核 → 本地启用 → 导出/投稿 → 社区 feed `sync --yes` 一键更新（sha256 校验/默认禁用/备份/回滚）；全链路双语免责声明，纯声明式规则禁止绕过登录/验证码/访问控制/风控/限流 |
+| Engine health & fingerprint trends / 引擎健康度与指纹趋势 (v1.16) | `bk engine health -p P [--check] / matrix / history` + MCP `browser_engine`：本机引擎/浏览器可用性 + 本地指纹摘要趋势（不含 URL/标题/signals）+ 显式降级建议；`bk fp check` 自动记录摘要；绝不在会话中途静默切引擎 |
+| Irreversible-action confirmation brake / 不可逆动作确认刹车 (v1.16) | `bk click ... --risk irreversible` / 目标文案启发式 → `CONFIRMATION_REQUIRED`（不执行）→ `bk confirm <id> --yes` 换一次性 `confirm_token` → 带 token 重试；MCP `browser_confirm`；绑定参数摘要、过期/重放拒绝；信任模式不绕过 |
 
 ## Quick start / 快速开始
 
@@ -66,7 +68,7 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.15.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.16.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
@@ -185,10 +187,15 @@ bk mode set eco           # edge / low-memory: Chromium headless, block images/m
 bk mode set lite          # green portable: reuse system Chrome/Edge, no engine download
 bk mode set heavy         # full power: configured engine (Camoufox), deep snapshots/netlog/journal
 bk open demo --url https://example.com && bk fp check -p demo
+bk engine health -p demo              # v1.16: engine availability + fingerprint trend + explicit fallback advice
+bk engine matrix                      # mode × engine availability matrix
+bk click e9 --risk irreversible       # risky action -> CONFIRMATION_REQUIRED (nothing executed)
+bk confirm cf-xxxxxxxx --yes          # independent confirmation -> one-time confirm_token
+bk click e9 --confirm-token ct-...    # retry with token; consumed and bound to profile/action/params
 python scripts/build_lite.py --out D:/dist/browserkit-lite.zip   # unzip -> bk.cmd --version
 ```
 
-See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes（完整模式矩阵与设计说明）.
+See [`docs/MODES.md`](docs/MODES.md) and [`docs/HEALTH_SAFETY.md`](docs/HEALTH_SAFETY.md) for the full mode matrix, health model, confirmation flow and disclaimers（完整模式矩阵、健康模型、确认流程与免责声明）.
 
 ## The map / 命令地图
 
@@ -201,7 +208,8 @@ See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes�
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
 - **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
 - **Ecosystem management & site rules / 统一生态管理与站点规则 (v1.15)** `manage` (`overview / list / show / enable / disable / remove / attach / detach / health / report / disclaimer`) · `eco` (`status / feed / sync / rollback / import / export / feedback / propose / proposals / approve / reject / publish`) · `site` (`list / show / match / enable / disable / remove / validate / install / status / disclaimer`)
-- **Modes & tooling / 模式与工具** `mode / fetch / extract / adapt / logs`
+- **Modes & tooling / 模式与工具** `mode / engine / fetch / extract / adapt / logs`（`engine` 子命令：`health / matrix / history`）
+- **Safety & confirmation / 安全与确认 (v1.16)** `confirm` (`<confirm_id> --yes / --list / --clear`)；动作命令支持 `--risk irreversible` 与 `--confirm-token`
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
@@ -249,19 +257,22 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_SITE_RULES_DIR` | `<BK_ECO_HOME>/site_rules` | local site rules directory / 本地站点规则目录 |
 | `BK_BUILTIN_SITE_RULES` | `<repo>/site_rules` | builtin starter site pack directory / 内置起步站点规则目录 |
 | `BK_JOURNAL_DIR` | `<data>/logs` | local full logs consumed by `bk eco feedback collect` / 本地全量日志目录 |
+| `BK_HEALTH_DIR` | `data/health` | fingerprint trend history (`fingerprints.jsonl`; summary only, no URLs/titles/signals) / 指纹趋势历史目录（仅摘要） |
+| `BK_CONFIRM_FILE` | `data/confirmations.json` | pending confirmations and one-time confirm tokens / 待确认项与一次性确认 token |
+| `BK_CONFIRM_TTL` | `120` | confirmation/token TTL in seconds / 确认与 token 有效期（秒） |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构
 
 ```
-browserkit/      core package / 核心包: cli, daemon, session, engines, captcha, downloader, privacy_vault, preferences, plugins, journal, modes, axtree, adaptive, agent/
+browserkit/      core package / 核心包: cli, daemon, session, engines, fingerprint, engine_health, safety, captcha, downloader, privacy_vault, preferences, plugins, journal, modes, axtree, adaptive, agent/
 browserkit/ecosystem/  unified ecosystem layer (v1.15): common, sites, feedback, manager, cli — site rules + feedback loop + management facade
 plugins/         builtin plugin examples / 内置插件示例 (action-audit hook)
 marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范
 site_rules/      builtin declarative site adaptation pack, schema, README, CONTRIBUTING / 内置声明式站点规则包与投稿规范
 proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
-docs/            SKILL.md, REQUIREMENTS.md, ECOSYSTEM.md, ARCHITECTURE.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
+docs/            SKILL.md, REQUIREMENTS.md, ECOSYSTEM.md, ARCHITECTURE.md, HEALTH_SAFETY.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
 tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)
 tools/           bootstrap_fpgen.py, fix_fpgen_model.py
 scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
@@ -271,7 +282,7 @@ scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
 
 browserkit is built for **sites you own or are authorized to automate** — your own accounts, QA, accessibility and privacy testing, and permitted data collection. Do not use it to circumvent access controls, abuse accounts, bypass payment requirements, or violate a site's terms. Optional CAPTCHA assistance and network features are used only when configured. See [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、可访问性与隐私测试，以及合规数据采集；不得用于规避访问控制、滥用账号、规避付费要求或违反站点条款。可选验证码与网络能力需显式配置后使用。v1.15 站点适配规则为纯声明式元数据（等待选择器/流程提示/节奏上限/只读探测），不包含也不提供绕过登录、验证码、访问控制、付费墙、风控或限流的能力；完整免责声明见 [`docs/ECOSYSTEM.md`](docs/ECOSYSTEM.md)。
+browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、可访问性与隐私测试，以及合规数据采集；不得用于规避访问控制、滥用账号、规避付费要求或违反站点条款。可选验证码与网络能力需显式配置后使用。v1.15 站点适配规则为纯声明式元数据（等待选择器/流程提示/节奏上限/只读探测），不包含也不提供绕过登录、验证码、访问控制、付费墙、风控或限流的能力；v1.16 引擎健康度与确认刹车是本地协议护栏，不是沙箱或反渗透系统，完整免责声明见 [`docs/ECOSYSTEM.md`](docs/ECOSYSTEM.md) 与 [`docs/HEALTH_SAFETY.md`](docs/HEALTH_SAFETY.md)。
 
 ## Contributing / 贡献
 

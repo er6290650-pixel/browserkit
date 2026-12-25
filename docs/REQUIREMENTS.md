@@ -110,6 +110,8 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | R-56 | 统一生态管理系统（Unified ecosystem management） | `browserkit/ecosystem/manager.py` + `cli.py` + MCP `browser_manage`：统一管理 plugin（含 script/hook/adapter/builtin）、extension、userscript、site-rule；`bk manage overview/list/show/enable/disable/remove/attach/detach/health/report/disclaimer`；风险标签仅提示非沙箱；`health` score=100-15*errors-5*warnings 检查插件 doctor/本地规则/profile 挂接/feed 未同步；`report` 生成无脚本无外链无网络单文件 HTML 仪表盘；复用 `plugins.py` 引擎不建第二存储 | ✅ Done |
 | R-57 | 声明式站点适配规则 + 本地反馈优化闭环（Declarative site adaptation loop） | `browserkit/ecosystem/{common,sites,feedback}.py` + `site_rules/`：严格 schema 校验与递归禁止可执行字段；域名特异性+优先级匹配（`url_patterns` 仅匹配 URL path(+query)，通配符 `*` 不自动应用）；运行时 `apply_after_nav` 有界等待+只读 probes（eco/lite/heavy 上限）+ 自动上下文 `site_rule`；内置 starter pack 5 条 + `schema.json`；本地 journal 仅按主机名增量聚合（不含路径/查询/正文/凭据）；`bk eco propose/edit/approve/reject/publish` 提案审核；`bk eco feed add/sync --yes/rollback --yes/import/export`（远程先确认后联网、sha256 校验、同步前备份、新规则默认禁用、更新保留启用状态、回滚删除新增规则）；`bk site` 与 MCP `browser_ecosystem`；完整中英免责声明（canonical 在 `common.py`） | ✅ Done |
 | R-58 | 相似生态架构收敛与反屎山（Architecture convergence & anti-spaghetti） | 新增 `browserkit/ecosystem/` 作为统一生态层（common/sites/feedback/manager/cli）；`plugins.py` 保留为唯一插件/扩展/用户脚本引擎并作为稳定契约复用；`session.py` 仅两个薄挂点；`docs/ARCHITECTURE.md` 记录分层/依赖方向/数据流/扩展准则；`docs/ECOSYSTEM.md`、`site_rules/README.md`、`CONTRIBUTING.md` 全双语；`pyproject.toml` 加入 `browserkit.ecosystem`，`build_lite.py` 打包 `site_rules/` | ✅ Done |
+| R-59 | 引擎健康度与指纹趋势（Engine health & fingerprint trends, v1.16） | 新增 `browserkit/engine_health.py`：`inventory`（camoufox/patchright/Chrome/Edge 可用性，不联网不下载）、`matrix`（模式×引擎矩阵，`no-hard-pin` 不伪造版本范围）、`record_report`/`load_history`/`summarize`（`data/health/fingerprints.jsonl`，仅摘要 key，不含 URL/标题/正文/signals/Cookie/凭据）、`health`/`brief`（`healthy/degraded/unsupported/unknown` + `suggested_engine/suggested_mode/switch_with` + `recommendation`）。`bk engine health\|matrix\|history`、`bk fp check` 默认记录（`--no-record`）、MCP `browser_engine` / `browser_fingerprint record`；daemon `/action` 只读 `engine_health/engine_matrix/engine_history`，`open` 健康告警不阻塞；**绝不在会话中途静默切引擎** | ✅ Done |
+| R-60 | 不可逆动作确认刹车（Irreversible-action confirmation brake, v1.16） | 新增 `browserkit/safety.py`：显式 `risk=irreversible` / `irreversible=true` + 保守关键词启发式（目标文本/aria-label/title/value/type/name；英文词边界；press 仅 Enter/Return 焦点；eval 查 `.submit(` 等）；`request_confirmation` 复用 pending（`data/confirmations.json`，TTL 默认 120s，`BK_CONFIRM_TTL`）、`approve_confirmation` 必须 `--yes`/`yes=true` 才发一次性 `ct-` token、`verify_confirmation` 绑定 `(profile, action, payload_digest)` 并消费，过期/参数不匹配/重放返回 `CONFIRM_INVALID`；daemon 在环境刹车/执行前拦截并返回 `CONFIRMATION_REQUIRED`（动作不执行），成功后回执带 `confirmed_irreversible=true`；CLI `--risk/--confirm-token`、`bk confirm <id> --yes\|--list\|--clear`，CLI 日志脱敏 token；MCP `browser_confirm` 与动作工具 `risk/confirm_token`；信任模式不绕过；协议护栏非沙箱/非反渗透 | ✅ Done |
 
 ## 3. Non-functional Requirements / 非功能需求
 
@@ -128,22 +130,25 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | nokk / Obscura 接入 | ⏳ Not integrated | Alpha 0.1.x，需要另行适配会话协议；当前主力仍是 Camoufox + Patchright |
 | 便携绿色包内嵌 Scrapling | ⏳ Not bundled | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
 | 独立 Web 控制台/官网页面 | ⏳ Planned | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
-| GitHub 仓库公开 | ⏳ Pending decision | 当前为 private；切 public 前需确认 LICENSE/NOTICE/文档脱敏 |
+| GitHub 仓库公开 | ✅ Done (2026-12-25) | 已清理本地路径/补测试依赖并推送 `6ce0516`；仓库 public，GitHub 识别 Apache-2.0；CI success |
+| v1.17 批量/脚本模式（Batch / opt-in script mode） | ⏳ Planned | 目标：减少一步一调用的 token/延迟开销；声明式批量步骤 + compact 回执 + 聚合结果，保留自解释回执为可选；任意代码执行仅作为显式 opt-in |
+| v1.18 策略遥测（Policy telemetry） | ⏳ Planned | 基于已有 journal/fingerprint 历史增加站点规则失效关联、引擎健康时间线、回执字节/耗时等成本代理指标（不冒充精确 token 统计） |
 
 ## 5. Verification & Test Index / 验收与测试索引
 
 | Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| Full unit suite / 全量单测 | 82 passed（v1.15 新增 ecosystem 11 项） | `tests/unit/` |
+| Full unit suite / 全量单测 | 95 passed（v1.16 新增 health/safety 13 项） | `tests/unit/` |
+| Health/safety unit tests / 健康与确认单测（v1.16） | 13 passed（健康状态转换/趋势/矩阵/历史隐私/确认状态机/过期/CLI 脱敏/MCP 工具/daemon 拦截与指纹记录） | `tests/unit/test_health_safety.py` |
 | Ecosystem unit tests / 生态单测 | 11 passed（schema 禁止可执行字段/匹配与启停/运行时等待与只读 probes/feed 确认与同步更新回滚与 sha256 篡改/非隐私增量反馈/提案审核导出导入/统一管理健康报告/MCP/CLI） | `tests/unit/test_ecosystem.py` |
 | Plugin unit tests / 插件单测 | 8 passed（生态适配/脚手架/validate/zip 穿越/registry+sha256/hooks/MCP） | `tests/unit/test_plugins.py` |
 | Preference unit tests / 偏好画像单测 | 6 passed（白名单/不泄露/衰减/CLI 信号/dry-run/MCP） | `tests/unit/test_preferences.py` |
 | Privacy unit tests / 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
 | v1.11 privacy vault E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
-| Lite bundle smoke / 绿色包冒烟 | `--version`=1.15.0；`privacy status`、`pref status`、`plugin status`、`manage overview`、`site list`、`eco status` 正常 | `dist/browserkit-lite-1.15.0.zip` |
+| Lite bundle smoke / 绿色包冒烟 | `--version`=1.16.0；`privacy status`、`pref status`、`plugin status`、`manage overview`、`site list`、`eco status`、`engine matrix`、`confirm --list` 正常 | `dist/browserkit-lite-1.16.0.zip` |
 | Version & sync / 版本与同步 | D 仓提交记录见 `git log`；真身/release 已同步 | `git log -1` |
 
 ## 6. Sources / 需求来源
 
 - 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像、插件生态与市场、第三方 Chrome/Edge 扩展与用户脚本、统一管理/站点适配规则生态闭环/完整免责声明等。
-- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)、[`ECOSYSTEM.md`](ECOSYSTEM.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`PLUGINS.md`](PLUGINS.md)。
+- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)、[`ECOSYSTEM.md`](ECOSYSTEM.md)、[`HEALTH_SAFETY.md`](HEALTH_SAFETY.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`PLUGINS.md`](PLUGINS.md)。

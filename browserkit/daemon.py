@@ -29,7 +29,8 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, journal, modes, paths, plugins, privacy, privacy_vault, runtime  # noqa: E402
+from browserkit import (__version__, adaptive, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
+                        privacy_vault, runtime, safety)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -232,6 +233,12 @@ async def _handle_open_inner(payload):
             if ch:
                 snap["changes"] = ch
             await _attach_auto(s, snap, "open")
+            try:
+                hb = engine_health.brief(profile, session=s)
+                if hb.get("status") in ("degraded", "unsupported"):
+                    snap["engine_health_alert"] = hb
+            except Exception:
+                pass
             if journal.get_run(s) is None:
                 try:
                     journal.session_start(s, profile)
@@ -270,6 +277,12 @@ async def _handle_open_inner(payload):
         if ch:
             snap["changes"] = ch
         await _attach_auto(s, snap, "open")
+        try:
+            hb = engine_health.brief(profile, session=s)
+            if hb.get("status") in ("degraded", "unsupported"):
+                snap["engine_health_alert"] = hb
+        except Exception:
+            pass
         try:
             journal.session_start(s, profile)
         except Exception:
@@ -635,6 +648,19 @@ async def _handle_action_inner(payload):
     if action == "fetch":
         # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
         return enrich_failure(await _handle_fetch(payload), context="/action")
+    # v1.16 引擎健康度（只读、本地）：不需要 open 会话；若已打开则带会话信息
+    if action == "engine_health":
+        return engine_health.health(profile, session=SESSIONS.get(profile))
+    if action == "engine_matrix":
+        return engine_health.matrix()
+    if action == "engine_history":
+        return {"ok": True, "profile": profile,
+                "history": engine_health.load_history(profile, limit=payload.get("limit"))}
+    # v1.16 不可逆动作确认：不需要 open 会话（独立于原动作的第二次调用）
+    if action == "confirm":
+        return safety.approve_confirmation(payload.get("confirm_id"), yes=bool(payload.get("yes")))
+    if action == "confirm_list":
+        return safety.list_pending()
     # v1.10：不信任模式（默认）下，导出登录态会写出 Cookie/Storage 明文文件，直接拦截（不落盘）
     if action in ("export_state", "export_cookies") and privacy.blocks_export():
         return enrich_failure(privacy.trust_required(action, profile), context="/action")
@@ -688,6 +714,39 @@ async def _handle_action_inner(payload):
                 res["changes"] = ch
             res["session_clock"] = clock
             return res
+        # v1.16 不可逆动作确认刹车：在环境刹车/执行之前拦截；不因信任模式绕过
+        confirmed_irreversible = False
+        if action not in ("ack", "inject", "close", "fingerprint"):
+            risk = await safety.inspect_action(s, action, payload)
+            if risk.get("irreversible"):
+                token = payload.get("confirm_token")
+                if token:
+                    vr = safety.verify_confirmation(profile, action, payload, token)
+                    if not vr.get("ok"):
+                        payload.pop("risk", None)
+                        payload.pop("irreversible", None)
+                        vr.update({"profile": profile, "action": action, "blocked": True,
+                                   "confirmation_required": True, "risk": risk,
+                                   "hint": "重新发起原动作获取新的 confirm_id，再 bk confirm <id> --yes 换取新 token。"})
+                        return enrich_failure(vr, context="/action")
+                    confirmed_irreversible = True
+                else:
+                    c = safety.request_confirmation(profile, action, payload, risk)
+                    payload.pop("risk", None)
+                    payload.pop("irreversible", None)
+                    return enrich_failure({
+                        "ok": False, "code": "CONFIRMATION_REQUIRED", "profile": profile, "action": action,
+                        "blocked": True, "confirmation_required": True,
+                        "confirm_id": c["confirm_id"], "expires_in": c["expires_in"], "risk": risk,
+                        "next_action": {"action": "confirm",
+                                        "params": {"confirm_id": c["confirm_id"], "yes": True}},
+                        "hint": ("检测到不可逆动作，已拦截且未执行。请运行 `bk confirm %s --yes`"
+                                 "（MCP: browser_confirm）获取一次性 confirm_token，再带 confirm_token 重试原动作。"
+                                 % c["confirm_id"]),
+                    }, context="/action")
+                payload.pop("confirm_token", None)
+                payload.pop("risk", None)
+                payload.pop("irreversible", None)
         ctx, blocked = await _prepare_action(s, action, payload)
         if blocked:
             return blocked
@@ -697,6 +756,21 @@ async def _handle_action_inner(payload):
         except Exception as e:  # noqa: BLE001
             error = e
             res = None
+        if confirmed_irreversible and isinstance(res, dict):
+            res["confirmed_irreversible"] = True
+        if action == "fingerprint" and isinstance(res, dict) and res.get("ok") is not False:
+            if not payload.get("no_record"):
+                try:
+                    rec = engine_health.record_report(
+                        profile, res, engine=res.get("engine") or getattr(s, "engine_kind", None),
+                        mode=res.get("mode"))
+                    res["history_recorded"] = bool(rec.get("ok"))
+                except Exception:
+                    res["history_recorded"] = False
+            try:
+                res["engine_health"] = engine_health.brief(profile, session=s, report=res)
+            except Exception:
+                pass
         if action in ("goto", "back", "forward", "reload", "tabs") and s.page is not None:
             try:
                 rt.note_nav(s.page.url)
@@ -721,7 +795,7 @@ async def handle_action(payload):
     t0 = time.time()
     profile = payload.get("profile") or "default"
     action = str(payload.get("action") or "snapshot")
-    params = {k: v for k, v in payload.items() if k not in ("profile", "action")}
+    params = {k: v for k, v in payload.items() if k not in ("profile", "action", "confirm_token")}
     res = None
     err = None
     try:

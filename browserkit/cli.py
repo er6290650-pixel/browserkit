@@ -10,7 +10,8 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, modes, paths, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import (__version__, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
+               preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -29,6 +30,25 @@ def _log_cli_result(obj):
                            cmd=ctx.get("cmd"))
     except Exception:
         pass
+
+
+def _redact_argv(argv):
+    """日志脱敏：不把一次性 confirm_token 写进 CLI 日志。"""
+    out_argv = []
+    hide_next = False
+    for a in argv:
+        if hide_next:
+            out_argv.append("***")
+            hide_next = False
+            continue
+        if a == "--confirm-token":
+            out_argv.append(a)
+            hide_next = True
+        elif isinstance(a, str) and a.startswith("--confirm-token="):
+            out_argv.append("--confirm-token=***")
+        else:
+            out_argv.append(a)
+    return out_argv
 
 
 def out(obj, code=0):
@@ -68,6 +88,49 @@ def _profile(args):
 def _add_profile_opt(p):
     p.add_argument("-p", "--profile", default="default", help="profile 名称，默认 default")
     return p
+
+
+def _add_confirm_opts(p):
+    """v1.16：不可逆动作确认选项（--risk irreversible / --confirm-token ct-...）。"""
+    p.add_argument("--risk", choices=["normal", "irreversible"], default=None,
+                   help="风险标记：irreversible 强制走确认刹车（也可由目标文案启发式触发）")
+    p.add_argument("--confirm-token", dest="confirm_token", default=None,
+                   help="bk confirm <id> --yes 返回的一次性 confirm_token")
+    return p
+
+
+def _cmd_engine(args):
+    sub = getattr(args, "engine_cmd", None) or "health"
+    prof = _profile(args)
+    if sub == "matrix":
+        return engine_health.matrix()
+    if sub == "history":
+        lim = int(getattr(args, "limit", 20) or 20)
+        hist = engine_health.load_history(prof, limit=lim)
+        return {"ok": True, "profile": prof, "count": len(hist), "history": hist,
+                "summary": engine_health.summarize(prof),
+                "privacy": "仅本地摘要；不含 URL/标题/页面正文/signals"}
+    if getattr(args, "check", False):
+        rep = client.api_action(prof, "fingerprint", no_record=bool(getattr(args, "no_record", False)))
+        if not rep.get("ok"):
+            return rep
+        h = engine_health.health(prof)
+        h["check"] = engine_health.brief(prof, report=rep)
+        return h
+    return engine_health.health(prof)
+
+
+def _cmd_confirm(args):
+    if getattr(args, "list", False):
+        return safety.list_pending()
+    if getattr(args, "clear", False):
+        return safety.clear()
+    cid = getattr(args, "confirm_id", None)
+    if not cid:
+        return {"ok": False, "code": "MISSING_CONFIRM_ID",
+                "error": "用法：bk confirm <confirm_id> --yes（或 bk confirm --list）",
+                "hint": "从 CONFIRMATION_REQUIRED 回执读取 confirm_id"}
+    return safety.approve_confirmation(cid, yes=bool(getattr(args, "yes", False)))
 
 
 def _doctor():
@@ -411,8 +474,26 @@ def build_parser():
 
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="环境一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
-    _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
+    _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）；自动记录摘要到本地健康历史")).add_argument(
+        "--no-record", action="store_true", help="不写入本地指纹健康历史")
     _add_profile_opt(fps.add_parser("show", help="同 check"))
+
+    # v1.16：引擎健康度 / 模式矩阵 / 指纹趋势（本地离线、只读摘要）
+    en = sub.add_parser("engine", aliases=["eng"], help="引擎健康度与指纹趋势：health（默认）/ matrix / history")
+    ens = en.add_subparsers(dest="engine_cmd")
+    q = _add_profile_opt(ens.add_parser("health", help="评估当前模式/引擎可用性与指纹趋势（可 --check 现跑一次自检）"))
+    q.add_argument("--check", action="store_true", help="先执行一次指纹自检并记录（需要已打开会话）")
+    q.add_argument("--no-record", action="store_true", help="--check 时不写入健康历史")
+    ens.add_parser("matrix", help="模式 × 引擎可用性矩阵（不伪造版本范围，以本机实测为准）")
+    q = _add_profile_opt(ens.add_parser("history", help="查看本地指纹自检历史与趋势摘要"))
+    q.add_argument("-n", "--limit", type=int, default=20, help="最多返回多少条（默认 20）")
+
+    # v1.16：不可逆动作确认刹车（独立第二次确认，换取一次性 confirm_token）
+    cf = sub.add_parser("confirm", help="确认不可逆动作：bk confirm <confirm_id> --yes；--list 查看待确认项")
+    cf.add_argument("confirm_id", nargs="?", help="CONFIRMATION_REQUIRED 回执里的 confirm_id")
+    cf.add_argument("--yes", action="store_true", help="显式确认（缺少则拒绝，不做默认同意）")
+    cf.add_argument("--list", action="store_true", help="列出待确认项")
+    cf.add_argument("--clear", action="store_true", help="清空本地待确认项与未使用 token")
 
     p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
     p.add_argument("--max-refs", type=int, default=None, help="最多返回交互元素数（默认按运行模式：eco 40 / lite 120 / heavy 400；显式传值只能收紧）")
@@ -425,6 +506,7 @@ def build_parser():
     p.add_argument("target")
     p.add_argument("--button", default="left", choices=["left", "right", "middle"])
     p.add_argument("--count", type=int, default=1)
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("hover", help="悬停元素（触发 hover 菜单/提示）"))
     p.add_argument("target")
@@ -434,6 +516,7 @@ def build_parser():
     p.add_argument("--ms", type=int, default=5000, help="按住毫秒数（默认 5000）")
     p.add_argument("--button", default="left", choices=["left", "right", "middle"])
     p.add_argument("--no-jitter", action="store_true", help="按住期间不做微抖动")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("drag", help="通用拖拽：源元素/坐标拖到目标元素/坐标/偏移"))
     p.add_argument("source", nargs="?", help="源元素 ref/CSS/text=/role=，或配合 --from-x/--from-y 省略")
@@ -449,6 +532,7 @@ def build_parser():
     p.add_argument("--duration-ms", type=int, help="移动轨迹总耗时毫秒（可选）")
     p.add_argument("--button", default="left", choices=["left", "right", "middle"])
     p.add_argument("--no-jitter", action="store_true", help="关闭轻微弧线/抖动")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("phase", help="探测当前会话阶段（challenge / submitting / navigating / downloading / idle）"))
 
@@ -457,10 +541,12 @@ def build_parser():
     p.add_argument("values", nargs="+")
     p.add_argument("--label", action="store_true", help="按选项可见文字选择")
     p.add_argument("--index", action="store_true", help="按选项下标选择")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("upload", help="给 file input 设置上传文件（可多个；target 可用 ref 或 CSS）"))
     p.add_argument("target")
     p.add_argument("files", nargs="+")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("fill", help="直接填充输入框（快）"))
     p.add_argument("target")
@@ -472,6 +558,7 @@ def build_parser():
 
     p = _add_profile_opt(sub.add_parser("press", help="按键，如 Enter / Control+A"))
     p.add_argument("key")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("scroll", help="平滑滚动"))
     p.add_argument("--direction", default="down", choices=["down", "up"])
@@ -483,6 +570,7 @@ def build_parser():
     p = _add_profile_opt(sub.add_parser("eval", help="执行 JS 表达式；脚本含括号/竖线等特殊字符时用 --file 或 - 从 stdin 读，避免 Windows 命令行转义"))
     p.add_argument("script", nargs="?", help="JS 表达式（与 --file 二选一）")
     p.add_argument("--file", "-f", dest="script_file", help="从 UTF-8 文件读取 JS 脚本；'-' 表示从标准输入读")
+    _add_confirm_opts(p)
 
     p = _add_profile_opt(sub.add_parser("wait-clear", help="等待访问验证页（Cloudflare 盾等）自动通过；超时会建议换新 profile"))
     p.add_argument("--timeout", type=float, default=25, help="最长等待秒数（默认 25，上限 120）")
@@ -841,7 +929,7 @@ def main(argv=None):
         else:
             cli_profile = (p if cmd not in ("profile", "proxy", "fetch", "mode", "trust", "pref", "prefs")
                            else (p if cmd == "fetch" else None))
-        _CLI_LOG_CTX = {"argv": list(argv) if argv is not None else sys.argv[1:], "profile": cli_profile,
+        _CLI_LOG_CTX = {"argv": _redact_argv(list(argv) if argv is not None else sys.argv[1:]), "profile": cli_profile,
                         "cmd": cmd, "t0": time.time(), "skip": False}
 
     try:
@@ -1019,9 +1107,22 @@ def main(argv=None):
                 return out({"ok": False, "code": "ECOSYSTEM_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk manage overview / bk eco status / bk site list 排查；详见 docs/ECOSYSTEM.md"}, 1)
         if cmd in ("fingerprint", "fp"):
-            # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
-            res = client.api_action(p, "fingerprint")
+            # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示；默认记录本地健康摘要
+            res = client.api_action(p, "fingerprint", no_record=bool(getattr(args, "no_record", False)))
             return out(res, 0 if res.get("ok") else 1)
+        if cmd in ("engine", "eng"):
+            try:
+                res = _cmd_engine(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "ENGINE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk engine matrix / bk engine health；详见 docs/HEALTH_SAFETY.md"}, 1)
+        if cmd == "confirm":
+            try:
+                res = _cmd_confirm(args)
+                return out(res, 0 if res.get("ok") else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "CONFIRM_CLI_ERROR", "error": f"{type(e).__name__}: {e}"}, 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":
@@ -1137,34 +1238,41 @@ def main(argv=None):
                 json_body=json_body, out=args.out, queries=queries, limit=args.limit,
                 show_html=args.show_html, max_chars=args.max_chars))
         if cmd == "click":
-            return out(client.api_action(p, "click", target=args.target, button=args.button, click_count=args.count))
+            return out(client.api_action(p, "click", target=args.target, button=args.button, click_count=args.count,
+                                         risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "hover":
             return out(client.api_action(p, "hover", target=args.target))
         if cmd == "hold":
             return out(client.api_action(p, "hold", target=args.target, hold_ms=args.ms,
-                                         button=args.button, jitter=not args.no_jitter))
+                                         button=args.button, jitter=not args.no_jitter,
+                                         risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "drag":
             return out(client.api_action(
                 p, "drag", target=args.source, to_target=args.to_target or args.dest,
                 to_x=args.to_x, to_y=args.to_y, from_x=args.from_x, from_y=args.from_y,
                 dx=args.dx, dy=args.dy, steps=args.steps, duration_ms=args.duration_ms,
-                button=args.button, jitter=not args.no_jitter))
+                button=args.button, jitter=not args.no_jitter,
+                risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "phase":
             return out(client.api_action(p, "phase"))
         if cmd == "select":
             if args.label:
-                return out(client.api_action(p, "select", target=args.target, label=args.values))
+                return out(client.api_action(p, "select", target=args.target, label=args.values,
+                                             risk=args.risk, confirm_token=args.confirm_token))
             if args.index:
-                return out(client.api_action(p, "select", target=args.target, index=[int(x) for x in args.values]))
-            return out(client.api_action(p, "select", target=args.target, values=args.values))
+                return out(client.api_action(p, "select", target=args.target, index=[int(x) for x in args.values],
+                                             risk=args.risk, confirm_token=args.confirm_token))
+            return out(client.api_action(p, "select", target=args.target, values=args.values,
+                                         risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "upload":
-            return out(client.api_action(p, "upload", target=args.target, files=args.files))
+            return out(client.api_action(p, "upload", target=args.target, files=args.files,
+                                         risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "fill":
             return out(client.api_action(p, "fill", target=args.target, value=args.value))
         if cmd == "type":
             return out(client.api_action(p, "type", target=args.target, text=args.text))
         if cmd == "press":
-            return out(client.api_action(p, "press", key=args.key))
+            return out(client.api_action(p, "press", key=args.key, risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "scroll":
             return out(client.api_action(p, "scroll", direction=args.direction, amount=args.amount))
         if cmd == "text":
@@ -1178,7 +1286,7 @@ def main(argv=None):
                     script = Path(args.script_file).read_text(encoding="utf-8-sig", errors="replace")
             if not script or not script.strip():
                 return out({"ok": False, "error": "eval 需要位置参数 script，或用 --file <路径|-> 传入脚本"}, 1)
-            return out(client.api_action(p, "eval", script=script))
+            return out(client.api_action(p, "eval", script=script, risk=args.risk, confirm_token=args.confirm_token))
         if cmd == "wait-clear":
             return out(client.api_action(p, "wait_clear", timeout=args.timeout, interval=args.interval))
         if cmd == "shot":

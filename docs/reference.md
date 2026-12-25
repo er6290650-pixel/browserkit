@@ -190,3 +190,26 @@ MCP 客户端配置（通用）：
 | 代理池空 / 想重测免费源 | `bk.cmd proxy pull --source auto --limit 10`（或 `proxyd pull ...`、手动 `tools\proxyd\tools\proxy_refresh.ps1`）；用前 `bk.cmd proxy test --only-unhealthy` |
 | 代理池服务异常 | 先 `tools\proxyd\proxyd.cmd doctor` / `status`；浏览器侧 `bk doctor` 的 `proxies` 只反映 proxyd 状态；需要排查端口可停掉 8766 上旧进程后重新执行任意 proxyd 命令（会自动拉起） |
 | 直连失败 | 自动回退已全局关闭；请检查本机网络或显式切换到固定代理，不要依赖达拉斯回退（避免账号出口国家跳变） |
+---
+
+## v1.16.0 新增：引擎健康度 / 指纹趋势 / 不可逆动作确认
+
+| 命令 / Tool | 说明 |
+|---|---|
+| `bk engine health [-p P] [--check] [--no-record]` | 评估当前模式/引擎可用性与指纹历史趋势；`--check` 需已打开会话，先跑 `fingerprint` 并记录；返回 `status/health_score/trend/failed_keys/recommendation/suggested_engine/suggested_mode/switch_with/inventory`。MCP `browser_engine action=health`。 |
+| `bk engine matrix` | 模式（eco/lite/heavy）× 引擎（chromium/camoufox）本机可用性矩阵；`compatibility.policy=no-hard-pin`，不写死上游版本范围；不自动下载。MCP `browser_engine action=matrix`。 |
+| `bk engine history [-p P] [-n N]` | 查看 `data/health/fingerprints.jsonl` 最近 N 条摘要与趋势（`BK_HEALTH_DIR` 覆盖目录；不含 URL/标题/正文/signals）。MCP `browser_engine action=history`。 |
+| `bk fp check [-p P] [--no-record]` | 原有指纹自检；v1.16 默认写入本地摘要历史，并在回执附加 `history_recorded` 与精简 `engine_health`；`--no-record` 关闭。MCP `browser_fingerprint(profile, record=false)`。 |
+| `bk click\|hold\|drag\|press\|select\|upload\|fill\|type\|eval ... --risk irreversible [--confirm-token TOKEN]` | 显式高风险标记与重试 token；首次命中（显式或启发式）返回 `CONFIRMATION_REQUIRED`（不执行）。MCP 动作工具对应 `risk` / `confirm_token`。 |
+| `bk confirm <confirm_id> --yes` / `bk confirm --list` / `bk confirm --clear` | 独立第二次确认，换取一次性 `confirm_token`（默认 TTL 120s，`BK_CONFIRM_TTL`）；缺 `--yes` 返回 `CONFIRM_YES_REQUIRED`；不存在的 id 返回 `CONFIRM_NOT_FOUND`。MCP `browser_confirm action=pending\|approve\|clear`。 |
+| `/action` 只读动作 | `engine_health`、`engine_matrix`、`engine_history` 不需要 open；`confirm`（带 `confirm_id` + `yes`）与 `confirm_list` 也不需要 open。 |
+
+完整状态表、确认状态机、限制与中英免责声明见 [`docs/HEALTH_SAFETY.md`](HEALTH_SAFETY.md)。
+
+### 返回体新增字段 / New response fields (v1.16)
+
+- `engine_health`: `profile/mode/engine/engine_available/status(healthy|degraded|unsupported|unknown)/health_score/score/grade/failed/failed_keys/warned_keys/history{latest,previous,avg,delta,trend,samples}/trend/reasons/recommendation/suggested_engine/suggested_mode/switch_with/hint/inventory`
+- `engine_health_alert`（仅 `bk open` 在 `degraded`/`unsupported` 时）: `engine_health.brief(...)`
+- `CONFIRMATION_REQUIRED`: `ok=false, code="CONFIRMATION_REQUIRED", blocked=true, confirmation_required=true, confirm_id, expires_in, risk{irreversible,risk,action,source,matched,reasons}, next_action{action:"confirm",params:{confirm_id,yes:true}}, hint`
+- `CONFIRM_INVALID` / `CONFIRM_YES_REQUIRED` / `CONFIRM_NOT_FOUND`: `ok=false, code=...`
+- 确认通过后的动作回执：`confirmed_irreversible: true`
