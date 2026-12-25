@@ -5,7 +5,7 @@ description: 操控带浏览器环境隔离（Browser Profile Isolation）的自
 
 # browserkit — Managed Browser Automation Skill / 受管浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.12.0，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.13.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -96,6 +96,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 | 代理 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id] [--label] [--region]`、`proxy import FILE\|- [--label 渠道] [--prefix p]`、`proxy remove\|enable\|disable ID`、`proxy test [ID] [--concurrency 10] [--timeout 12] [--only-unhealthy]`、`proxy rotate [profile]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy pull [--limit 10]` | 走独立服务 proxyd（详见 `skills\proxyd\SKILL.md`） |
 | 验证码 | `captcha -p <p> scan\|solve\|image [--type auto\|recaptcha_v2\|…] [--provider auto\|chaojiying\|yescaptcha] [--kind 8\|6\|9] [--sitekey K] [--url U] [--target IMG] [--fill INPUT]` | 验证码辅助服务（超级鹰免费优先）。**通常不用手动调**：返回体自带 `captcha_alert`，按「验证码处理规范（CAPTCHA policy）」走 |
 | 信任模式 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b` | v1.10 默认不信任，7 类隐私全隐藏；`on` 仅调试用、用完 `off`；MCP `browser_trust` |
+| 插件生态/市场 | `plugin status` / `plugin list [--all]` / `plugin search <q>` / `plugin index` / `plugin info <id>` / `plugin install <id\|path\|url> [--yes]` / `plugin run <id> -- ...` / `plugin enable\|disable <id>` / `plugin new <id> [--kind script\|hook]` / `plugin validate <path>` / `plugin hooks [on\|off]` / `plugin hook <event> --payload JSON` / `plugin registry add\|update\|list\|remove` | v1.13 插件生态 + 本地优先市场：自动适配 agent gjb 现有 60+ 工具为 adapter；25 条精选社区索引 + 远程 registry JSON；远程安装需 `--yes` 且默认禁用；hooks 默认关闭；MCP `browser_plugin` |
 | 本地偏好画像 | `pref status` / `pref show [--refresh] [--no-signals]` / `pref learn [--half-life N] [--window-days N] [--max-entries N]` / `pref apply [--mode eco\|lite\|heavy] [--yes]` / `pref export [--out FILE]` / `pref reset --yes` | v1.12 纯本地、非隐私：只读本地日志白名单信号（动作/耗时/成败/引擎/模式/下载类型/格式/时段），不联网无遥测；默认 dry-run，`--yes` 才写运行模式；MCP `browser_preferences`；含免责声明 |
 | 隐私引用库 | `privacy list [--type T]` / `privacy status` / `privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt 格式头] [--label L]` / `privacy inject REF -p <p> --target TARGET [--mode fill\|type]` / `privacy remove REF` / `privacy clear --yes` | v1.11：不信任模式下 LLM 只看 `<bk:类型:格式头:h=哈希>`，真值只在运行时注入（MCP `browser_privacy`）；高级泄露防护策略仅占位 |
 
@@ -346,6 +347,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - 新错误码：`MISSING_TEXT`（note 空文字）、`MISSING_ARG`（clear 缺参数）、`BAD_TIME`（时间解析失败）。
 - 复盘闭环：`logs stats` 看 insights → `logs export --format md --run <id>` → 改选择器/profile/SKILL → 下一轮验证。
 - 偏好闭环：`bk pref learn` → `bk pref show` 看可解释建议 → `bk pref apply [--yes]` 仅调运行模式；画像在 `data/preferences.json`，可随时 `export`/`reset`。
+- 插件闭环：`bk plugin status` 看生态 → `bk plugin search <关键词>` → 已有工具 `bk plugin install <id>` 适配 → `bk plugin run <id> -- ...`；本地开发 `bk plugin new <id>` → `validate` → `run`。
 
 ---
 
@@ -428,3 +430,17 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **学习与建议**：`bk pref learn [--half-life N] [--window-days N] [--max-entries N]` 扫描本地 `data/logs/journal` + `data/logs/cli`（`BK_JOURNAL_DIR` 可改根目录；默认仅显式调用时扫描）；`bk pref show [--refresh] [--no-signals]` 输出 `preferences{top_actions,engine,runtime_mode,download_modes,formats,hours}`、`signals`、`suggestions[]`（高置信 mode → `bk mode set`；engine → 新建 profile `--engine`；下载 → `bk download <mode> <url> [--format]`；失败率 ≥25% 且样本 ≥10 → `bk logs stats --since 7d`）。
 - **应用边界**：`bk pref apply [--mode ...] [--yes]` 默认 dry-run 只返回 `would_set_mode/command`；加 `--yes` 只写 `config/runtime.json` 的运行模式，不改引擎/代理/隐私/信任设置。`bk pref export [--out FILE]` 导出快照；`bk pref reset --yes` 删除 `data/preferences.json`。`BK_PREF_PATH` 覆盖画像路径；`pref` 命令本身不写 CLI 日志，避免自我污染。
 - **MCP**：`browser_preferences{action: status|show|learn|apply|export|reset, refresh?, include_signals?, yes?, mode?, half_life_days?, window_days?, out?}`；与 `browser_trust`/`browser_privacy` 一样跳过二次脱敏。
+
+---
+
+## v1.13.0 增补：插件生态 + 本地优先插件市场（`bk plugin` / MCP `browser_plugin`）
+
+> 完整手册见 `docs/PLUGINS.md` 与 `marketplace/README.md`。核心原则：**优先适配已有插件/脚本生态**，社区贡献走 JSON 索引；不自动下载、不自动执行、不在无授权时联网。
+
+- **来源优先级**：`ecosystem`（自动读取 agent gjb `registry.json` 中 active CLI 工具，60+ 个，如 tbx/yt-dlp/cat-catch/trafilatura/scrapling/chaojiying/yescaptcha）→ `local`（`data/plugins/<id>`）→ `builtin`（仓库 `plugins/` 示例）→ `marketplace`（`marketplace/index.json` 25 条精选）→ `registry`（远程 JSON 缓存）。搜索对已安装/生态适配器加权。
+- **清单 `plugin.json`**：`id/name/version/description/category/author/license/homepage/tags/permissions` + `type(script|hook|adapter|module)` + `entry(python{file}|exec{command}|module{module,callable})` + `hooks`（`before_action/after_action/on_open/on_close/on_download/on_error`）+ `bk_min_version`；权限白名单 `network/local_files/browser/credentials/clipboard`（告知非沙箱）。
+- **安装与安全**：本地目录/zip 安装默认禁用；远程 URL、市场 `download_url` 必须 `--yes`；zip 防路径穿越、≤50MB/2000 文件、可选 `sha256` 强校验；`enable` 后才能 `run`；`run` 输出 JSON 包装 `{ok,exit_code,stdout,stderr,parsed,duration_ms,permissions}` 并写 `data/plugins/runs.jsonl`（不记 argv）；`plugin` 命令不写 CLI 日志。
+- **hooks**：全局默认关闭（`config/plugins.json` `hooks_auto=false`）；`bk plugin hooks on` 后 daemon 在 `after_action/on_open/on_close` 调用已启用 hook 插件，单插件超时 3s，只传安全元数据（event/at/action/profile/ok/code/duration_ms），失败不影响动作，回执带 `plugin_hooks`；手动测试 `bk plugin hook after_action --payload '{...}'`。
+- **作者与社区**：`bk plugin new <id> --kind script|hook` 生成 `plugin.json+main.py+README.md`；`bk plugin validate <path>` 自检；`bk plugin doctor` 体检；投稿规范 `marketplace/CONTRIBUTING.md`；远程社区索引 `bk plugin registry add <url> && bk plugin registry update`（只拉≤4MB JSON 元数据）。
+- **内置示例**：`plugins/action-audit`（hook 示例，本地写 `data/plugins/action-audit/audit.jsonl`，无网络）；可用 `bk plugin disable action-audit` 停用。
+- **入口**：CLI `bk plugin ...`（别名 `plugins/market/marketplace`）；MCP `browser_plugin`；环境变量 `BK_PLUGIN_DIR`、`BK_PLUGIN_CONFIG`、`BK_TOOLKIT_ROOT`、`BK_MARKETPLACE_INDEX`。

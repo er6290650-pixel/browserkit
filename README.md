@@ -6,8 +6,8 @@
 One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库与本地偏好画像。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.12.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像与插件生态/插件市场。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.13.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -34,6 +34,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Auto-injection / 自动注入 (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
 | Privacy vault / 隐私引用库 (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
 | Local preference profile / 本地偏好画像 (v1.12) | `bk pref status/show/learn/apply/export/reset`；离线学习本地日志中的非隐私使用信号（动作/引擎/模式/下载类型/时段），输出可解释建议与免责声明；MCP `browser_preferences` |
+| Plugin ecosystem & marketplace / 插件生态与市场 (v1.13) | `bk plugin search/install/enable/disable/run/new/validate/hooks/registry ...`；自动适配 agent gjb 60+ 现有工具/脚本、精选 25 条社区索引、JSON registry 聚合；MCP `browser_plugin` |
 
 ## Quick start / 快速开始
 
@@ -62,11 +63,11 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.12.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.13.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
-- 全量需求、验收状态与后续候选（R-01 ~ R-53）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+- 全量需求、验收状态与后续候选（R-01 ~ R-54）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 - Planned / 明确占位：隐私引用库的高级泄露防护策略（origin 绑定 / TTL / 一次性引用等，`antileak.enabled=false`）
 - Not yet integrated / 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
 
@@ -111,6 +112,24 @@ bk pref reset --yes          # delete data/preferences.json
 Privacy contract: `network=false`, `telemetry=false`, `reads_raw_content=false`, `stores_raw_values=false`; allowlist = action, ts, duration_ms, ok, engine, runtime_mode, download_mode, format, hour.  
 Disclaimer: for personal workflow tuning only — not for profiling third parties, surveillance, or violating site terms; full text in `bk pref status`, [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
+### Plugin ecosystem & marketplace / 插件生态与插件市场 (v1.13)
+
+Local-first plugin system that **adapts existing community tools/scripts first** (auto-discovers `agent gjb/registry.json` CLI tools as adapters) and aggregates community wisdom through a curated index + remote registry JSON. No auto-download / no auto-execute: remote installs require `--yes`, third-party plugins start disabled, hooks are off by default.  
+本地优先插件生态：**优先适配已有社区工具/脚本**（自动读取 `agent gjb/registry.json` 包装为 adapter），通过精选索引 + 远程 registry JSON 聚合社区贡献；不自动下载/执行，远程安装需 `--yes`，第三方插件默认禁用，hooks 默认关闭。
+
+```bash
+bk plugin status                          # counts: installed / builtin / ecosystem adapters / curated / registries
+bk plugin search download --limit 8       # existing ecosystem adapters first, then marketplace/registry
+bk plugin index                           # curated community index (offline)
+bk plugin install cat-catch               # adapt existing tool as plugin (no code copied)
+bk plugin run cat-catch -- --help         # JSON-wrapped run
+bk plugin new my-plugin --kind script     # scaffold plugin.json + main.py + README.md
+bk plugin hooks on                        # opt-in after_action hooks (safe metadata only)
+bk plugin registry add <community-index.json-url> && bk plugin registry update
+```
+
+See [`docs/PLUGINS.md`](docs/PLUGINS.md) and [`marketplace/README.md`](marketplace/README.md)（完整双语手册与投稿规范）.
+
 ### Runtime modes & portable bundle / 运行模式与绿色包 (v1.9)
 
 ```bash
@@ -133,6 +152,7 @@ See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes�
 - **Identity & access / 身份与访问** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
 - **Trust & privacy / 信任与隐私** `trust / privacy`
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
+- **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
 - **Modes & tooling / 模式与工具** `mode / fetch / extract / adapt / logs`
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
@@ -174,13 +194,18 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust-mode override (debug only) / 临时信任模式覆盖（仅调试） |
 | `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows) / 本地隐私库路径 |
 | `BK_PREF_PATH` | `data/preferences.json` | local preference profile output (git-ignored, local only) / 本地偏好画像文件 |
+| `BK_PLUGIN_DIR` | `data/plugins` | installed/local plugin directory / 本地插件安装目录 |
+| `BK_PLUGIN_CONFIG` | `config/plugins.json` | plugin config (disabled list, registries, hooks_auto) / 插件配置 |
+| `BK_TOOLKIT_ROOT` | auto-detected | agent gjb toolkit root containing `registry.json` / 现有生态根目录 |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构
 
 ```
-browserkit/      core package / 核心包: cli, daemon, session, engines, captcha, downloader, privacy_vault, preferences, journal, modes, axtree, adaptive, agent/
+browserkit/      core package / 核心包: cli, daemon, session, engines, captcha, downloader, privacy_vault, preferences, plugins, journal, modes, axtree, adaptive, agent/
+plugins/         builtin plugin examples / 内置插件示例 (action-audit hook)
+marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范
 proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
 docs/            SKILL.md, REQUIREMENTS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
 tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)

@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import __version__, adaptive, journal, modes, paths, privacy, privacy_vault, runtime  # noqa: E402
+from browserkit import __version__, adaptive, journal, modes, paths, plugins, privacy, privacy_vault, runtime  # noqa: E402
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -277,6 +277,22 @@ async def _handle_open_inner(payload):
         return {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
 
 
+def _fire_plugin_hooks(res, event, profile, t0, action=None):
+    """v1.13：hooks_auto=true 时向已启用的 hook 插件分发安全元数据（失败绝不影响动作）。"""
+    try:
+        if isinstance(res, dict) and plugins.has_auto_hooks(event):
+            fired = plugins.dispatch(event, {
+                "action": action or event, "profile": profile, "ok": bool(res.get("ok")),
+                "code": res.get("code") if isinstance(res, dict) else None,
+                "duration_ms": round((time.time() - t0) * 1000, 1),
+            }, timeout=3)
+            if fired.get("results"):
+                res["plugin_hooks"] = fired["results"]
+    except Exception:
+        pass
+    return res
+
+
 async def handle_open(payload):
     """v1.7.2 包装：open 的入参与回执写入 journal（kind=open）。"""
     t0 = time.time()
@@ -287,6 +303,7 @@ async def handle_open(payload):
         res = await _handle_open_inner(payload)
         if isinstance(res, dict):
             res = privacy.apply_action_result(res, action="open", params=params, profile=profile)
+            res = _fire_plugin_hooks(res, "on_open", profile, t0, action="open")
         return res
     finally:
         try:
@@ -339,6 +356,7 @@ async def handle_close(payload):
         res = await _handle_close_inner(payload)
         if isinstance(res, dict) and s is not None and res.get("closed"):
             res.setdefault("run_id", _run_id(s))
+        res = _fire_plugin_hooks(res, "on_close", profile, t0, action="close")
         return res
     finally:
         dur = (time.time() - t0) * 1000
@@ -710,6 +728,7 @@ async def handle_action(payload):
         res = await _handle_action_inner(dict(payload))
         if isinstance(res, dict):
             res = privacy.apply_action_result(res, action=action, params=params, profile=profile)
+            res = _fire_plugin_hooks(res, "after_action", profile, t0, action=action)
         return res
     except Exception as e:  # noqa: BLE001
         err = e

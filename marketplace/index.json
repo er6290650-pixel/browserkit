@@ -1,0 +1,665 @@
+{
+ "schema": 1,
+ "name": "browserkit Community Marketplace / 社区插件市场",
+ "description": "Local-first curated index. Entries prefer adapting existing open-source tools/scripts already installed in the agent gjb ecosystem. No code is downloaded automatically; install requires explicit confirmation for remote sources.",
+ "version": "1.0.0",
+ "updated_at": "2026-12-25",
+ "homepage": "https://github.com/er6290650-pixel/browserkit/tree/main/marketplace",
+ "submit": "Open a PR adding an entry to marketplace/index.json (see marketplace/CONTRIBUTING.md).",
+ "plugins": [
+  {
+   "id": "chaojiying",
+   "name": "超级鹰验证码识别适配器",
+   "version": "1.0.0",
+   "description": "验证码辅助服务适配器：图片验证码识别（超级鹰免费额度优先），browserkit captcha auto 已内置降级链路。",
+   "category": "captcha",
+   "author": "community",
+   "license": "community adapter",
+   "homepage": "https://www.chaojiying.com/",
+   "tags": [
+    "captcha",
+    "ocr",
+    "cloud"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "chaojiying",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "yescaptcha",
+   "name": "YesCaptcha 验证码服务适配器",
+   "version": "1.0.0",
+   "description": "token 类验证码（reCAPTCHA/hCaptcha/Turnstile）服务适配器；与 chaojiying 组成可选降级链路，密钥由服务自身 config 管理。",
+   "category": "captcha",
+   "author": "community",
+   "license": "community adapter",
+   "homepage": "https://yescaptcha.com/",
+   "tags": [
+    "captcha",
+    "recaptcha",
+    "turnstile",
+    "cloud"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "yescaptcha",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "tbx",
+   "name": "tbx 下载·嗅探·抓取统一网关",
+   "version": "1.0.0",
+   "description": "agent gjb 下载/嗅探/抓取统一入口：按 URL 自动选 yt-dlp/BBDown/lux/gallery-dl/N_m3u8DL-RE/streamlink/DouyinLiveRecorder/SingleFile/markitdown 并降级输出 JSON。",
+   "category": "download",
+   "author": "community",
+   "license": "community adapter",
+   "homepage": "",
+   "tags": [
+    "tbx",
+    "download",
+    "sniff",
+    "gateway"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "tbx",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "ytdlp",
+   "name": "yt-dlp 通用音视频下载器",
+   "version": "1.0.0",
+   "description": "社区标杆通用下载器：支持上千站点、字幕、格式选择；browserkit download 已可路由，也可作为插件直接调用。",
+   "category": "download",
+   "author": "community",
+   "license": "Unlicense",
+   "homepage": "https://github.com/yt-dlp/yt-dlp",
+   "tags": [
+    "download",
+    "video",
+    "audio",
+    "cli"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "ytdlp",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "gallery-dl",
+   "name": "gallery-dl 图库批量下载器",
+   "version": "1.0.0",
+   "description": "图库/社交媒体图片批量下载；适合配合作者页/标签页归档。",
+   "category": "download",
+   "author": "community",
+   "license": "GPL-2.0",
+   "homepage": "https://github.com/mikf/gallery-dl",
+   "tags": [
+    "download",
+    "gallery",
+    "images"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "gallery-dl",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "streamlink",
+   "name": "Streamlink 直播流提取与录制",
+   "version": "1.0.0",
+   "description": "从直播页面提取流地址并交给播放器/ffmpeg 录制。",
+   "category": "download",
+   "author": "community",
+   "license": "BSD-2-Clause",
+   "homepage": "https://github.com/streamlink/streamlink",
+   "tags": [
+    "download",
+    "live",
+    "stream"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "streamlink",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "bbdown",
+   "name": "BBDown 视频下载器",
+   "version": "1.0.0",
+   "description": "专注视频站点（含弹幕/字幕）的 CLI 下载器。",
+   "category": "download",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/nilaoda/BBDown",
+   "tags": [
+    "download",
+    "video"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "bbdown",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "n-m3u8dl-re",
+   "name": "N_m3u8DL-RE 流媒体分片下载器",
+   "version": "1.0.0",
+   "description": "HLS/DASH 分片流下载与合并；直播/点播流媒体常用。",
+   "category": "download",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/nilaoda/N_m3u8DL-RE",
+   "tags": [
+    "download",
+    "m3u8",
+    "hls",
+    "dash"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "n-m3u8dl-re",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "douyinliverecorder",
+   "name": "DouyinLiveRecorder 直播录制",
+   "version": "1.0.0",
+   "description": "多平台直播录制工具（配合 ffmpeg）。",
+   "category": "download",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/ihmily/DouyinLiveRecorder",
+   "tags": [
+    "download",
+    "live",
+    "record"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "douyinliverecorder",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "xhs-downloader",
+   "name": "XHS-Downloader 图文/视频下载",
+   "version": "1.0.0",
+   "description": "图文/视频内容下载与元数据保存。",
+   "category": "download",
+   "author": "community",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/JoeanAmier/XHS-Downloader",
+   "tags": [
+    "download",
+    "gallery",
+    "social"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "xhs-downloader",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "aria2",
+   "name": "aria2c 多线程下载器",
+   "version": "1.0.0",
+   "description": "多线程/断点续传下载器，也可作为外部下载后端。",
+   "category": "download",
+   "author": "community",
+   "license": "GPL-2.0-or-later",
+   "homepage": "https://github.com/aria2/aria2",
+   "tags": [
+    "download",
+    "http",
+    "multi-connection"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "aria2",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "cat-catch",
+   "name": "猫抓 cat-catch 媒体资源嗅探",
+   "version": "1.0.0",
+   "description": "社区浏览器扩展的媒体嗅探思路来源；本地包提供配套 CLI/资源脚本，browserkit media_sniff 已参考其格式白名单。",
+   "category": "capture",
+   "author": "community",
+   "license": "GPL-3.0",
+   "homepage": "https://github.com/xifangczy/cat-catch",
+   "tags": [
+    "sniff",
+    "browser",
+    "extension",
+    "m3u8",
+    "media"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "cat-catch",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "singlefile",
+   "name": "SingleFile 单页离线归档",
+   "version": "1.0.0",
+   "description": "把完整页面（含样式/图片）保存为单文件 HTML，适合证据留存与离线阅读。",
+   "category": "capture",
+   "author": "community",
+   "license": "AGPL-3.0-or-later",
+   "homepage": "https://github.com/gildas-lormeau/single-file-cli",
+   "tags": [
+    "archive",
+    "html",
+    "snapshot"
+   ],
+   "permissions": [
+    "local_files",
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "singlefile",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "mitmproxy",
+   "name": "mitmproxy 抓包与流量拦截",
+   "version": "1.0.0",
+   "description": "HTTP/HTTPS 流量抓包与脚本化拦截；仅用于自有或已授权流量。",
+   "category": "capture",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/mitmproxy/mitmproxy",
+   "tags": [
+    "sniff",
+    "proxy",
+    "mitm",
+    "https",
+    "capture"
+   ],
+   "permissions": [
+    "network",
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "mitmproxy",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "trafilatura",
+   "name": "Trafilatura 网页正文抽取",
+   "version": "1.0.0",
+   "description": "高质量正文抽取与元数据提取，支持输出文本/Markdown/JSON。",
+   "category": "extract",
+   "author": "community",
+   "license": "Apache-2.0",
+   "homepage": "https://github.com/adbar/trafilatura",
+   "tags": [
+    "extract",
+    "article",
+    "markdown",
+    "text"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "trafilatura",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "scrapling",
+   "name": "Scrapling 自适应爬虫库",
+   "version": "1.0.0",
+   "description": "自适应元素定位与 HTTP 抓取；browserkit adapt/extract/fetch 已集成其能力。",
+   "category": "extract",
+   "author": "community",
+   "license": "BSD-3-Clause",
+   "homepage": "https://github.com/D4Vinci/Scrapling",
+   "tags": [
+    "crawler",
+    "adaptive",
+    "playwright"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "scrapling",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "crawl4ai",
+   "name": "Crawl4AI LLM 友好爬虫",
+   "version": "1.0.0",
+   "description": "面向 LLM 的异步网页抓取与 Markdown 提取。",
+   "category": "extract",
+   "author": "community",
+   "license": "Apache-2.0",
+   "homepage": "https://github.com/unclecode/crawl4ai",
+   "tags": [
+    "crawler",
+    "llm",
+    "markdown"
+   ],
+   "permissions": [
+    "network"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "crawl4ai",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "markitdown",
+   "name": "markitdown 文档转 Markdown",
+   "version": "1.0.0",
+   "description": "PDF/Word/PPT/Excel/HTML 等转 Markdown，方便 Agent 阅读与归档。",
+   "category": "extract",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/microsoft/markitdown",
+   "tags": [
+    "document",
+    "markdown",
+    "pdf",
+    "office"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "markitdown",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "drissionpage",
+   "name": "DrissionPage 浏览器自动化",
+   "version": "1.0.0",
+   "description": "轻量浏览器自动化与数据包监听；可与 browserkit 受管会话互补。",
+   "category": "automation",
+   "author": "community",
+   "license": "BSD-3-Clause",
+   "homepage": "https://github.com/g1879/DrissionPage",
+   "tags": [
+    "browser",
+    "automation",
+    "chrome",
+    "network"
+   ],
+   "permissions": [
+    "network",
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "drissionpage",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "ffmpeg",
+   "name": "FFmpeg 音视频处理",
+   "version": "1.0.0",
+   "description": "音视频转码、剪辑、抽帧、探测；下载器与录制工具的后处理基础。",
+   "category": "media",
+   "author": "community",
+   "license": "GPL-3.0",
+   "homepage": "https://ffmpeg.org/",
+   "tags": [
+    "video",
+    "audio",
+    "transcode",
+    "ffprobe"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "ffmpeg",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "sensevoice",
+   "name": "SenseVoice 本地语音理解",
+   "version": "1.0.0",
+   "description": "本地离线语音转写与情绪/事件标签，适合音视频产物后续理解。",
+   "category": "media",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/FunAudioLLM/SenseVoice",
+   "tags": [
+    "audio",
+    "asr",
+    "speech",
+    "offline"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "sensevoice",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "ocr",
+   "name": "本地 OCR 文字识别",
+   "version": "1.0.0",
+   "description": "本地离线 OCR（中文/英文），适合截图、扫描件、字幕帧文字提取。",
+   "category": "media",
+   "author": "community",
+   "license": "Apache-2.0",
+   "homepage": "",
+   "tags": [
+    "ocr",
+    "vision",
+    "chinese",
+    "offline"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "ocr",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "vad",
+   "name": "VAD 语音活动检测",
+   "version": "1.0.0",
+   "description": "Silero VAD 本地语音活动检测，用于长音频切分与去静音。",
+   "category": "media",
+   "author": "community",
+   "license": "MIT",
+   "homepage": "https://github.com/snakers4/silero-vad",
+   "tags": [
+    "audio",
+    "vad",
+    "speech",
+    "offline"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "vad",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "detect",
+   "name": "轻量目标检测",
+   "version": "1.0.0",
+   "description": "本地轻量目标检测（NanoDet ONNX），适配截图/视频帧标注需求。",
+   "category": "media",
+   "author": "community",
+   "license": "Apache-2.0",
+   "homepage": "",
+   "tags": [
+    "vision",
+    "detection",
+    "onnx",
+    "offline"
+   ],
+   "permissions": [
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "detect",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  },
+  {
+   "id": "mailpool",
+   "name": "mailpool 临时邮箱号池",
+   "version": "1.0.0",
+   "description": "临时邮箱号池网关（tempemail/moakt 等）与验证码读取；仅用于自有账号与合规测试。",
+   "category": "storage",
+   "author": "community",
+   "license": "self-hosted",
+   "homepage": "",
+   "tags": [
+    "mail",
+    "email",
+    "pool",
+    "verification-code"
+   ],
+   "permissions": [
+    "network",
+    "local_files"
+   ],
+   "type": "adapter",
+   "compat": {
+    "toolkit_id": "mailpool",
+    "kind": "existing-tool"
+   },
+   "bk_min_version": "1.13.0",
+   "source": "marketplace"
+  }
+ ]
+}

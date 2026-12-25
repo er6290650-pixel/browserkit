@@ -1,6 +1,6 @@
 # browserkit Requirements & Status / 需求总览与实现状态
 
-> Consolidated from the 2026-12-21 → 2026-12-25 design and implementation rounds. Current version / 当前版本：**v1.12.0**.  
+> Consolidated from the 2026-12-21 → 2026-12-25 design and implementation rounds. Current version / 当前版本：**v1.13.0**.  
 > 本文把「已实现 Done」「预留占位 Placeholder」「暂不做/后续 Planned」分开，避免需求散落在聊天记录里。
 >
 > **Reading guide / 阅读说明**：section titles and status labels are bilingual; row text keeps Chinese as the primary language with English technical terms inline（标题/状态双语，条目中文为主、关键术语保留英文）.
@@ -104,6 +104,7 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | R-51 | 离线单测与 E2E 验证 | 全量单测 58 passed；v1.10 E2E 56/56、v1.11 E2E 23/23；日志明文扫描 0 泄漏 | ✅ Done |
 | R-52 | GitHub repository & push | 私有仓库 `er6290650-pixel/browserkit`；`main` 跟踪 `origin/main` | ✅ Done |
 | R-53 | 本地非隐私偏好画像（Local non-private preference profile） | `browserkit/preferences.py`：Mozilla Places frecency 思路（`0.5 ** (age_days / half_life_days)`，默认 half-life 14d/window 30d）；只读 `data/logs/journal` + `data/logs/cli` 白名单字段；产出 `data/preferences.json`（`BK_PREF_PATH`）含 preferences/signals/suggestions/privacy/disclaimer；CLI `bk pref status\|show\|learn\|apply\|export\|reset`（`apply` 默认 dry-run，`--yes` 才写运行模式）；MCP `browser_preferences`；纯标准库、无网络/遥测；单测 6 项（共 58 passed） | ✅ Done |
+| R-54 | 插件生态 + 本地优先插件市场（Plugin ecosystem & marketplace） | `browserkit/plugins.py`：插件清单 `plugin.json`（type=script/hook/adapter/module，permissions，entry=python/exec/module，hooks）；自动适配 agent gjb `registry.json` 中 active CLI 工具为 adapter（60+ 现有生态工具/脚本，不复制代码）；`marketplace/index.json` 25 条精选社区索引 + `schema.json` + `CONTRIBUTING.md`；远程 registry JSON `registry add/update`（只拉元数据）；本地目录/zip/URL 安装（远程需 `--yes`、zip 路径穿越校验、50MB 限制、sha256 校验、默认禁用）；`bk plugin status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry`；MCP `browser_plugin`；daemon `after_action/on_open/on_close` hooks（默认关闭，只传安全元数据，超时 3s 不影响动作）；内置 `plugins/action-audit` 示例；`docs/PLUGINS.md`；单测 8 项（全量 66 passed） | ✅ Done |
 
 ## 3. Non-functional Requirements / 非功能需求
 
@@ -128,14 +129,15 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 
 | Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| Full unit suite / 全量单测 | 58 passed（v1.12 新增 preferences 6 项） | `tests/unit/` |
+| Full unit suite / 全量单测 | 66 passed（v1.13 新增 plugins 8 项） | `tests/unit/` |
+| Plugin unit tests / 插件单测 | 8 passed（生态适配/脚手架/validate/zip 穿越/registry+sha256/hooks/MCP） | `tests/unit/test_plugins.py` |
 | Preference unit tests / 偏好画像单测 | 6 passed（白名单/不泄露/衰减/CLI 信号/dry-run/MCP） | `tests/unit/test_preferences.py` |
 | Privacy unit tests / 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
 | v1.11 privacy vault E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
-| Lite bundle smoke / 绿色包冒烟 | `--version`=1.12.0；`privacy status` 与 `pref status` 正常 | `dist/browserkit-lite-1.12.0.zip` |
+| Lite bundle smoke / 绿色包冒烟 | `--version`=1.13.0；`privacy status`、`pref status`、`plugin status` 正常 | `dist/browserkit-lite-1.13.0.zip` |
 | Version & sync / 版本与同步 | D 仓提交记录见 `git log`；真身/release 已同步 | `git log -1` |
 
 ## 6. Sources / 需求来源
 
-- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像等。
+- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像、插件生态与市场等。
 - 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)。

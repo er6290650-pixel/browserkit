@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, journal, modes, paths, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, journal, modes, paths, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -300,6 +300,66 @@ def build_parser():
     pfs_export.add_argument("--out", default=None, help="输出文件（默认 data/exports/preferences-时间.json）")
     pfs_reset = pfs.add_parser("reset", help="删除本地偏好画像文件（需 --yes）")
     pfs_reset.add_argument("--yes", action="store_true", help="确认删除 preferences.json")
+
+    # v1.13 插件生态 + 本地优先插件市场（优先适配 agent gjb 现有工具/脚本生态）
+    pl = sub.add_parser("plugin", aliases=["plugins", "market", "marketplace"],
+                        help="插件生态与本地优先插件市场：搜索/安装/适配现有生态/启用/运行/钩子/社区注册表")
+    pls = pl.add_subparsers(dest="plugin_cmd")
+    pls.add_parser("status", help="插件生态状态：已装插件/生态适配器/市场索引/注册表/hooks 开关（默认）")
+    q = pls.add_parser("list", help="列出插件（默认已安装+内置；--all 含生态适配器与市场条目）")
+    q.add_argument("--all", action="store_true", help="包含现有生态适配器与市场/注册表条目")
+    q.add_argument("--enabled", action="store_true", help="只看已启用")
+    q.add_argument("--category", default=None, help="按分类过滤")
+    q = pls.add_parser("search", help="搜索插件/生态适配器/市场（优先展示已适配的现有工具）")
+    q.add_argument("query")
+    q.add_argument("--category", default=None)
+    q.add_argument("--tag", default=None)
+    q.add_argument("--limit", type=int, default=15)
+    q.add_argument("--no-ecosystem", action="store_true", help="不搜索 agent gjb 现有生态适配器")
+    q = pls.add_parser("index", help="查看社区市场精选索引（本地 JSON，不联网）")
+    q.add_argument("--category", default=None)
+    q.add_argument("--out", default=None, help="导出索引到文件")
+    q = pls.add_parser("info", help="查看插件/适配器详情、权限与入口")
+    q.add_argument("id")
+    q = pls.add_parser("install", help="安装/适配插件（本地目录/zip、市场 id、远程 URL；远程需 --yes；装后默认禁用）")
+    q.add_argument("source", help="插件 id、本地目录/zip 或 URL")
+    q.add_argument("--id", dest="pid", default=None, help="覆盖安装后的插件 id")
+    q.add_argument("--yes", action="store_true", help="确认远程下载第三方代码")
+    q.add_argument("--enable", action="store_true", help="安装后立即启用")
+    q.add_argument("--force", action="store_true", help="覆盖已存在插件")
+    q = pls.add_parser("remove", help="移除本地安装插件（需 --yes；内置示例改为禁用）")
+    q.add_argument("id")
+    q.add_argument("--yes", action="store_true")
+    q = pls.add_parser("enable", help="启用插件/生态适配器")
+    q.add_argument("id")
+    q = pls.add_parser("disable", help="禁用插件/生态适配器")
+    q.add_argument("id")
+    q = pls.add_parser("run", help="运行已启用插件（参数放在 -- 后面；返回 JSON 包装 stdout/stderr）")
+    q.add_argument("id")
+    q.add_argument("--timeout", type=float, default=60)
+    q.add_argument("--stdin", default=None, help="传给插件的 stdin 文本（JSON 字符串或 @文件路径）")
+    q.add_argument("-p", "--profile", default=None, help="写入插件上下文的 profile 名（默认 default）")
+    q.add_argument("args", nargs=argparse.REMAINDER, help="插件自己的参数（建议用 -- 分隔）")
+    q = pls.add_parser("new", help="生成插件脚手架（plugin.json + main.py + README.md）")
+    q.add_argument("id")
+    q.add_argument("--kind", choices=["script", "hook"], default="script")
+    q.add_argument("--category", default="utility")
+    q.add_argument("--out", default=None, help="输出目录（默认 data/plugins/<id>）")
+    q.add_argument("--description", default="")
+    q.add_argument("--force", action="store_true")
+    q = pls.add_parser("validate", help="校验插件目录/plugin.json（作者自检）")
+    q.add_argument("path")
+    pls.add_parser("doctor", help="插件健康检查（manifest/入口/权限/生态适配器）")
+    q = pls.add_parser("hooks", help="hooks 自动触发总开关（默认关闭）")
+    q.add_argument("state", nargs="?", choices=["show", "on", "off"], default="show")
+    q = pls.add_parser("hook", help="手动触发某事件的所有 hook 插件（不依赖 hooks on）")
+    q.add_argument("event", choices=list(plugins.HOOK_EVENTS))
+    q.add_argument("--payload", default="{}", help="事件 JSON")
+    q.add_argument("--timeout", type=float, default=5)
+    q = pls.add_parser("registry", help="社区市场注册表（只拉 JSON 元数据，不执行/不安装代码）")
+    q.add_argument("reg_cmd", nargs="?", choices=["list", "add", "remove", "update"], default="list")
+    q.add_argument("url", nargs="?", default=None)
+    q.add_argument("--update", action="store_true", help="add 后立即拉取")
 
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="环境一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
@@ -602,6 +662,78 @@ def build_parser():
     return ap
 
 
+def _cmd_plugin(args):
+    """v1.13 插件生态 CLI 分发。"""
+    scmd = getattr(args, "plugin_cmd", None) or "status"
+    if scmd == "status":
+        return plugins.status()
+    if scmd == "list":
+        return plugins.list_plugins(include_all=bool(args.all), enabled_only=bool(args.enabled), category=args.category)
+    if scmd == "search":
+        return plugins.search(args.query, category=args.category, tag=args.tag, limit=args.limit,
+                              include_ecosystem=not args.no_ecosystem)
+    if scmd == "index":
+        return plugins.marketplace_index(category=args.category, out_path=args.out)
+    if scmd == "info":
+        return plugins.info(args.id)
+    if scmd == "install":
+        return plugins.install(args.source, pid=args.pid, yes=args.yes, enable=args.enable, force=args.force)
+    if scmd == "remove":
+        return plugins.remove_plugin(args.id, yes=args.yes)
+    if scmd == "enable":
+        return plugins.enable_plugin(args.id)
+    if scmd == "disable":
+        return plugins.disable_plugin(args.id)
+    if scmd == "run":
+        argv = list(args.args or [])
+        if argv and argv[0] == "--":
+            argv = argv[1:]
+        stdin = args.stdin
+        if isinstance(stdin, str) and stdin.startswith("@"):
+            try:
+                stdin = Path(stdin[1:]).read_text(encoding="utf-8")
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "code": "PLUGIN_BAD_STDIN", "error": f"读取 stdin 文件失败: {e}"}
+        return plugins.run_plugin(args.id, args=argv, stdin=stdin, timeout=args.timeout, profile=args.profile)
+    if scmd == "new":
+        return plugins.scaffold(args.id, kind=args.kind, category=args.category, out=args.out,
+                                description=args.description, force=args.force)
+    if scmd == "validate":
+        return plugins.validate(args.path)
+    if scmd == "doctor":
+        return plugins.doctor()
+    if scmd == "hooks":
+        if args.state == "on":
+            return plugins.set_hooks(True)
+        if args.state == "off":
+            return plugins.set_hooks(False)
+        cfg = plugins.load_config()
+        return {"ok": True, "hooks_auto": bool(cfg.get("hooks_auto")),
+                "hook_plugins": [{"id": r["id"], "hooks": r.get("hooks")} for r in plugins.installed_plugins(True, False)
+                                 if r.get("hooks") and r.get("hooks_enabled", True)],
+                "events": list(plugins.HOOK_EVENTS),
+                "hint": "默认关闭；bk plugin hooks on 开启后，daemon 每次动作后会调用 after_action hook 插件（失败不影响动作）。"}
+    if scmd == "hook":
+        try:
+            payload = json.loads(args.payload or "{}")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "PLUGIN_BAD_PAYLOAD", "error": f"payload 不是合法 JSON: {e}"}
+        return plugins.dispatch(args.event, payload=payload, timeout=args.timeout, force=True)
+    if scmd == "registry":
+        rcmd = args.reg_cmd or "list"
+        if rcmd == "add":
+            res = plugins.registry_add(args.url)
+            if res.get("ok") and getattr(args, "update", False):
+                res["update"] = plugins.registry_update()
+            return res
+        if rcmd == "remove":
+            return plugins.registry_remove(args.url)
+        if rcmd == "update":
+            return plugins.registry_update()
+        return plugins.registry_list(update=bool(getattr(args, "update", False)))
+    return {"ok": False, "code": "PLUGIN_UNKNOWN_CMD", "error": f"未知 plugin 子命令: {scmd}"}
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -618,7 +750,7 @@ def main(argv=None):
     global _CLI_LOG_CTX, _CLI_LOGGED
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
-    if cmd not in ("serve", "mcp", "logs", "pref", "prefs"):
+    if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -788,6 +920,13 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "error": f"{type(e).__name__}: {e}",
                             "hint": "bk pref status / bk pref learn 重试；数据仅在本机 data/preferences.json"}, 1)
+        if cmd in ("plugin", "plugins", "market", "marketplace"):
+            try:
+                res = _cmd_plugin(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "PLUGIN_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk plugin status / doctor 排查；详见 docs/PLUGINS.md"}, 1)
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
             res = client.api_action(p, "fingerprint")

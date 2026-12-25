@@ -8,7 +8,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import __version__, client, config, downloader, modes, paths, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from . import __version__, client, config, downloader, modes, paths, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -192,6 +192,13 @@ TOOLS = [
          "action": {"type": "string", "enum": ["status", "show", "learn", "apply", "export", "reset"]},
          "refresh": B, "include_signals": B, "yes": B, "mode": {"type": "string", "enum": ["eco", "lite", "heavy"]},
          "half_life_days": {"type": "number"}, "window_days": {"type": "number"}, "out": S}}},
+    {"name": "browser_plugin",
+     "description": "插件生态与本地优先插件市场（v1.13）：优先适配 agent gjb 现有工具/脚本（tbx 下载引擎、cat-catch、trafilatura、chaojiying/yescaptcha 等），支持社区注册表 JSON 索引。action=status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry_list/registry_add/registry_remove/registry_update。安全：不自动下载/执行；远程安装需 yes=true 且默认禁用；hooks 默认关闭（hooks 动作用 on=true 开启）；run 仅能运行已启用插件，输出 JSON 包装 stdout/stderr。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "list", "search", "index", "info", "install", "remove", "enable", "disable", "run", "new", "validate", "doctor", "hooks", "hook", "registry_list", "registry_add", "registry_remove", "registry_update"]},
+         "id": S, "source": S, "query": S, "category": S, "tag": S, "limit": I, "include_ecosystem": B, "all": B, "enabled": B,
+         "yes": B, "force": B, "enable": B, "args": {"type": "array", "items": S}, "timeout": {"type": "number"},
+         "stdin": S, "event": S, "payload": {"type": "object"}, "on": B, "url": S, "kind": S, "out": S, "description": S, "path": S}}},
     {"name": "doctor", "description": "环境自检：引擎、内核、环境参数模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -432,6 +439,65 @@ def call_tool(name, args):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"{type(e).__name__}: {e}",
                     "hint": "browser_preferences action=status/learn 重试；数据仅在本机 data/preferences.json"}
+    if name == "browser_plugin":
+        act = args.get("action") or "status"
+        try:
+            if act == "status":
+                return plugins.status()
+            if act == "list":
+                return plugins.list_plugins(include_all=bool(args.get("all")), enabled_only=bool(args.get("enabled")),
+                                            category=args.get("category"))
+            if act == "search":
+                return plugins.search(args.get("query") or "", category=args.get("category"), tag=args.get("tag"),
+                                      limit=int(args.get("limit") or 15),
+                                      include_ecosystem=args.get("include_ecosystem") is not False)
+            if act == "index":
+                return plugins.marketplace_index(category=args.get("category"), out_path=args.get("out"))
+            if act == "info":
+                return plugins.info(args.get("id"))
+            if act == "install":
+                return plugins.install(args.get("source") or args.get("id"), pid=args.get("id") if args.get("source") else None,
+                                       yes=bool(args.get("yes")), enable=bool(args.get("enable")), force=bool(args.get("force")))
+            if act == "remove":
+                return plugins.remove_plugin(args.get("id"), yes=bool(args.get("yes")))
+            if act == "enable":
+                return plugins.enable_plugin(args.get("id"))
+            if act == "disable":
+                return plugins.disable_plugin(args.get("id"))
+            if act == "run":
+                stdin = args.get("stdin")
+                return plugins.run_plugin(args.get("id"), args=args.get("args") or [], stdin=stdin,
+                                          timeout=float(args.get("timeout") or 60), profile=args.get("profile"))
+            if act == "new":
+                return plugins.scaffold(args.get("id"), kind=args.get("kind") or "script",
+                                        category=args.get("category") or "utility", out=args.get("out"),
+                                        description=args.get("description") or "", force=bool(args.get("force")))
+            if act == "validate":
+                return plugins.validate(args.get("path") or args.get("id"))
+            if act == "doctor":
+                return plugins.doctor()
+            if act == "hooks":
+                if args.get("on") is None:
+                    cfg = plugins.load_config()
+                    return {"ok": True, "hooks_auto": bool(cfg.get("hooks_auto")),
+                            "hook_plugins": [{"id": r["id"], "hooks": r.get("hooks")} for r in
+                                             plugins.installed_plugins(True, False) if r.get("hooks")]}
+                return plugins.set_hooks(bool(args.get("on")))
+            if act == "hook":
+                return plugins.dispatch(args.get("event"), payload=args.get("payload") or {},
+                                        timeout=float(args.get("timeout") or 5), force=True)
+            if act == "registry_list":
+                return plugins.registry_list()
+            if act == "registry_add":
+                return plugins.registry_add(args.get("url"))
+            if act == "registry_remove":
+                return plugins.registry_remove(args.get("url") or args.get("id"))
+            if act == "registry_update":
+                return plugins.registry_update()
+            return {"ok": False, "code": "PLUGIN_UNKNOWN_ACTION", "error": f"未知 browser_plugin action: {act}"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "PLUGIN_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
+                    "hint": "browser_plugin action=status/doctor 排查；详见 docs/PLUGINS.md"}
     if name == "doctor":
         from .cli import _doctor
         return _doctor()

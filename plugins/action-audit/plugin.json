@@ -1,0 +1,30 @@
+{
+ "schema": 1,
+ "id": "action-audit",
+ "name": "Action Audit / 动作审计示例",
+ "version": "0.1.0",
+ "description": "内置 hook 插件示例：after_action 时把安全元数据（event/action/profile/ok/code/duration_ms）追加到 data/plugins/action-audit/audit.jsonl；不读取页面内容/凭据。默认不做任何网络请求。",
+ "category": "workflow",
+ "author": "browserkit",
+ "license": "Apache-2.0",
+ "homepage": "https://github.com/er6290650-pixel/browserkit/tree/main/plugins/action-audit",
+ "tags": [
+  "hook",
+  "audit",
+  "example",
+  "offline"
+ ],
+ "permissions": [
+  "local_files"
+ ],
+ "type": "hook",
+ "entry": {
+  "type": "python",
+  "file": "main.py"
+ },
+ "hooks": [
+  "after_action"
+ ],
+ "hooks_enabled": true,
+ "bk_min_version": "1.13.0"
+}

@@ -3,6 +3,7 @@
 data/
 config/profiles.json
 config/runtime.json
+config/plugins.json
 config/proxyd.json
 config/proxies.json
 *.pid

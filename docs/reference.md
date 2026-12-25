@@ -1,6 +1,6 @@
 # browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.12.0）
+工具根目录：`<repo>\`（当前版本 1.13.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -152,6 +152,9 @@ MCP 客户端配置（通用）：
 | `data\screenshots\` | 截图默认目录 |
 | `data\privacy_vault.json` | v1.11 隐私引用库（`BK_VAULT_PATH` 可覆盖；Windows 下 payload DPAPI 加密；不提供 reveal 给 LLM） |
 | `data\preferences.json` | v1.12 本地非隐私偏好画像（`BK_PREF_PATH` 可覆盖；仅聚合计数，本地运行、无遥测） |
+| `data\plugins\` | v1.13 本地插件安装目录（`BK_PLUGIN_DIR` 可覆盖；第三方插件默认禁用；含 runs.jsonl/hooks.jsonl） |
+| `config\plugins.json` | v1.13 插件配置（disabled 列表、registries、hooks_auto；git-ignored） |
+| `marketplace\index.json` | v1.13 社区市场精选索引（25 条既有开源工具适配；schema 见 `marketplace/schema.json`） |
 | `config\runtime.json` | v1.10 信任模式配置 `trust:{enabled,hide}`（默认不信任） |
 | `data\daemon.pid`、`data\logs\daemon.log` | 守护进程 pid 与日志 |
 

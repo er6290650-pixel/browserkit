@@ -1,4 +1,4 @@
-"""v1.12 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
+"""v1.13 绿色免安装包构建器：把 browserkit 打成一个解压即用的 zip。
 
 默认（--embed-python）：
   bundle/ 内嵌 Windows 嵌入式 Python 3.12 + patchright/greenlet/requests/puremagic/libmagic
@@ -151,6 +151,21 @@ bk.cmd pref status
 
 `pref apply` 默认 dry-run，确认加 `--yes`（仅修改运行模式）；`pref export --out FILE` / `pref reset --yes` 可导出或删除。
 
+## 插件生态与本地优先市场（v1.13）
+
+优先适配已有的 agent gjb 工具/脚本生态（registry.json 中 active 的 CLI 工具自动成为 adapter 插件），并支持社区 registry JSON 索引聚合。默认不自动下载/不自动执行：远程安装需 `--yes`，第三方插件默认禁用，hooks 默认关闭。
+
+```bat
+bk.cmd plugin status
+bk.cmd plugin search download --limit 8
+bk.cmd plugin index
+bk.cmd plugin install cat-catch
+bk.cmd plugin run cat-catch -- --help
+bk.cmd plugin new my-plugin --kind script
+```
+
+详见 `docs\PLUGINS.md` 与 `marketplace\README.md`。
+
 ## 环境一致性自检
 
 ```bat
@@ -251,6 +266,9 @@ def _prepare_stage(stage: Path, embed: bool, cache_dir: Path):
             shutil.copy2(ROOT / name, stage / name)
     if (ROOT / "docs").exists():
         _copy_tree(ROOT / "docs", stage / "docs", ignore=_ignore_pycache)
+    for dname in ("marketplace", "plugins"):
+        if (ROOT / dname).exists():
+            _copy_tree(ROOT / dname, stage / dname, ignore=_ignore_pycache)
     (stage / "bk.cmd").write_text(BK_CMD, encoding="ascii")
     (stage / "bk.sh").write_text(BK_SH, encoding="utf-8")
     (stage / "LITE.md").write_text(LITE_MD.format(ver=__version__, pv=EMBED_PY_VERSION), encoding="utf-8")
