@@ -1,6 +1,6 @@
 # browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.13.0）
+工具根目录：`<repo>\`（当前版本 1.18.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -16,6 +16,7 @@
 | 代理池 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id p1] [--label 名称] [--region US]`、`proxy import FILE [--label 渠道] [--region US] [--prefix 前缀]`（`-` 读 stdin）、`proxy remove ID`、`proxy enable ID`、`proxy disable ID`、`proxy test [ID] [--concurrency 8] [--timeout 12] [--only-unhealthy]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy rotate [profile]`、`proxy pull [--source auto\|proxmint\|monosans\|goodips\|zdaye\|89ip\|geonode] [--limit N] [--timeout N] [--dry-run]` |
 | 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
 | 本地策略遥测 (v1.17) | `telemetry status`（默认）、`telemetry on`、`telemetry off`、`telemetry report [--days N]`、`telemetry clear --yes`（默认关闭、纯本地、不联网、不上传仓库；`BK_TELEMETRY` / `BK_TELEMETRY_DIR` 可覆盖） |
+| 批量 / 脚本工作流 (v1.18) | `batch run <file\|-> [-p P] [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run]`、`batch validate <file\|-> [-p P]`；`script run <file\|-> [-p P] [--allow-code] [--arg K=V]... [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run] [--timeout S]`、`script validate <file\|-> [-p P] [--allow-code]`（JSON 声明式流程；`.py` 仅 `--allow-code` 显式 opt-in，本地子进程非沙箱，MCP 不暴露；详见 `BATCH.md`） |
 | 其他 | `doctor`、`mcp`（stdio MCP 服务）、`mode show\|set eco\|lite\|heavy`、`fp check`、`--version` |
 
 示例：
@@ -66,6 +67,8 @@ $bk = "bk"
 
 **本地策略遥测（v1.17）**：`browser_telemetry{action:status|on|off|report|clear,days?,yes?}`（默认关闭、opt-in、纯本地、无网络、不上传仓库；`report` 返回效率/失败码/站点规则失效候选/指纹趋势；`clear` 需 `yes=true`；完整契约见 `docs/TELEMETRY.md`）。
 
+**批量 / 声明式脚本（v1.18）**：`browser_batch{steps[],mode?:batch|script,vars?,name?,profile?,compact?,on_error?:stop|continue,max_seconds?,max_steps?,final_snapshot?,dry_run?}`（一次执行多步既有动作，默认 compact 白名单回执+聚合结果；`mode=script` 支持 `vars/${var}/as/set/when/if/repeat/foreach` 纯 JSON 控制流；禁止 `confirm`/`confirm_list`/嵌套 batch，命中 `CONFIRMATION_REQUIRED` 强制停止并须独立 `browser_confirm` 后把 `confirm_token` 放回该步骤重试；**不暴露本地 Python 代码执行**，无 `browser_script`/`browser_code` 工具；详见 `docs/BATCH.md`）。
+
 **验证码（v1.3）**：`browser_captcha{profile?,action:scan|solve|image,type?:auto|recaptcha_v2|recaptcha_v2_enterprise|recaptcha_v3|recaptcha_v3_enterprise|hcaptcha|turnstile|cloudflare,sitekey?,url?,page_action?,invisible?,proxy?,task_type?,timeout?,no_inject?,target?,fill_target?}`（CLI 对应 `bk.cmd captcha -p <profile> [scan|solve|image] [--type ...] [--sitekey ...] [--url ...] [--page-action ...] [--invisible] [--proxy ...] [--task-type ...] [--timeout N] [--no-inject] [--target IMG] [--fill INPUT]`）
 
 **档案**：`profile_list{}`、`profile_show{name}`、`profile_create{name,engine?,os?,locale?,headless?,proxy?,fallback?}`、`profile_set{name,engine?,os?,locale?,proxy?,fallback?,headless?,block_webrtc?,user_agent?,notes?}`、`profile_delete{name,purge?}`
@@ -101,6 +104,7 @@ MCP 客户端配置（通用）：
 | GET | `/sessions` | 会话列表（含 `last_used`） |
 | POST | `/open` | `{profile, url?, engine?, headless?, proxy?}` 打开/复用会话（死会话自动重建） |
 | POST | `/action` | `{profile, action, ...params}`，action 见下 |
+| POST | `/batch` | v1.18：`{spec:{steps,...}, profile?, mode?, compact?, on_error?, max_seconds?, max_steps?, dry_run?}` 或直接 `steps` + 可选 `vars/name/final_snapshot`；每步经既有 `/open`·`/action`·`/close` 管线执行；返回聚合结果与 compact/full 步骤回执；详见 `BATCH.md`。`dry_run` 只校验不执行；daemon 只写一条安全汇总 journal（不含原始 spec/参数/URL）；不执行本地代码 |
 | POST | `/v1/observe` | Agent Protocol v1：结构化观察（稳定 handle、语义区域、affordance、blocked、diff） |
 | POST | `/v1/candidates` | Agent Protocol v1：按 intent 返回最多 N 个候选元素，给快决策模型选择 |
 | POST | `/v1/act` | Agent Protocol v1：带 `snapshot_id` 的动作，前置校验 + settle + 后置校验 |
@@ -231,3 +235,21 @@ MCP 客户端配置（通用）：
 - **事件字段**：`ts/time/kind/action/ok/code/duration_ms/receipt_bytes/step/run(12位摘要)/engine/mode/host(仅主机名)/rule_id/rule_applied/blocked/confirmed_irreversible/challenge/has_next_action`；不存 URL 路径/查询、标题、正文、选择器、输入值、Cookie、凭据、备注、错误原文、profile 名或原始 run_id；`receipt_bytes` 为成本代理非 token 计数。
 - **报告阈值**：规则失效候选 = 同 `(host, rule_id)` ≥2 动作、≥2 失败、失败率 ≥30%；高步数建议 = 平均 ≥15 步且 ≥2 runs；指纹建议 = trend `declining` 或最新分 <60；全部建议只读、不自动改配置/不联网。
 - **不建议**：无网络导入（单测 AST 断言），无自动上传/仓库同步路径；反渗透/加密保险箱不在范围内。完整说明与免责声明见 [`docs/TELEMETRY.md`](TELEMETRY.md)。
+
+## v1.18.0 新增：批量模式 / 声明式脚本工作流 / 显式 opt-in 本地 Python（`bk batch` / `bk script` / MCP `browser_batch`）
+
+| 命令 / Tool | 说明 |
+|---|---|
+| `bk batch run <file\|-> [-p P] [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run]` | 读取 JSON 步骤（或顶层裸数组）一次执行；`compact` 默认 `true`；`--full` 返回完整回执；`--dry-run` 只返回脱敏计划（不含参数/变量值）。单次 HTTP 等待自动取 `max(240, min(900, max_seconds+60))` 秒。 |
+| `bk batch validate <file\|-> [-p P]` | 仅校验规格并输出计划摘要（actions/id/控制计数）；不执行动作、不调用浏览器。 |
+| `bk script run <file\|-> [-p P] [--allow-code] [--arg K=V]... [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run] [--timeout S]` | `.json`：声明式流程（同 `/batch`，`mode=script` 由 `spec.mode` 推导/校验）；`--arg` 尝试 `json.loads` 后合并进 `vars`。`.py`：必须 `--allow-code`（否则 `CODE_EXECUTION_NOT_ALLOWED`）；独立 Python 子进程，`--timeout` 默认 120s、上限 900s；`--dry-run` 仅 `compile()` 语法检查。 |
+| `bk script validate <file\|-> [-p P] [--allow-code]` | `.json`：同 `batch validate`；`.py --allow-code`：仅语法检查，不执行代码。 |
+| REST `POST /batch` | 见第 3 节；`handle_batch(payload)` 接受 `spec` 或 `steps` + 顶层选项；`mode` 可由 `spec.mode` 推导。 |
+| MCP `browser_batch` | `steps`（必填数组）、`mode`（`batch`/`script`）、`vars`、`name`、`profile`、`compact`、`on_error`、`max_seconds`、`max_steps`、`final_snapshot`（bool 或 `{max_refs,max_text,include_text,include_frames,ax,max_ax_nodes}`）、`dry_run`。**不提供本地 Python 执行**。 |
+| `client.api_batch(spec, profile=None, mode="batch", compact=None, on_error=None, max_seconds=None, max_steps=None, dry_run=False, timeout=None)` | 客户端封装；自动按 `batch.http_timeout()` 计算等待超时。 |
+
+- **声明式控制流（仅 `mode=script`）**：`vars`、`${name}` / `${name.path}`（整串单占位符保留原类型；`$${` 转义字面 `${`；变量值内 `${...}` 不递归展开）、`as`（保存裁剪后回执到作用域）、`set`（`{变量名: 值}`，回执只记录 `keys`）、`when`、`if/then/else`、`repeat`（0–50）、`foreach`（数组 ≤50，`var` 迭代变量）；条件支持 truthy、`not`、`== != > >= < <=`、`contains`、`in`/`not in`、`startswith`/`endswith`（无 `eval`）。上限：嵌套 ≤5、控制循环总迭代 ≤1000、静态节点 ≤500、变量 ≤100、`max_steps` 100。
+- **确认刹车联动**：步骤禁止 `confirm`/`confirm_list`/`batch`/`batch_run`/`script`/`script_run`；任一步返回 `CONFIRMATION_REQUIRED` 时即使 `on_error=continue` 也停止（`status=confirmation_required`，附 `confirmation{step,action,id?,confirm_id,expires_in,risk,hint}` 与 `next_action`）；须批外 `bk confirm <id> --yes` 后把一次性 `confirm_token` 放进该步骤重试。
+- **Python opt-in（仅 CLI）**：`browserkit/script.py` 子进程（`python -W ignore -m browserkit.script --child`）注入 `bk`/`browser`（`Browser`：`open/close/action/batch/goto/snapshot/snap/click/fill/type/press/wait/wait_clear/text/eval/screenshot/shot/tabs/cookies`；默认 `stop_on_error=True` 抛 `ScriptActionError`；`calls`/`last_receipt`）、`args`、`result`、`ScriptActionError`；envelope 字段 `ok, code, mode:"script", language:"python", allow_code:true, sandbox:false, profile, duration_ms, calls, result, result_chars?, result_truncated?, stdout, stderr, timeout_s, note`（失败另有 `error/hint/last_receipt?/traceback?`）；`result` 上限 200,000 字符、stdout/stderr 各保留最后 8,000 字符；`.json` 带 `--allow-code` 返回 `SCRIPT_FLAG_CONFLICT`。**非沙箱**，只运行可信脚本。
+- **安全汇总日志**：daemon 外层只记一条 `journal.record_event("batch", action="batch_run"|"script_run", ...)` 与 `telemetry.observe_action(..., {"compact":..., "steps":...})`，绝不写入原始 spec/参数/URL/变量值；`dry_run` 不记；CLI `batch`/`script` 不写 CLI 命令日志，但内部动作仍按既有管线记 journal/遥测。
+- 完整字段表、错误码、示例、边界与完整中英免责声明见 [`docs/BATCH.md`](BATCH.md)。

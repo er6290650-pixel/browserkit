@@ -93,6 +93,29 @@ def api_action(profile="default", action="snapshot", **params):
     return _http("POST", "/action", payload)
 
 
+def api_batch(spec, profile=None, mode="batch", compact=None, on_error=None,
+              max_seconds=None, max_steps=None, dry_run=False, timeout=None):
+    """v1.18 批量/声明式脚本工作流：一次 POST /batch 执行多个既有动作。"""
+    from . import batch as _batch
+    ensure_daemon()
+    payload = {"spec": spec, "mode": mode or "batch"}
+    if profile is not None:
+        payload["profile"] = profile
+    if compact is not None:
+        payload["compact"] = bool(compact)
+    if on_error is not None:
+        payload["on_error"] = on_error
+    if max_seconds is not None:
+        payload["max_seconds"] = max_seconds
+    if max_steps is not None:
+        payload["max_steps"] = max_steps
+    if dry_run:
+        payload["dry_run"] = True
+    if timeout is None:
+        timeout = _batch.http_timeout(spec if isinstance(spec, dict) else None, max_seconds=max_seconds)
+    return _http("POST", "/batch", payload, timeout=timeout)
+
+
 def api_shutdown():
     return _http("POST", "/shutdown", {}, timeout=15)
 

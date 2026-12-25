@@ -188,6 +188,17 @@ TOOLS = [
      "description": "本地策略遥测（v1.17，默认关闭、opt-in、纯本地离线）：不联网、不上传、不回传仓库；只保存白名单非隐私计数（动作/耗时/成功失败/错误码/回执大小代理/站点规则 id/仅主机名/布尔标记），绝不保存 URL 路径/查询串、标题、正文、选择器、输入值、Cookie、凭据、备注或错误原文。action=status(默认)/on/off/report/clear；report 汇总效率、失败码、站点规则失效候选与本地指纹趋势，仅用于用户自我优化。clear 需 yes=true。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "on", "off", "report", "clear"]},
                                                        "days": I, "yes": B}}},
+    {"name": "browser_batch",
+     "description": "批量与声明式脚本工作流（v1.18）：一次调用按顺序执行多个既有动作（默认 compact 精简回执 + 聚合结果，显著降低一步一调用的 token/往返开销）。mode=batch(默认) 仅固定步骤序列；mode=script 支持 vars/${var}/as/set 与 when/if/repeat/foreach 声明式控制流（纯 JSON，不编译/不 eval 本地代码）。steps 内动作同 /action（另支持 open/close），但禁止 confirm/confirm_list 自我批准；命中不可逆动作时强制停止并返回 status=confirmation_required + confirm_id，须独立调用 browser_confirm approve 后把 confirm_token 放进该步骤重试。dry_run=true 仅校验结构；final_snapshot 可自动附带最终快照（snapshot）。本 MCP 工具不暴露任意本地代码执行；本地 Python 脚本仅通过 CLI `bk script run <file.py> --allow-code` 显式 opt-in。注意：批量编排不是沙箱，也不绕过站点条款与访问控制。",
+     "inputSchema": {"type": "object", "properties": {
+         "steps": {"type": "array", "items": {"type": "object"}, "description": "步骤数组；每步 {action, ...params, id?, on_error?}；script 模式还支持 when/as 与无 action 的 set/if/repeat/foreach 控制节点"},
+         "mode": {"type": "string", "enum": ["batch", "script"]},
+         "vars": {"type": "object", "description": "script 模式变量表（batch 模式不允许）"},
+         "name": S, "profile": S, "compact": B,
+         "on_error": {"type": "string", "enum": ["stop", "continue"]},
+         "max_seconds": {"type": "number"}, "max_steps": I,
+         "final_snapshot": {"type": ["boolean", "object"], "description": "true 或 {max_refs,max_text,include_text,include_frames,ax,max_ax_nodes}；false=不附带"},
+         "dry_run": B}, "required": ["steps"]}},
     {"name": "browser_mode",
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
@@ -422,6 +433,17 @@ def call_tool(name, args):
         if act == "clear":
             return telemetry.clear_events(yes=bool(args.get("yes")))
         return telemetry.status()
+    if name == "browser_batch":
+        mode = args.get("mode") or "batch"
+        steps = args.get("steps")
+        spec = {"steps": steps if isinstance(steps, list) else []}
+        for k in ("name", "vars", "final_snapshot"):
+            if args.get(k) is not None:
+                spec[k] = args[k]
+        return client.api_batch(spec, profile=args.get("profile"), mode=mode,
+                                compact=args.get("compact"), on_error=args.get("on_error"),
+                                max_seconds=args.get("max_seconds"), max_steps=args.get("max_steps"),
+                                dry_run=bool(args.get("dry_run")))
     if name == "browser_mode":
         act = args.get("action") or "show"
         if act == "list":

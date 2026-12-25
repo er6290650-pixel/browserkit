@@ -113,6 +113,7 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | R-59 | 引擎健康度与指纹趋势（Engine health & fingerprint trends, v1.16） | 新增 `browserkit/engine_health.py`：`inventory`（camoufox/patchright/Chrome/Edge 可用性，不联网不下载）、`matrix`（模式×引擎矩阵，`no-hard-pin` 不伪造版本范围）、`record_report`/`load_history`/`summarize`（`data/health/fingerprints.jsonl`，仅摘要 key，不含 URL/标题/正文/signals/Cookie/凭据）、`health`/`brief`（`healthy/degraded/unsupported/unknown` + `suggested_engine/suggested_mode/switch_with` + `recommendation`）。`bk engine health\|matrix\|history`、`bk fp check` 默认记录（`--no-record`）、MCP `browser_engine` / `browser_fingerprint record`；daemon `/action` 只读 `engine_health/engine_matrix/engine_history`，`open` 健康告警不阻塞；**绝不在会话中途静默切引擎** | ✅ Done |
 | R-60 | 不可逆动作确认刹车（Irreversible-action confirmation brake, v1.16） | 新增 `browserkit/safety.py`：显式 `risk=irreversible` / `irreversible=true` + 保守关键词启发式（目标文本/aria-label/title/value/type/name；英文词边界；press 仅 Enter/Return 焦点；eval 查 `.submit(` 等）；`request_confirmation` 复用 pending（`data/confirmations.json`，TTL 默认 120s，`BK_CONFIRM_TTL`）、`approve_confirmation` 必须 `--yes`/`yes=true` 才发一次性 `ct-` token、`verify_confirmation` 绑定 `(profile, action, payload_digest)` 并消费，过期/参数不匹配/重放返回 `CONFIRM_INVALID`；daemon 在环境刹车/执行前拦截并返回 `CONFIRMATION_REQUIRED`（动作不执行），成功后回执带 `confirmed_irreversible=true`；CLI `--risk/--confirm-token`、`bk confirm <id> --yes\|--list\|--clear`，CLI 日志脱敏 token；MCP `browser_confirm` 与动作工具 `risk/confirm_token`；信任模式不绕过；协议护栏非沙箱/非反渗透 | ✅ Done |
 | R-61 | 本地策略遥测（Local policy telemetry, v1.17.0） | 新增 `browserkit/telemetry.py`：默认关闭（opt-in）、纯本地、无网络/无上传/不向仓库回传（只导入标准库本地模块，无网络库导入）；`BK_TELEMETRY` 环境变量优先于 `data/telemetry/config.json`（`BK_TELEMETRY_DIR` 可覆盖；损坏配置安全回退关闭）；`events.jsonl` 只追加白名单非隐私事件（动作/耗时/成败/失败码/回执字节代理/`run` 12位摘要/引擎/模式/仅主机名/规则 id/布尔标记），绝不保存 URL 路径/查询、标题、正文、选择器、输入值、Cookie、凭据、备注、错误原文、profile 名或完整回执；>8MB 原子裁剪保留 5000 行；`report(days)` 汇总 totals/efficiency/by_action/by_engine/failure_codes/by_host/by_rule/stale_candidates（≥2 动作、≥2 失败、失败率 ≥30%）/fingerprint_health/recommendations；关闭时可按需只读 journal 降维回退但不写遥测文件；`bk telemetry status\|on\|off\|report [--days N]\|clear --yes`（缺 `--yes` 返回 `CONFIRM_REQUIRED`）、MCP `browser_telemetry`；daemon 在 open/action/v1 写 journal 后接入（`note` 与 `confirm_token` 不记录）；CLI `telemetry` 命令不写 CLI 日志；完整双语免责声明 `docs/TELEMETRY.md` | ✅ Done |
+| R-62 | 批量模式 + 声明式脚本工作流 + 显式 opt-in 本地 Python（Batch & script workflow, v1.18.0） | 新增 `browserkit/batch.py`（纯标准库、无 `eval`/无网络导入）：`validate_spec`/`plan_spec`/`run`/`run_raw`/`compact_receipt`/`resolve_templates`/`eval_condition`/`http_timeout`；`mode=batch` 固定步骤序列，`mode=script` 支持 `vars`/`${var}`/`as`/`set`/`when`/`if`/`repeat`/`foreach`；默认 compact 白名单回执 + 聚合结果，`--full` 完整回执；`on_error=stop\|continue`、`max_seconds`（默认 120、上限 600）、`max_steps`（100）、`final_snapshot`、`dry_run`（计划脱敏不含参数/变量值）；上限嵌套 ≤5、循环总迭代 ≤1000、`repeat`/`foreach` ≤50、静态节点 ≤500、变量 ≤100；禁止 `confirm`/`confirm_list`/`batch`/`script` 嵌套，命中 `CONFIRMATION_REQUIRED` 即使 `on_error=continue` 也强制停止并返回 `confirmation`/`next_action`（绝不自动批准）；每步经 daemon 既有 `handle_action`/`handle_open`/`handle_close` 管线（隐私脱敏/导出拦截/确认刹车/journal/遥测/站点规则/插件 hooks 保留）；`POST /batch`、`client.api_batch()`、`bk batch run/validate`、MCP `browser_batch`（不暴露本地代码执行）；daemon 仅记一条安全汇总 journal/遥测（不含原始 spec/参数/URL）；新增 `browserkit/script.py`：仅 CLI `bk script run <file.py\|-> --allow-code` 显式 opt-in，独立 Python 子进程 + 总超时（默认 120s、上限 900s）+ 注入 `bk`/`browser`/`args`/`result`/`ScriptActionError`；缺 `--allow-code` 返回 `CODE_EXECUTION_NOT_ALLOWED`、`.json` 冲突 `SCRIPT_FLAG_CONFLICT`、`.py --dry-run/validate --allow-code` 仅语法检查；`result` 上限 200,000 字符、stdout/stderr 各保留最后 8,000；envelope 明示 `allow_code=true, sandbox=false`；`docs/BATCH.md` 完整双语手册与免责声明；`tests/unit/test_batch.py` 17 项离线单测（全量 124 passed） | ✅ Done |
 
 ## 3. Non-functional Requirements / 非功能需求
 
@@ -132,13 +133,14 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | 便携绿色包内嵌 Scrapling | ⏳ Not bundled | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
 | 独立 Web 控制台/官网页面 | ⏳ Planned | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
 | GitHub 仓库公开 | ✅ Done (2026-12-25) | 已清理本地路径/补测试依赖并推送 `6ce0516`；仓库 public，GitHub 识别 Apache-2.0；CI success |
-| v1.18 批量/脚本模式（Batch / opt-in script mode） | ⏳ Planned | 目标：减少一步一调用的 token/延迟开销；声明式批量步骤 + compact 回执 + 聚合结果，保留自解释回执为可选；任意代码执行仅作为显式 opt-in |
+| v1.18 批量/脚本模式（Batch / opt-in script mode） | ✅ Done (2026-12-25) | 已实现 `browserkit/batch.py`（批量 + 声明式控制流 + compact/full + 聚合 + 预算 + 确认刹车强制停止）与 `browserkit/script.py`（仅 CLI `--allow-code` 本地 Python 子进程，非沙箱，MCP 不暴露）；反渗透/高级泄露防护仍只保留占位 |
 
 ## 5. Verification & Test Index / 验收与测试索引
 
 | Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| Full unit suite / 全量单测 | 107 passed（v1.17 新增 telemetry 12 项；v1.16 含 health/safety 13 项） | `tests/unit/` |
+| Full unit suite / 全量单测 | 124 passed（v1.18 新增 batch/script 17 项；v1.17 新增 telemetry 12 项；v1.16 含 health/safety 13 项） | `tests/unit/` |
+| Batch/script unit tests / 批量与脚本单测（v1.18） | 17 passed（校验与 dry-run 脱敏/不安全规格/声明式控制流/compact 与 full/on_error/确认强制停止与不自动批准/模板条件/if·repeat·foreach 与预算/超时与 final_snapshot/daemon 管线复用与安全汇总/CLI batch/CLI script JSON 与 Python opt-in/Python 子进程与超时/MCP schema 与转发/静态边界） | `tests/unit/test_batch.py` |
 | Telemetry unit tests / 策略遥测单测（v1.17） | 12 passed（默认关闭/显式开关与环境变量/损坏配置回退/白名单与敏感字段丢弃/仅主机名/run 摘要/窗口过滤/报告效率与规则失效候选/指纹下降建议/journal 只读回退不泄露/clear --yes/CLI/无网络导入约束） | `tests/unit/test_telemetry.py` |
 | Health/safety unit tests / 健康与确认单测（v1.16） | 13 passed（健康状态转换/趋势/矩阵/历史隐私/确认状态机/过期/CLI 脱敏/MCP 工具/daemon 拦截与指纹记录） | `tests/unit/test_health_safety.py` |
 | Ecosystem unit tests / 生态单测 | 11 passed（schema 禁止可执行字段/匹配与启停/运行时等待与只读 probes/feed 确认与同步更新回滚与 sha256 篡改/非隐私增量反馈/提案审核导出导入/统一管理健康报告/MCP/CLI） | `tests/unit/test_ecosystem.py` |
@@ -146,10 +148,10 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | Preference unit tests / 偏好画像单测 | 6 passed（白名单/不泄露/衰减/CLI 信号/dry-run/MCP） | `tests/unit/test_preferences.py` |
 | Privacy unit tests / 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
 | v1.11 privacy vault E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
-| Lite bundle smoke / 绿色包冒烟 | `--version`=1.16.0；`privacy status`、`pref status`、`plugin status`、`manage overview`、`site list`、`eco status`、`engine matrix`、`confirm --list` 正常 | `dist/browserkit-lite-1.16.0.zip` |
+| Lite bundle smoke / 绿色包冒烟 | v1.18.0 解压包 50.09MB / 603 文件：`bk.cmd --version`=1.18.0；`batch validate`（脱敏计划）、`script run flow.json --dry-run`、`script run simple.py --allow-code --arg name=world`（独立 Python 子进程 `SCRIPT_OK`, `allow_code=true, sandbox=false`）均正常；既有 `privacy/pref/plugin/manage/site/eco/engine/confirm` 命令随包保留 | `dist/browserkit-lite-1.18.0.zip` |
 | Version & sync / 版本与同步 | D 仓提交记录见 `git log`；真身/release 已同步 | `git log -1` |
 
 ## 6. Sources / 需求来源
 
 - 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像、插件生态与市场、第三方 Chrome/Edge 扩展与用户脚本、统一管理/站点适配规则生态闭环/完整免责声明等。
-- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)、[`ECOSYSTEM.md`](ECOSYSTEM.md)、[`HEALTH_SAFETY.md`](HEALTH_SAFETY.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`PLUGINS.md`](PLUGINS.md)。
+- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)、[`ECOSYSTEM.md`](ECOSYSTEM.md)、[`HEALTH_SAFETY.md`](HEALTH_SAFETY.md)、[`TELEMETRY.md`](TELEMETRY.md)、[`BATCH.md`](BATCH.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`PLUGINS.md`](PLUGINS.md)。

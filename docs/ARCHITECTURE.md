@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.15）
+# browserkit Architecture / 架构说明（v1.18）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -50,7 +50,7 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 |---|---|---|
 | `cli.py` | argparse for all `bk` commands, local command log writer, dispatch | Only registers/dispatches; `manage/hub/eco/ecosystem/site` delegate to `ecosystem.cli`. |
 | `mcp_server.py` | MCP JSON-RPC stdio server, tool schemas + `call_tool` dispatch | `browser_manage` / `browser_ecosystem` call `ecosystem.*`; `browser_telemetry` calls `telemetry.*`; no business logic in schema handlers. |
-| `daemon.py` | background HTTP daemon, session lifecycle | v1.16: `safety` confirmation brake before execution; `engine_health.record_report` on fingerprint actions; read-only `engine_health/engine_matrix/engine_history` and independent `confirm/confirm_list` actions (no open required). v1.17: after journal write in `open` / `handle_action` / `handle_v1`, calls `telemetry.observe_action()` (fast no-op when disabled; never records `note` text or `confirm_token`; exceptions swallowed). |
+| `daemon.py` | background HTTP daemon, session lifecycle | v1.16: `safety` confirmation brake before execution; `engine_health.record_report` on fingerprint actions; read-only `engine_health/engine_matrix/engine_history` and independent `confirm/confirm_list` actions (no open required). v1.17: after journal write in `open` / `handle_action` / `handle_v1`, calls `telemetry.observe_action()` (fast no-op when disabled; never records `note` text or `confirm_token`; exceptions swallowed). v1.18: `POST /batch` → `handle_batch()` → `_execute_batch_step()` re-enters `handle_open`/`handle_close`/`handle_action` per step (so privacy/export guard/confirmation brake/journal/telemetry/site rules/plugin hooks all still apply); writes only one safe summary journal/telemetry record (`action=batch_run|script_run`, no raw spec/params/URLs); never executes local Python. |
 | `session.py` | Playwright session abstraction: navigation, snapshot/actions, auto context, downloads/media/network, adaptive/ax, site-rule hook | `_finalize_nav` calls `ecosystem.sites.apply_after_nav`; `context_summary` adds static `site_rule` context. Failures are non-fatal. |
 | `plugins.py` | **Single engine** for plugins (script/hook/adapter/builtin), Chrome/Edge extensions (MV2/MV3), user scripts (`.user.js`, minimal GM layer), marketplace index, registry aggregation, hook bus | v1.13/v1.14 engine retained as-is; v1.15 consumes it via `ecosystem.manager`. |
 | `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation and v1.17 telemetry `journal_fallback` read it incrementally/read-only; telemetry writes no journal data. |
@@ -60,6 +60,8 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 | `engine_health.py` (v1.16) | Local engine/dependency inventory, mode×engine matrix, fingerprint summary history + trend, explicit health advice | Only reads local deps + `data/health/fingerprints.jsonl`; never stores URLs/titles/signals; never switches engines mid-session. |
 | `safety.py` (v1.16) | Irreversible-action heuristic + local confirmation store (pending/one-time token bound to profile/action/payload digest) | Protocol guardrail only (not sandbox/anti-exfiltration); daemon calls it before env-brake/execution; trust mode never bypasses it. |
 | `telemetry.py` (v1.17) | Local-only, opt-in policy telemetry + self-tuning report (efficiency, failure codes, stale site-rule candidates, fingerprint trend) | Uses stdlib local modules only (no network imports); default off; writes whitelist-only `data/telemetry/events.jsonl`; never stores URL paths/queries, titles, page text, inputs, cookies, credentials; falls back to read-only journal projection when no events file; no upload/repo sync path. |
+| `batch.py` (v1.18) | Batch mode + declarative script workflow (`mode=batch|script`): spec validation/normalization, redacted plan, template/condition evaluator (no `eval`), bounded execution engine (`repeat`/`foreach`/`if`/`when`/`set`/`as`), compact receipt whitelist, aggregate result, bilingual disclaimer constants | Pure stdlib (`copy/json/re/time/typing`; no subprocess/socket/urllib/eval); each step is executed by an injected executor (daemon calls the existing pipeline), so no duplicated action logic; never allows `confirm` inside steps; confirmation brake always stops the flow even under `on_error=continue`; `dry_run` echoes no params/vars. |
+| `script.py` (v1.18) | Explicit opt-in local Python script runner (`bk script run <file.py> --allow-code`) + thin `Browser` wrapper over `client.api_*` | Not reachable from MCP or daemon `/batch`; runs code in a separate Python subprocess with total timeout (default 120s, max 900s); envelope explicitly reports `allow_code=true, sandbox=false`; browser actions still go through daemon pipelines. Not a sandbox. |
 
 ### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
 
@@ -160,6 +162,33 @@ local journal (journal.py)
   → sites.rollback_last_sync(yes=True) → restore rules/pack metadata/state; remove newly added
 ```
 
+### 4.4 Batch / declarative script / opt-in Python (v1.18)
+
+```text
+bk batch run/validate (or MCP browser_batch / REST POST /batch)
+  → client.api_batch() → daemon handle_batch()
+      → batch.validate_spec() [BATCH_INVALID before any action; mode/profiles/limits/allowlist]
+      → batch.run(executor=_execute_batch_step)
+          per step: handle_open / handle_close / handle_action (existing pipeline)
+                    → privacy.apply_action_result → export guard → confirmation brake
+                    → journal / telemetry / site rules / plugin hooks
+          pack receipt: batch.compact_receipt() [whitelist over already-redacted receipt] or full receipt
+          confirmation required → force stop even if on_error=continue; return confirm_id/next_action
+          time budget (between steps) / step budget / control iters / nesting caps → structured error
+          optional final_snapshot → appended snapshot step (counted in aggregate + top-level field)
+      → daemon writes ONE safe summary journal/telemetry event (no raw spec/params/URLs; dry_run skipped)
+
+bk script run <file.py|-> --allow-code (CLI only)
+  → script.run_python_script() → subprocess [python -W ignore -m browserkit.script --child] (timeout)
+      → execute_python(): inject bk/browser/args/result/ScriptActionError
+      → Browser.* delegates to client.api_open / api_action / api_batch / api_close
+  → JSON envelope {ok, code, allow_code:true, sandbox:false, calls, result, stdout, stderr, ...}
+```
+
+Design rule: `batch.py` owns orchestration/validation/compaction; `daemon.py` owns the executor adapter and summary
+logging; `script.py` owns only the CLI-only subprocess runner and a thin wrapper over existing client APIs. No action
+implementation is duplicated in any of them. `batch.py` never calls `script.py`; MCP imports `client.api_batch` only.
+
 ---
 
 ## 5. Extension rules for future contributors / 后续扩展准则
@@ -173,6 +202,7 @@ local journal (journal.py)
 - Keep CLI/MCP responses JSON-serializable with `ok`, `code` on errors, actionable `hint`, and compact disclaimer when relevant.
 - Keep all new user-facing docs bilingual (Chinese + English) and update the canonical disclaimer only in `common.py` (single source).
 - Telemetry (v1.17) must remain opt-in, local-only, and free of network/upload imports; add new event fields only through the `_sanitize_event` whitelist + tests proving sensitive keys are dropped, and never persist raw receipts/URLs/titles/inputs in `telemetry.py`.
+- Batch/script (v1.18): add new batchable actions to `batch.ALLOWED_ACTIONS` + compact `_ACTION_FIELDS` only when the daemon pipeline already handles them (keep `handle_action` as the single implementation). Never add `confirm`/`confirm_list` or nested `batch`/`script` to steps; never auto-approve confirmation inside a batch; never expose local Python execution via MCP or daemon `/batch`. New limits/control nodes require validation caps + runtime guards + tests. New summary logging must remain whitelist-only (no raw spec/params/URLs/variable values).
 
 ---
 
@@ -183,3 +213,4 @@ local journal (journal.py)
 - v1.17 telemetry is a local self-tuning aid, not an anti-exfiltration/encrypted vault; `receipt_bytes` is a context-size cost proxy, not a token count; journal fallback may lack `rule_id` for old/trimmed logs; there is intentionally no upload/share path.
 - Builtin `site_rules/` is copied into the portable lite bundle by `scripts/build_lite.py`; pip-installed wheels without the top-level `site_rules/` directory will simply have no builtin rules (local/feed rules still work) — use the lite bundle or repo checkout for builtin starter rules.
 - Site rules intentionally do **not** include any bypass/anti-detection capability; requests for CAPTCHA/login/rate-limit bypass are out of scope and rejected by validator/policy.
+- v1.18 batch/script is an orchestration and receipt-compaction layer, **not** a sandbox or anti-exfiltration system. `bk script run --allow-code` executes arbitrary local Python with the user's OS privileges and no isolation; it is CLI-only, opt-in, never exposed via MCP/daemon, and documented as such. Advanced anti-exfiltration policies stay a placeholder. Batch/script unit tests are offline (fake executors/daemons); the portable-bundle smoke test covers `batch validate` / `script --dry-run` / `script run --allow-code` in the lite package.

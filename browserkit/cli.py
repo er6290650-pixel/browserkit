@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
+from . import (__version__, batch, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
                preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
@@ -144,6 +144,107 @@ def _cmd_telemetry(args):
     if sub == "clear":
         return telemetry.clear_events(yes=bool(getattr(args, "yes", False)))
     return telemetry.status()
+
+
+def _read_flow_text(path):
+    if path == "-":
+        return sys.stdin.read(), None
+    try:
+        return Path(path).read_text(encoding="utf-8-sig"), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"读取文件失败: {type(e).__name__}: {e}"[:400]
+
+
+def _cmd_batch(args):
+    """v1.18：bk batch run / validate（固定步骤序列，一次 /batch 调用）。"""
+    sub = getattr(args, "batch_cmd", None)
+    if sub not in ("run", "validate"):
+        return {"ok": False, "code": "USAGE",
+                "error": "用法：bk batch run <file|-> [选项] 或 bk batch validate <file|->",
+                "hint": "步骤 JSON 见 docs/BATCH.md；batch validate 只校验不执行。"}
+    text, err = _read_flow_text(args.file)
+    if err:
+        return {"ok": False, "code": "FILE_READ_FAILED", "error": err}
+    try:
+        raw = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "INVALID_JSON", "error": f"步骤文件不是合法 JSON: {str(e)[:200]}",
+                "hint": "batch 文件应为 JSON 对象（含 steps）或步骤数组；script 流程脚本也使用 JSON。"}
+    v = batch.validate_spec(raw, profile=getattr(args, "profile", None), mode=batch.MODE_BATCH,
+                            compact=getattr(args, "compact", None), on_error=getattr(args, "on_error", None),
+                            max_seconds=getattr(args, "max_seconds", None), max_steps=getattr(args, "max_steps", None))
+    if not v["ok"]:
+        return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"],
+                "hint": "修正步骤 JSON 后重试；batch 模式只支持固定步骤序列，控制流请用 bk script run <flow.json>。"}
+    if sub == "validate" or getattr(args, "dry_run", False):
+        return dict(v["plan"])
+    return client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
+
+
+def _cmd_script(args):
+    """v1.18：bk script run <flow.json|flow.py>；本地 Python 必须显式 --allow-code。"""
+    sub = getattr(args, "script_cmd", None)
+    if sub not in ("run", "validate"):
+        return {"ok": False, "code": "USAGE",
+                "error": "用法：bk script run <flow.json|flow.py|-> [选项] 或 bk script validate <flow.json|->",
+                "hint": "声明式流程脚本用 JSON（vars/${var}/set/if/repeat/foreach）；本地 Python 需显式 --allow-code（非沙箱）。"}
+    from . import script as script_mod
+    allow_code = bool(getattr(args, "allow_code", False))
+    file_arg = args.file
+    is_stdin = file_arg == "-"
+    suffix = "" if is_stdin else Path(file_arg).suffix.lower()
+    arg_dict, arg_err = script_mod.parse_arg_pairs(getattr(args, "arg", []))
+    if arg_err:
+        return {"ok": False, "code": "BAD_ARG", "error": arg_err, "hint": "例：--arg q=browserkit"}
+    text, err = _read_flow_text(file_arg)
+    if err:
+        return {"ok": False, "code": "FILE_READ_FAILED", "error": err}
+    dry_run = bool(getattr(args, "dry_run", False)) or sub == "validate"
+    if allow_code:
+        if suffix == ".json":
+            return {"ok": False, "code": "SCRIPT_FLAG_CONFLICT",
+                    "error": "--allow-code 仅用于本地 Python 脚本（.py / stdin）；JSON 流程脚本请去掉 --allow-code",
+                    "hint": "声明式流程脚本不执行本地代码：bk script run flow.json"}
+        file_name = "<stdin>" if is_stdin else str(file_arg)
+        if dry_run:
+            return script_mod.compile_check(text, file_name=file_name)
+        return script_mod.run_python_script(text, file_name=file_name,
+                                            profile=getattr(args, "profile", None) or "default",
+                                            args=arg_dict,
+                                            timeout=getattr(args, "timeout", script_mod.DEFAULT_TIMEOUT))
+    if suffix == ".py":
+        return {"ok": False, "code": "CODE_EXECUTION_NOT_ALLOWED", "executed": False,
+                "error": "本地 Python 脚本模式需要显式 opt-in：请在命令中加 --allow-code",
+                "hint": "仅对你自行编写或完全信任的脚本加 --allow-code；该模式非沙箱，以当前 OS 用户权限运行。"
+                        "若只需声明式流程，请改用 JSON 流程脚本（bk script run flow.json）。"}
+    try:
+        raw = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "INVALID_JSON", "error": f"流程脚本不是合法 JSON: {str(e)[:200]}",
+                "hint": "声明式流程脚本应为 JSON 对象/步骤数组；本地 Python 请用 .py 并显式加 --allow-code。"}
+    if arg_dict:
+        if isinstance(raw, list):
+            raw = {"steps": raw}
+        if isinstance(raw, dict):
+            raw = dict(raw)
+            cur_vars = raw.get("vars")
+            if cur_vars is None or isinstance(cur_vars, dict):
+                merged = dict(cur_vars or {})
+                for _k, _v in arg_dict.items():
+                    try:
+                        merged[_k] = json.loads(_v)
+                    except Exception:
+                        merged[_k] = _v
+                raw["vars"] = merged
+    v = batch.validate_spec(raw, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
+                            compact=getattr(args, "compact", None), on_error=getattr(args, "on_error", None),
+                            max_seconds=getattr(args, "max_seconds", None), max_steps=getattr(args, "max_steps", None))
+    if not v["ok"]:
+        return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "script",
+                "hint": "修正 JSON 流程脚本后重试（vars/${var}/set/if/repeat/foreach 仅 script 模式可用）。"}
+    if dry_run:
+        return dict(v["plan"])
+    return client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
 
 
 def _doctor():
@@ -818,6 +919,43 @@ def build_parser():
     q.add_argument("--timeout", type=int, default=8, help="单个代理验活超时秒数（默认 8）")
     q.add_argument("--dry-run", dest="dry_run", action="store_true", help="只验活不写入代理池")
 
+    # v1.18：批量模式 & 声明式脚本工作流 + 显式 opt-in 本地 Python 脚本
+    bp = sub.add_parser("batch", help="批量模式：一次调用按顺序执行多个既有动作（默认 compact 聚合回执）")
+    bps = bp.add_subparsers(dest="batch_cmd")
+    q = bps.add_parser("run", help="读取 JSON 批量步骤文件并一次执行（- 从 stdin 读）")
+    q.add_argument("file", help="步骤 JSON 文件路径；- 表示从 stdin 读取")
+    q.add_argument("-p", "--profile", default=None, help="profile 名称（缺省取 spec.profile 或 default）")
+    q.add_argument("--compact", dest="compact", action="store_true", default=None, help="精简回执（默认）")
+    q.add_argument("--full", dest="compact", action="store_false", help="返回完整自解释回执")
+    q.set_defaults(compact=None)
+    q.add_argument("--on-error", choices=["stop", "continue"], default=None, help="失败策略（缺省取 spec.on_error，默认 stop）")
+    q.add_argument("--max-seconds", type=float, default=None, help="流程预算秒数（缺省取 spec.max_seconds，默认 120，上限 600）")
+    q.add_argument("--max-steps", type=int, default=None, help="最多执行步数（缺省取 spec.max_steps，默认 100）")
+    q.add_argument("--dry-run", action="store_true", help="只校验并返回不含参数值的计划，不执行")
+    q = bps.add_parser("validate", help="只校验 JSON 批量步骤，不执行、不调用浏览器")
+    q.add_argument("file", help="步骤 JSON 文件路径；- 表示从 stdin 读取")
+    q.add_argument("-p", "--profile", default=None, help="覆盖 spec.profile 校验")
+
+    sp = sub.add_parser("script", help="脚本模式：JSON 声明式流程（vars/if/repeat/foreach）或显式 opt-in 本地 Python（--allow-code）")
+    sps = sp.add_subparsers(dest="script_cmd")
+    q = sps.add_parser("run", help="运行声明式 JSON 流程脚本；.py 本地 Python 必须显式 --allow-code（非沙箱）")
+    q.add_argument("file", help="脚本文件路径（.json 声明式流程 / .py 需 --allow-code）；- 从 stdin 读")
+    q.add_argument("-p", "--profile", default=None, help="profile 名称（缺省取流程 vars/profile 或 default）")
+    q.add_argument("--allow-code", action="store_true", help="显式 opt-in：允许执行本地 Python 代码（只运行你信任的脚本；非沙箱，MCP 不暴露）")
+    q.add_argument("--arg", action="append", default=[], metavar="K=V", help="变量/参数（可重复）：JSON 流程合并进 vars；Python 脚本写入 args 字典")
+    q.add_argument("--compact", dest="compact", action="store_true", default=None, help="精简回执（默认）")
+    q.add_argument("--full", dest="compact", action="store_false", help="返回完整自解释回执")
+    q.set_defaults(compact=None)
+    q.add_argument("--on-error", choices=["stop", "continue"], default=None, help="JSON 流程失败策略（默认 stop）")
+    q.add_argument("--max-seconds", type=float, default=None, help="JSON 流程预算秒数（默认 120，上限 600）")
+    q.add_argument("--max-steps", type=int, default=None, help="JSON 流程最多执行步数（默认 100）")
+    q.add_argument("--dry-run", action="store_true", help="只校验：JSON 返回计划；Python 只做语法检查，不执行")
+    q.add_argument("--timeout", type=float, default=120.0, help="Python 子进程总超时秒数（默认 120，上限 900）")
+    q = sps.add_parser("validate", help="校验 JSON 流程脚本；.py 配 --allow-code 仅做语法检查，不执行")
+    q.add_argument("file", help="脚本文件路径；- 表示从 stdin 读取")
+    q.add_argument("-p", "--profile", default=None, help="覆盖流程 profile 校验")
+    q.add_argument("--allow-code", action="store_true", help="对 .py 仅做语法编译检查（不执行任何代码）")
+
     # --- 其他 ---
     sub.add_parser("doctor", help="环境自检")
     sub.add_parser("mcp", help="以 MCP stdio 服务器运行（给 Agent 客户端接入）")
@@ -947,7 +1085,7 @@ def main(argv=None):
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
     if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace",
-                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele"):
+                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele", "batch", "script"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -1156,6 +1294,20 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "TELEMETRY_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk telemetry status；详见 docs/TELEMETRY.md"}, 1)
+        if cmd == "batch":
+            try:
+                res = _cmd_batch(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "BATCH_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk batch validate <file>；详见 docs/BATCH.md"}, 1)
+        if cmd == "script":
+            try:
+                res = _cmd_script(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "SCRIPT_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk script run flow.json --dry-run；详见 docs/BATCH.md"}, 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":

@@ -91,7 +91,7 @@ MCP：`browser_telemetry{action: "status" | "on" | "off" | "report" | "clear", d
 ## 7. Verification / 验收
 
 `tests/unit/test_telemetry.py`（12 项离线单测）覆盖：默认关闭、显式开关与环境变量覆盖、损坏配置安全回退、事件白名单与敏感字段丢弃、URL 仅主机名、
-`run` 摘要、窗口过滤与坏行跳过、报告效率/失败码/站点规则失效候选、指纹下降建议、journal 只读回退不泄露原文、`clear` 必须 `--yes`、CLI 输出、模块无网络导入约束。
+`run` 摘要、窗口过滤与坏行跳过、报告效率/失败码/站点规则失效候选、指纹下降建议、journal 只读回退不泄露原文、`clear` 必须 `--yes`、CLI 输出、模块无网络导入约束。v1.18 批量/脚本模式下，daemon 在批量外层额外写一条白名单汇总事件（`action=batch_run|script_run`、`compact`、`steps` 计数，不含原始 spec/参数/URL/变量值）；批量内每一步仍按既有规则单独写入遥测。
 
 ## 8. Disclaimer / 免责声明
 

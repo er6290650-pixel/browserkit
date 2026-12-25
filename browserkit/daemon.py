@@ -6,6 +6,7 @@
   POST /open              打开（或复用）会话 {profile, url?, engine?, headless?, proxy?}
   POST /close             关闭会话 {profile}
   POST /action            执行动作 {profile, action, ...params}
+  POST /batch             批量/声明式脚本工作流 {profile?, mode?, spec|steps, ...}（v1.18）
   POST /shutdown          关闭守护进程（会先关闭所有浏览器）
 
 1.1.0：单实例保护（端口已有同服务则直接退出）、打开/关闭串行锁、会话存活检测（崩溃/被关返回 SESSION_DEAD）、
@@ -29,7 +30,7 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import (__version__, adaptive, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
+from browserkit import (__version__, adaptive, batch, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
                         privacy_vault, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
@@ -911,6 +912,126 @@ async def handle_v1(kind, payload):
             pass
 
 
+def _safe_batch_profile(value):
+    """只用于 daemon 日志/遥测的 profile 安全兜底（不改变返回给调用方的 profile 字段）。"""
+    try:
+        s = str(value or "").strip()
+        if s and len(s) <= 64 and not any(ch in s for ch in ("/", "\\", "\x00")) and not any(ord(ch) < 32 for ch in s):
+            return s
+    except Exception:
+        pass
+    return "default"
+
+
+async def _execute_batch_step(profile, action, params):
+    """v1.18 批量单步执行器：复用既有 /open /close /action 管线（隐私/日志/遥测/确认刹车/插件 hooks 全部保留）。"""
+    try:
+        p = dict(params or {})
+        p["profile"] = profile
+        if action == "open":
+            res = await handle_open(p)
+        elif action == "close":
+            res = await handle_close(p)
+        else:
+            p["action"] = action
+            res = await handle_action(p)
+        if not isinstance(res, dict):
+            return {"ok": bool(res), "result": res}
+        return res
+    except Exception as e:  # noqa: BLE001
+        out = exception_guidance(e, context="/batch")
+        out = enrich_failure(out, context="/batch")
+        try:
+            out = privacy.apply_action_result(out, action=str(action), params=params or {}, profile=profile)
+        except Exception:
+            pass
+        return out
+
+
+async def handle_batch(payload):
+    """v1.18 批量/声明式脚本工作流入口（不持有会话锁，逐步骤调用 handle_action/handle_open/handle_close）。"""
+    t0 = time.time()
+    payload = payload if isinstance(payload, dict) else {}
+    raw = payload.get("spec")
+    mode_in = payload.get("mode")
+    if not mode_in and isinstance(raw, dict) and raw.get("mode") in batch.MODES:
+        mode_in = raw.get("mode")
+    mode = str(mode_in or batch.MODE_BATCH).strip().lower()
+    if raw is None and isinstance(payload.get("steps"), list):
+        raw = {"steps": payload.get("steps")}
+        for k in ("name", "vars", "final_snapshot"):
+            if payload.get(k) is not None:
+                raw[k] = payload.get(k)
+    elif isinstance(raw, dict) and isinstance(payload.get("vars"), dict):
+        merged = raw.get("vars") if isinstance(raw.get("vars"), dict) else {}
+        merged = dict(merged)
+        merged.update(payload["vars"])
+        raw = dict(raw)
+        raw["vars"] = merged
+    profile_arg = payload.get("profile")
+    prof = profile_arg or (raw.get("profile") if isinstance(raw, dict) else None) or "default"
+    dry_run = bool(payload.get("dry_run"))
+    action_name = "script_run" if mode == batch.MODE_SCRIPT else "batch_run"
+    res = None
+    norm_compact = None
+    try:
+        if raw is None:
+            res = {"ok": False, "code": "BATCH_INVALID", "errors": ["缺少 spec 或 steps"],
+                   "hint": "POST /batch 需要 JSON: {\"spec\": {...}} 或 {\"steps\": [...]}；详见 docs/BATCH.md"}
+            return res
+        v = batch.validate_spec(raw, profile=profile_arg, mode=mode,
+                                compact=payload.get("compact"), on_error=payload.get("on_error"),
+                                max_seconds=payload.get("max_seconds"), max_steps=payload.get("max_steps"))
+        if not v["ok"]:
+            res = {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": mode,
+                   "profile": prof, "dry_run": dry_run,
+                   "hint": "修正步骤 JSON 后重试；batch 模式仅支持固定步骤序列，script 模式才支持 vars/控制节点。"}
+            return res
+        norm = v["spec"]
+        prof = norm["profile"]
+        norm_compact = bool(norm["compact"])
+        if dry_run:
+            res = dict(v["plan"])
+            res["dry_run"] = True
+            res["ok"] = True
+            return res
+        res = await batch.run(_execute_batch_step, norm)
+        res["dry_run"] = False
+        return res
+    finally:
+        dur = (time.time() - t0) * 1000
+        if isinstance(res, dict) and not dry_run and not res.get("dry_run"):
+            safe_prof = _safe_batch_profile(prof)
+            try:
+                journal.record_event(
+                    "batch", action=action_name, profile=safe_prof,
+                    ok=bool(res.get("ok")), code=res.get("code"), status=res.get("status"),
+                    mode=mode, compact=bool(res.get("compact", norm_compact)),
+                    executed=int(res.get("executed") or 0), succeeded=int(res.get("succeeded") or 0),
+                    failed=int(res.get("failed") or 0), skipped=int(res.get("skipped") or 0),
+                    steps_total=int(res.get("total") or 0), stopped_at=res.get("stopped_at"),
+                    duration_ms=round(dur, 1),
+                )
+            except Exception:
+                pass
+            try:
+                telemetry.observe_action(
+                    safe_prof, action_name,
+                    {"compact": bool(res.get("compact", norm_compact)),
+                     "steps": int(res.get("executed") or 0)},
+                    res, dur, session=None, kind="action",
+                )
+            except Exception:
+                pass
+
+
+def _batch_http_timeout(payload):
+    ms = payload.get("max_seconds") if isinstance(payload, dict) else None
+    if ms is None and isinstance(payload, dict) and isinstance(payload.get("spec"), dict):
+        ms = payload["spec"].get("max_seconds")
+    return batch.http_timeout(max_seconds=ms)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "browserkit/1.1"
     protocol_version = "HTTP/1.1"
@@ -964,6 +1085,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = self._run(handle_close(payload))
             elif self.path.startswith("/action"):
                 res = self._run(handle_action(payload))
+            elif self.path.startswith("/batch"):
+                res = self._run(handle_batch(payload), timeout=_batch_http_timeout(payload))
             elif self.path.startswith("/v1/observe"):
                 res = self._run(handle_v1("observe", payload))
             elif self.path.startswith("/v1/candidates"):
@@ -983,7 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND",
                                         "next_action": {"action": "health", "params": {}},
-                                        "hint": "检查请求路径：常用 /open /close /action /v1/observe /v1/act /v1/state"})
+                                        "hint": "检查请求路径：常用 /open /close /action /batch /v1/observe /v1/act /v1/state"})
             res = enrich_failure(res, context=self.path.split("?", 1)[0])
             self._send(200, res)
         except Exception as e:  # noqa: BLE001
