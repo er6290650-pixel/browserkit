@@ -294,3 +294,10 @@ MCP 客户端配置（通用）：
 
 - 无头 Chromium 自动对齐本机主屏逻辑尺寸/DPR、真实桌面窗口大小、原生 UA-CH 与主世界/Worker/iframe 一致（`browserkit/hostinfo.py` + `engines.py`）；可用 `BK_HOST_SCREEN=1707x1067@1.5` 手动指定宿主屏幕基线。
 - `bk fp check -p P`（MCP `browser_fingerprint`）新增检查项：`host_screen`、`client_hints_high`、`worker_consistency`、`iframe_consistency`、`window_metrics`；`signals` 增加 `uaHigh/window/worker/iframe`，回执增加 `host_screen`。仅本地检查，不联网、不上传；完整边界与中英免责声明见 `docs/MODES.md`。
+
+## v1.21 新增 / 变更：指纹协议探针与 `bk fp audit`
+
+- `bk fp check` 新增：`cdp_runtime_leak`、`automation_globals`、`webdriver_native`、`webrtc_leak`、`proxy_timezone`。
+- `bk fp audit [-p P] [--online] [--only ...] [--timeout N]`；默认不联网，显式 `--online` 才访问公开测试页并仅输出脱敏摘要。
+- MCP `browser_fingerprint` 增加 `action=audit` / `online` / `only` / `timeout`；batch 新增 `fingerprint_audit`。
+- 完整中英免责声明见 `docs/MODES.md` 第 10 节。

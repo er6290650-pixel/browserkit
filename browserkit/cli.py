@@ -591,6 +591,10 @@ def build_parser():
     _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）；自动记录摘要到本地健康历史")).add_argument(
         "--no-record", action="store_true", help="不写入本地指纹健康历史")
     _add_profile_opt(fps.add_parser("show", help="同 check"))
+    q = _add_profile_opt(fps.add_parser("audit", help="v1.21：本机指纹检查 + 可选外部公开测试页审计（默认不联网；显式 --online 才访问）"))
+    q.add_argument("--online", action="store_true", help="显式联网访问公开测试页（默认只做本地检查）")
+    q.add_argument("--only", default=None, help="逗号分隔站点: sannysoft,creepjs,browserscan,browserleaks_webrtc,browserleaks_tls,deviceinfo 或 all")
+    q.add_argument("--timeout", type=int, default=20, help="单站点加载超时秒数（5-60，默认 20）")
 
     # v1.16：引擎健康度 / 模式矩阵 / 指纹趋势（本地离线、只读摘要）
     en = sub.add_parser("engine", aliases=["eng"], help="引擎健康度与指纹趋势：health（默认）/ matrix / history")
@@ -1278,6 +1282,10 @@ def main(argv=None):
                             "hint": "bk manage overview / bk eco status / bk site list 排查；详见 docs/ECOSYSTEM.md"}, 1)
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示；默认记录本地健康摘要
+            if getattr(args, "fp_cmd", None) == "audit":
+                res = client.api_action(p, "fingerprint_audit", online=bool(getattr(args, "online", False)),
+                                        only=getattr(args, "only", None), timeout=getattr(args, "timeout", 20))
+                return out(res, 0 if res.get("ok") else 1)
             res = client.api_action(p, "fingerprint", no_record=bool(getattr(args, "no_record", False)))
             return out(res, 0 if res.get("ok") else 1)
         if cmd in ("engine", "eng"):

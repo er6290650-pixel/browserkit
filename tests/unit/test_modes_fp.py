@@ -250,3 +250,103 @@ def test_fingerprint_basic_render_driver_is_not_warned():
     sig2 = _chrome_signals(webgl={"vendor": "Google Inc.", "renderer": "ANGLE (Google, SwiftShader Device (Subzero))"})
     rep2 = fingerprint.analyze(sig2, cfg, "chromium")
     assert next(c for c in rep2["checks"] if c["key"] == "webgl")["level"] == "warn"
+
+# ---- v1.21: CDP 泄漏探针 / WebRTC+代理时区 / 外部基准审计（离线纯函数） ----
+from browserkit import fp_audit  # noqa: E402
+
+
+def _v121_signals(**kw):
+    base = _chrome_signals(
+        cdp={"runtimeEnableLeak": False, "automationGlobals": [], "webdriverGetterNative": True, "error": None},
+        webrtc={"available": True, "blocked": False, "candidates": ["candidate:1 udp 2113 abc.local 5000 typ host"],
+                "privateIps": [], "publicIps": [], "mdns": ["abc.local"], "error": None},
+    )
+    base.update(kw)
+    return base
+
+
+def test_fingerprint_cdp_probe_leak_and_globals():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    rep = fingerprint.analyze(_v121_signals(), cfg, "chromium")
+    assert next(c for c in rep["checks"] if c["key"] == "cdp_runtime_leak")["level"] == "pass"
+    assert next(c for c in rep["checks"] if c["key"] == "automation_globals")["level"] == "pass"
+    assert next(c for c in rep["checks"] if c["key"] == "webdriver_native")["level"] == "pass"
+    assert rep["ok"] is True and rep["score"] == 100
+
+    leak = _v121_signals(cdp={"runtimeEnableLeak": True, "automationGlobals": ["__playwright__binding__"],
+                              "webdriverGetterNative": False, "error": None})
+    rep2 = fingerprint.analyze(leak, cfg, "chromium")
+    levels = {c["key"]: c["level"] for c in rep2["checks"]}
+    assert levels["cdp_runtime_leak"] == "fail"
+    assert levels["automation_globals"] == "fail"
+    assert levels["webdriver_native"] == "warn"
+    assert rep2["ok"] is False
+
+
+def test_fingerprint_webrtc_proxy_and_timezone():
+    cfg = {"os": "windows", "locale": "zh-CN", "timezone": "Asia/Shanghai"}
+    proxy = {"url": "http://user:pass@203.0.113.9:8080", "timezone": "Asia/Shanghai"}
+    rep = fingerprint.analyze(_v121_signals(), cfg, "chromium", proxy=proxy)
+    assert next(c for c in rep["checks"] if c["key"] == "webrtc_leak")["level"] == "pass"
+    assert next(c for c in rep["checks"] if c["key"] == "proxy_timezone")["level"] == "pass"
+
+    exposed = _v121_signals(webrtc={"available": True, "blocked": False,
+                                    "candidates": ["candidate:1 1 udp 2113 192.168.1.20 5000 typ host"],
+                                    "privateIps": ["192.168.1.20"], "publicIps": [], "mdns": [], "error": None})
+    rep2 = fingerprint.analyze(exposed, cfg, "chromium", proxy=proxy)
+    assert next(c for c in rep2["checks"] if c["key"] == "webrtc_leak")["level"] == "fail"
+
+    guarded = fingerprint.analyze(exposed, {**cfg, "block_webrtc": True}, "chromium", proxy=proxy)
+    assert next(c for c in guarded["checks"] if c["key"] == "webrtc_leak")["level"] == "fail"
+    mdns_only = fingerprint.analyze(_v121_signals(), {**cfg, "block_webrtc": True}, "chromium", proxy=proxy)
+    wl = next(c for c in mdns_only["checks"] if c["key"] == "webrtc_leak")
+    assert wl["level"] == "pass" and "mDNS" in wl["expected"]
+
+    bad_tz = fingerprint.analyze(_v121_signals(), cfg, "chromium",
+                                 proxy={"url": "http://203.0.113.9:8080", "timezone": "America/New_York"})
+    assert next(c for c in bad_tz["checks"] if c["key"] == "proxy_timezone")["level"] == "fail"
+
+
+def test_fp_audit_select_sites_and_mask_ips():
+    assert fp_audit.select_sites(None) == list(fp_audit.DEFAULT_SITES)
+    assert fp_audit.select_sites("all") == list(fp_audit.SITES.keys())
+    assert fp_audit.select_sites("sannysoft, sannysoft,creepjs") == ["sannysoft", "creepjs"]
+    try:
+        fp_audit.select_sites("nope")
+        assert False, "should raise"
+    except ValueError as e:
+        assert "未知审计站点" in str(e)
+    masked = fp_audit.mask_ips("出口 203.0.113.9 与 192.168.1.2; v6 2001:db8::1")
+    assert "203.0.113.9" not in masked and "192.168.1.2" not in masked and "2001:db8::1" not in masked
+    assert "<ip>" in masked
+
+
+def test_fp_audit_summarize_and_offline_report():
+    site = fp_audit.SITES["sannysoft"]
+    row = fp_audit.summarize_site("sannysoft", site, status=200, elapsed_ms=12.3, extracted={
+        "title": "Antibot", "rendered_len": 100,
+        "hits": [{"kw": "webdriver", "text": "WebDriver (New) missing (passed) 1.2.3.4"},
+                 {"kw": "bot", "text": "bot detected at 203.0.113.9"}],
+        "failed_rows": ["HeadlessChrome 10.0.0.1 failed"], "red_hits": ["bot detected 10.0.0.2"],
+    })
+    assert row["ok"] is True and row["http_status"] == 200
+    assert row["positive_hits"] == 1 and row["suspicious_hits"] == 1
+    assert all("203.0.113.9" not in str(x) and "1.2.3.4" not in str(x) for x in row["hits"])
+    assert "10.0.0.1" not in str(row["failed_rows"]) and "10.0.0.2" not in str(row["red_hits"])
+    assert row["keywords"] == ["webdriver", "bot"]
+
+    local = {"ok": True, "profile": "p", "engine": "chromium", "mode": "lite", "score": 100, "grade": "A"}
+    rep = fp_audit.build_report(local, online_requested=False)
+    assert rep["ok"] is True and rep["online"]["requested"] is False and rep["online"]["visited"] is False
+    assert rep["online"]["sites"] == [] and "hint" in rep["online"]
+    assert rep["online"]["disclaimer"]["zh"] and rep["online"]["disclaimer"]["en"]
+
+    rep2 = fp_audit.build_report(local, online_requested=True, sites=[row])
+    assert rep2["online"]["visited"] is True and rep2["online"]["summary"]["sites"] == 1
+    assert rep2["online"]["summary"]["verdict"] == "observed"
+    assert rep2["ok"] is True
+
+
+def test_batch_allows_fingerprint_audit():
+    from browserkit import batch
+    assert "fingerprint_audit" in batch.ALLOWED_ACTIONS

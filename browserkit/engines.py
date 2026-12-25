@@ -398,6 +398,9 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     for extra_arg in (cfg.get("mode_chromium_args") or []):
         if extra_arg and extra_arg not in args:
             args.append(str(extra_arg))
+    # v1.21：代理会话默认阻止 WebRTC 非代理 UDP 暴露真实 IP；block_webrtc=true 时直连也屏蔽 WebRTC
+    if (proxy_dict or cfg.get("block_webrtc")) and not any(str(a).startswith("--force-webrtc-ip-handling-policy") for a in args):
+        args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
     headless_screen = None
     if headless:
         try:

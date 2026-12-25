@@ -138,3 +138,18 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 
 - 中文：真机对齐只覆盖可在页面内验证的浏览器信号一致性，**不保证**任何站点 100% 不识别自动化，也不处理 IP/代理出口、账号行为、站点风控策略、网络层 TLS/JA3 指纹等；CDP 覆盖本身仍属于自动化特征，强对抗场景请使用有头真实 Chrome 与正常用户配置。仅用于你自有或明确获授权的站点、QA、可访问性与合规自动化测试；不得用于绕过登录、验证码、访问控制、付费墙、风控或限流，也不得用于批量注册、撞库、抢购、刷量、抓个人隐私或规避版权。
 - English: Real-device alignment only covers browser signals that are verifiable inside the page. It does **not** guarantee that any site will never detect automation, and it does not address IP/proxy egress, account behavior, site-specific risk-control policies, or network/TLS (JA3) fingerprints. CDP overrides are themselves still an automation characteristic; use headed real Chrome with a normal user profile for stronger adversarial scenarios. Use only on sites you own or are explicitly authorized to test for QA, accessibility and compliant automation; do not use it to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits, nor for bulk registration, credential stuffing, scalping, engagement manipulation, harvesting personal data or circumventing copyright. The software is provided "AS IS" without warranty; you are responsible for compliance with applicable laws and site terms.
+
+## 10. v1.21 指纹协议探针与外部基准审计（CDP / WebRTC / opt-in audit）
+
+- **CDP 协议层探针**：`bk fp check` 新增 `cdp_runtime_leak`（`console.debug(Error)` 是否触发页面自定义 `Error.stack` getter，检测 `Runtime.enable` 侧效应）、`automation_globals`（`__playwright__` / `__pw` / `__puppeteer` / `__selenium` / `cdc_` 等常见自动化全局名）、`webdriver_native`（`navigator.webdriver` getter 是否原生）。
+- **WebRTC 与代理时区一致性**：新增 `webrtc_leak`（空 STUN 本地探针，解析 host/srflx 候选；`block_webrtc=true` 或代理会话暴露内网/真实 IP 记 fail，仅 mDNS `.local` 随机名视为未泄漏）与 `proxy_timezone`（`proxy.timezone` 与 profile `timezone` 冲突记 fail）。Chromium 在使用代理或 `block_webrtc=true` 时自动追加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`。
+- **外部公开测试页审计**：`bk fp audit [-p P] [--online] [--only sannysoft,creepjs,browserscan,browserleaks_webrtc,browserleaks_tls,deviceinfo|all] [--timeout N]`（MCP `browser_fingerprint` 的 `action=audit, online, only, timeout`；batch 动作 `fingerprint_audit`）。
+  - 默认**不联网**：仅返回本地 `bk fp check` 结果与提示。
+  - 显式 `--online`：在会话新标签页依次访问公开测试页，只提取关键词片段、失败行数量与脱敏文本；不保存完整 HTML/截图/Cookie，不自动上传；IPv4/IPv6 输出前脱敏为 `<ip>`/`<ipv6>`，完成后关闭审计标签页，不影响原 `self.page`。
+  - 结果口径：`ok` 只取本地一致性检查；`online.summary.verdict` 仅为公开页观测摘要（`observed`/`error`/`none`），不代表具体站点风控结论。
+
+### 边界与完整中英免责声明 / Boundaries & full bilingual disclaimer
+
+外部基准审计仅用于自有或明确授权站点的 QA/可访问性/合规自动化测试；结果是公开测试页的观测摘要，不代表任何具体站点的风控结论，也不保证 100% 不被识别；不得用于绕过登录、验证码、访问控制、付费墙、风控或限流。
+
+The external benchmark audit is only for QA, accessibility and compliant automation testing on sites you own or are explicitly authorized to test. Results are observations from public test pages, not a guarantee about any specific site or 100% undetectability, and it must not be used to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits.

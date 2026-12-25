@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, hostinfo, humanize, modes, paths, plugins, privacy, runtime, state, ui
+from . import adaptive, axtree, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins, privacy, runtime, state, ui
 from .ecosystem import sites as site_rules
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
@@ -635,6 +635,54 @@ class Session:
             return {"ok": False, "code": "FINGERPRINT_FAILED", "profile": self.profile,
                     "error": f"{type(e).__name__}: {e}"[:240],
                     "hint": "先 bk open 并确认页面可用后重试；若浏览器已崩请 bk close 后重开。"}
+
+    async def fingerprint_audit(self, online=False, only=None, timeout=20):
+        """v1.21：外部基准审计（显式 online 才访问公开测试页；只返回脱敏摘要）。"""
+        local = await self.fingerprint_check()
+        if local.get("code") == "FINGERPRINT_FAILED":
+            return fp_audit.build_report(local, online_requested=False)
+        if not online:
+            return fp_audit.build_report(local, online_requested=False)
+        try:
+            names = fp_audit.select_sites(only)
+        except ValueError as e:
+            return {"ok": False, "code": "AUDIT_BAD_SITE", "error": str(e),
+                    "hint": "可选站点: " + ", ".join(fp_audit.SITES) + " 或 all"}
+        try:
+            timeout = max(5, min(60, int(timeout or 20)))
+        except Exception:
+            timeout = 20
+        rows = []
+        audit_page = None
+        online_error = None
+        try:
+            audit_page = await self.ctx.new_page()
+            await asyncio.sleep(0.2)  # 让无头 Chromium 的 page 级 CDP 真机对齐先应用
+            for name in names:
+                site = fp_audit.SITES[name]
+                t0 = time.perf_counter()
+                status = None
+                err = None
+                data = {}
+                try:
+                    resp = await audit_page.goto(site["url"], wait_until="domcontentloaded", timeout=timeout * 1000)
+                    status = resp.status if resp is not None else None
+                    wait_ms = max(500, min(int(site.get("wait_ms") or 4000), 15000))
+                    await audit_page.wait_for_timeout(wait_ms)
+                    data = await audit_page.evaluate(fp_audit.AUDIT_EXTRACT_JS)
+                except Exception as e:  # noqa: BLE001
+                    err = f"{type(e).__name__}: {e}"[:220]
+                rows.append(fp_audit.summarize_site(name, site, status=status, extracted=data,
+                                                    elapsed_ms=(time.perf_counter() - t0) * 1000, error=err))
+        except Exception as e:  # noqa: BLE001
+            online_error = f"{type(e).__name__}: {e}"[:220]
+        finally:
+            if audit_page is not None:
+                try:
+                    await audit_page.close()
+                except Exception:
+                    pass
+        return fp_audit.build_report(local, online_requested=True, sites=rows, online_error=online_error)
 
     # ---------- 初始化与事件挂载 ----------
     async def init(self):

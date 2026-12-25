@@ -115,6 +115,65 @@ async () => {
     for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
     return String(h >>> 0);
   }, null);
+  // v1.21：CDP 协议层离线探针（Runtime.enable 的 Error.stack getter 侧效应 + 常见自动化全局变量 + getter 原生性）
+  out.cdp = safe(() => {
+    const r = { runtimeEnableLeak: null, automationGlobals: [], webdriverGetterNative: null, error: null };
+    try {
+      let accessed = false;
+      const err = new Error("bk-cdp-probe");
+      Object.defineProperty(err, "stack", {
+        configurable: true, enumerable: false,
+        get() { accessed = true; return ""; }
+      });
+      console.debug(err);
+      r.runtimeEnableLeak = !!accessed;
+    } catch (e) { r.error = String(e).slice(0, 160); }
+    try {
+      const keys = Object.getOwnPropertyNames(window);
+      r.automationGlobals = keys.filter((k) => /^(__playwright|__pw|__puppeteer|__selenium|cdc_|domAutomation|_selenium|__webdriver)/i.test(k) || /playwright/i.test(k)).slice(0, 20);
+    } catch (e) {}
+    try {
+      const d = Object.getOwnPropertyDescriptor(Navigator.prototype, "webdriver");
+      if (d && d.get) r.webdriverGetterNative = /\[native code\]/.test(Function.prototype.toString.call(d.get));
+    } catch (e) {}
+    return r;
+  }, null);
+  // v1.21：WebRTC 候选探针（仅本地空 STUN，不访问外部服务器；用于发现代理会话暴露内网/真实 IP）
+  out.webrtc = await safeAsync(() => new Promise((resolve) => {
+    if (typeof RTCPeerConnection === "undefined") { resolve({ available: false, blocked: true, candidates: [], privateIps: [], publicIps: [], mdns: [], error: null }); return; }
+    const res = { available: true, blocked: false, candidates: [], privateIps: [], publicIps: [], mdns: [], error: null };
+    let pc = null, done = false, timer = null;
+    const finish = (v) => {
+      if (done) return; done = true;
+      if (timer) { try { clearTimeout(timer); } catch (e) {} }
+      try { if (pc) pc.close(); } catch (e) {}
+      resolve(v || res);
+    };
+    try {
+      pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel("bk-probe");
+      pc.onicecandidate = (e) => {
+        try {
+          if (!e || !e.candidate) { finish(res); return; }
+          const c = String(e.candidate.candidate || "");
+          res.candidates.push(c.slice(0, 300));
+          const parts = c.trim().split(/\s+/);
+          const addr = parts[4] || "";
+          const typ = parts[7] || "";
+          const isMdns = /\.local$/i.test(addr);
+          const priv = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|127\.|169\.254\.)/.test(addr) || /^(fc|fd|fe80|::1)/i.test(addr);
+          if (isMdns) { if (!res.mdns.includes(addr)) res.mdns.push(addr); }
+          else if (priv) { if (!res.privateIps.includes(addr)) res.privateIps.push(addr); }
+          else if (addr && /[0-9a-f]/i.test(addr)) { if (!res.publicIps.includes(addr)) res.publicIps.push(addr); }
+          if (typ === "relay") res.relay = true;
+        } catch (e) {}
+      };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch((e) => { res.error = String(e).slice(0, 160); finish(res); });
+      timer = setTimeout(() => finish(res), 1200);
+    } catch (e) {
+      res.blocked = true; res.error = String(e).slice(0, 160); finish(res);
+    }
+  }), null);
   return out;
 }
 """
@@ -364,6 +423,78 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
     checks.append(_check("canvas", "pass" if canvas else "warn", "可读", canvas,
                          "canvas 不可读或返回空：可能被隐私扩展/无头环境影响（只作提示）。"))
 
+    # 11) v1.21：CDP 协议层泄漏探针（Runtime.enable 的 console preview 侧效应 + 自动化全局变量）
+    cdp = s.get("cdp")
+    if isinstance(cdp, dict):
+        leak = cdp.get("runtimeEnableLeak")
+        if leak is True:
+            checks.append(_check("cdp_runtime_leak", "fail", "console.debug(error) 不触发 Error.stack getter",
+                                 {"runtimeEnableLeak": True, "error": cdp.get("error")},
+                                 "CDP Runtime.enable 泄漏探针触发：console.debug(error) 读取了页面定义的 stack getter，"
+                                 "说明有客户端在监听 Runtime 域；优先确认使用 Patchright（不调用 Runtime.enable）。"))
+        elif leak is False:
+            checks.append(_check("cdp_runtime_leak", "pass", "console.debug(error) 不触发 Error.stack getter",
+                                 {"runtimeEnableLeak": False}, "Runtime.enable 泄漏探针未触发。"))
+        else:
+            checks.append(_check("cdp_runtime_leak", "warn", "探针可运行", cdp, "CDP 探针未返回结果（页面可能限制 console 或对象定义）。"))
+        globals_ = cdp.get("automationGlobals")
+        if isinstance(globals_, list):
+            checks.append(_check("automation_globals", "fail" if globals_ else "pass",
+                                 "无 Playwright/Puppeteer/Selenium 全局痕迹", globals_[:10],
+                                 "发现常见自动化全局变量/绑定名，可能是驱动注入痕迹或页面自身变量；请先确认来源。"))
+        wd_native = cdp.get("webdriverGetterNative")
+        if wd_native is False:
+            checks.append(_check("webdriver_native", "warn", "navigator.webdriver getter 为原生函数", False,
+                                 "navigator.webdriver getter 不是原生函数（被 JS 覆写），部分检测页会检查 toString/descriptor。"))
+        elif wd_native is True:
+            checks.append(_check("webdriver_native", "pass", "navigator.webdriver getter 为原生函数", True))
+
+    # 12) v1.21：WebRTC 候选检查与代理时区一致性
+    proxy = proxy if isinstance(proxy, dict) else {}
+    webrtc = s.get("webrtc")
+    if isinstance(webrtc, dict):
+        cands = list(webrtc.get("candidates") or [])
+        priv_ips = list(webrtc.get("privateIps") or [])
+        pub_ips = list(webrtc.get("publicIps") or [])
+        mdns = list(webrtc.get("mdns") or [])
+        blocked = bool(webrtc.get("blocked")) or (not webrtc.get("available", True))
+        guard = bool(cfg.get("block_webrtc"))
+        proxy_active = bool(proxy.get("url") or proxy.get("id"))
+        if guard and (priv_ips or pub_ips):
+            checks.append(_check("webrtc_leak", "fail", "block_webrtc 后不暴露内网/公网 IP",
+                                 {"privateIps": priv_ips, "publicIps": pub_ips, "mdns": mdns},
+                                 "已启用 WebRTC 防泄漏但仍暴露 IP 候选：检查引擎/启动参数是否生效。"))
+        elif guard and mdns:
+            checks.append(_check("webrtc_leak", "pass", "WebRTC 防泄漏：仅 mDNS 随机名",
+                                 {"mdns": mdns}, "WebRTC 仅产生 mDNS 随机名候选，未暴露真实 IP。"))
+        elif proxy_active and priv_ips:
+            checks.append(_check("webrtc_leak", "fail", "代理会话不暴露内网/真实 IP",
+                                 {"privateIps": priv_ips, "publicIps": pub_ips, "mdns": mdns},
+                                 "代理会话的 WebRTC 暴露了内网/本机 IP；v1.21 起 Chromium 代理会自动使用 "
+                                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp，若仍出现请会话外重开确认版本。"))
+        elif proxy_active and pub_ips:
+            checks.append(_check("webrtc_leak", "warn", "代理会话 WebRTC 候选应为代理出口或 mDNS",
+                                 {"publicIps": pub_ips, "mdns": mdns},
+                                 "代理会话出现公网 srflx 候选：请确认该 IP 等于代理出口 IP（Camoufox 会改写为代理 IP，Chromium 代理应无候选）。"))
+        elif blocked or not cands:
+            checks.append(_check("webrtc_leak", "pass", "无 WebRTC 候选/已阻止",
+                                 {"blocked": blocked, "candidates": len(cands)}, "WebRTC 未暴露候选。"))
+        elif priv_ips:
+            checks.append(_check("webrtc_leak", "warn" if not guard else "fail", "直连会话默认 mDNS 或代理屏蔽",
+                                 {"privateIps": priv_ips, "mdns": mdns},
+                                 "直连时 WebRTC 暴露局域网 IP（真实 Chrome 通常优先 mDNS .local）；可设 profile.block_webrtc=true 屏蔽。"))
+        else:
+            checks.append(_check("webrtc_leak", "pass", "无内网 IP 暴露", {"mdns": mdns, "publicIps": pub_ips}))
+    if proxy.get("timezone"):
+        ptz = str(proxy.get("timezone")).strip()
+        ctz = str(cfg.get("timezone") or "").strip()
+        if ctz and _norm(ctz) != _norm(ptz):
+            checks.append(_check("proxy_timezone", "fail", f"profile.timezone 与代理出口一致 ({ptz})",
+                                 f"profile.timezone={ctz}, proxy.timezone={ptz}",
+                                 "代理出口记录的时区与 profile 显式时区不一致：美国 IP + Asia/Shanghai 是典型高信号。"))
+        else:
+            checks.append(_check("proxy_timezone", "pass", f"代理出口时区 {ptz}", ctz or ptz))
+
     fails = [c for c in checks if c["level"] == "fail"]
     warns = [c for c in checks if c["level"] == "warn"]
     score = max(0, min(100, 100 - 20 * len(fails) - 5 * len(warns)))
@@ -397,6 +528,8 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
             "worker": worker,
             "iframe": iframe,
             "canvas": canvas,
+            "cdp": cdp,
+            "webrtc": webrtc,
             "page": s.get("page"),
         },
         "host_screen": host_screen if isinstance(host_screen, dict) else None,

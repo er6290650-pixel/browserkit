@@ -186,8 +186,10 @@ TOOLS = [
     {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
      "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
     {"name": "browser_fingerprint",
-     "description": "环境一致性自检（需先 open 会话）：读取当前页真实信号，与 profile 声明的 os/locale/timezone 和当前运行模式比对；返回 score、pass/warn/fail 明细（webdriver、UA/platform、时区、Client Hints、屏幕/硬件、WebGL、canvas）。强校验站点操作前建议跑一次。默认把摘要（不含 URL/标题/signals）记入本地健康历史，并附 engine_health 趋势提示；record=false 不记录。",
-     "inputSchema": {"type": "object", "properties": {"profile": S, "record": B}}},
+     "description": "指纹自检/审计（需先 open 会话）：action=check(默认) 读取当前页真实信号并与 profile/运行模式/本机真机屏幕比对，返回 score、pass/warn/fail（含 CDP Runtime.enable 泄漏探针、WebRTC/代理时区一致性）；默认把摘要记录到本地健康历史，record=false 不记录。action=audit 额外支持 online=true（显式 opt-in 联网）访问公开测试页（sannysoft/creepjs/browserscan/browserleaks_webrtc/browserleaks_tls/deviceinfo，可用 only 选择）只返回脱敏摘要，不保存完整页面/截图/Cookie，不自动上传；不承诺任何站点 100% 不识别，仅用于授权 QA。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "record": B,
+                                                       "action": {"type": "string", "enum": ["check", "audit"]},
+                                                       "online": B, "only": S, "timeout": I}}},
     {"name": "browser_engine",
      "description": "引擎健康度与指纹趋势（v1.16，本地离线）：action=health(默认) 评估当前模式/引擎是否可用 + 指纹历史趋势 + 显式降级建议（绝不在会话中途静默切引擎）；matrix 返回模式×引擎可用性矩阵；history 查看本地摘要历史。check=true 且已打开会话时先跑一次 fp check 并记录。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["health", "matrix", "history"]},
@@ -418,6 +420,9 @@ def call_tool(name, args):
         return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
                                        timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
     if name == "browser_fingerprint":
+        if args.get("action") == "audit":
+            return client.api_action(prof, "fingerprint_audit", online=bool(args.get("online")),
+                                     only=args.get("only"), timeout=args.get("timeout", 20))
         return client.api_action(prof, "fingerprint", no_record=(args.get("record") is False))
     if name == "browser_engine":
         act = args.get("action") or "health"

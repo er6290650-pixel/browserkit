@@ -49,14 +49,14 @@ _CLOCK_ACTIONS = {
     "goto", "snapshot", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "eval", "text", "screenshot", "tabs", "back", "forward", "reload", "wait", "wait_clear",
     "challenge", "phase", "info", "captcha", "cookies", "downloads", "netlog", "dialog", "ax", "adapt", "extract",
-    "fingerprint",
+    "fingerprint", "fingerprint_audit",
 }
 # 暂存注入（staged）只随「会改变页面/发请求」的动作应用；只读查询（snap/ax/extract/adapt）不会触发它
 _STAGED_ACTIONS = {
     "goto", "click", "hover", "hold", "drag", "drag_to", "fill", "type", "select", "upload",
     "press", "scroll", "back", "forward", "reload", "wait", "wait_clear", "tabs",
 }
-_PAUSE_ALLOW = {"ack", "close", "inject", "info", "fingerprint"}
+_PAUSE_ALLOW = {"ack", "close", "inject", "info", "fingerprint", "fingerprint_audit"}
 
 
 def _alive(s):
@@ -147,7 +147,7 @@ async def _prepare_action(s, action, payload):
 
 
 # v1.10：自动注入上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust）
-_AUTO_SKIP = {"netlog", "cookies", "fingerprint", "downloads", "export_state", "export_cookies",
+_AUTO_SKIP = {"netlog", "cookies", "fingerprint", "fingerprint_audit", "downloads", "export_state", "export_cookies",
               "phase", "info", "close", "ack", "inject"}
 
 
@@ -394,6 +394,8 @@ async def _dispatch(s, action, p):
                             challenge_wait=p.get("challenge_wait", 12.0))
     if action == "fingerprint":
         return await s.fingerprint_check()
+    if action == "fingerprint_audit":
+        return await s.fingerprint_audit(online=bool(p.get("online")), only=p.get("only"), timeout=p.get("timeout", 20))
     if action == "snapshot":
         res = await s.snapshot(max_refs=p.get("max_refs"), max_text=p.get("max_text"),
                                include_text=p.get("include_text", True),
@@ -746,7 +748,7 @@ async def _handle_action_inner(payload):
             return res
         # v1.16 不可逆动作确认刹车：在环境刹车/执行之前拦截；不因信任模式绕过
         confirmed_irreversible = False
-        if action not in ("ack", "inject", "close", "fingerprint"):
+        if action not in ("ack", "inject", "close", "fingerprint", "fingerprint_audit"):
             risk = await safety.inspect_action(s, action, payload)
             if risk.get("irreversible"):
                 token = payload.get("confirm_token")
