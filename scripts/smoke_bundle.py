@@ -340,7 +340,16 @@ def run_smoke(
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main(argv=None) -> int:
+    _utf8_stdio()
     ap = argparse.ArgumentParser(description="browserkit 绿色包冒烟检查（本地，不联网）")
     ap.add_argument("--bundle", default="", help="绿色包 zip 或解压目录；默认 dist/browserkit-lite-<version>.zip")
     ap.add_argument("--expect-version", default=repo_version(), help="期望的版本号（默认取仓库版本）")

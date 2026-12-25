@@ -77,7 +77,7 @@ export BK_PORTABLE=1
 exec python3 -W ignore -m browserkit "$@"
 """
 
-LITE_MD = """# browserkit {ver} · 绿色轻量包（lite 模式）
+LITE_MD = r"""# browserkit {ver} · 绿色轻量包（lite 模式）
 
 解压即用；**不包含浏览器内核**，会话由本机已安装的 Chrome / Edge 驱动。
 启动脚本会设置 `BK_PORTABLE=1`，在未指定 `BK_MODE` 且 `config/runtime.json` 无模式时默认走 `lite`（完全复用本机浏览器，不下载 Camoufox 内核、不拦截页面资源、功能保持完整）。
@@ -298,6 +298,11 @@ def _zip_dir(stage: Path, out: Path, root_name: str):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
     ap = argparse.ArgumentParser(description="构建 browserkit 绿色轻量包")
     ap.add_argument("--out", default=str(ROOT / "dist" / f"browserkit-lite-{__version__}.zip"))
     ap.add_argument("--no-embed", action="store_true", help="不内嵌 Python（目标机器需自备 Python 3.10+）")

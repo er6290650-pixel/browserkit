@@ -735,7 +735,16 @@ def run_release(args) -> dict:
     return summary
 
 
+def _utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main(argv=None) -> int:
+    _utf8_stdio()
     ap = argparse.ArgumentParser(description="browserkit 一键发布编排（默认本地、不联网；--push/--wait-ci 需显式开启）")
     ap.add_argument("--dry-run", action="store_true", help="只预演，不执行测试/构建/写入/提交/推送/联网")
     ap.add_argument("--repo-dir", default="", help="仓库目录（默认脚本所在仓库）")
