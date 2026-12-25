@@ -1,6 +1,6 @@
 # browserkit Requirements & Status / 需求总览与实现状态
 
-> Consolidated from the 2026-12-21 → 2026-12-25 design and implementation rounds. Current version / 当前版本：**v1.13.0**.  
+> Consolidated from the 2026-12-21 → 2026-12-25 design and implementation rounds. Current version / 当前版本：**v1.15.0**.  
 > 本文把「已实现 Done」「预留占位 Placeholder」「暂不做/后续 Planned」分开，避免需求散落在聊天记录里。
 >
 > **Reading guide / 阅读说明**：section titles and status labels are bilingual; row text keeps Chinese as the primary language with English technical terms inline（标题/状态双语，条目中文为主、关键术语保留英文）.
@@ -10,7 +10,7 @@
 - **Goal / 目标**：给 AI Agent 用的受管浏览器自动化工具包（managed browser automation toolkit），让陌生 Agent 只读 SKILL 也能驱动真实浏览器完成登录、填表、点击、授权数据采集、下载与排错。
 - **Core shape / 核心形态**：一次命令一个动作、一次一个 JSON；返回体自带「指南针 compass」`ok / code / next_action / hint / captcha_alert / phase_state`。
 - **Interfaces / 接口**：CLI（`bk` / `bk.cmd`）、MCP（stdio）、本地 REST（`127.0.0.1:8765`）、`/v1` Agent Protocol、`proxyd`（`127.0.0.1:8766`）。
-- **Compliance boundary / 合规边界**：仅用于自有账号、授权站点、QA/隐私测试与合规数据采集；不用于规避访问控制、滥用账号、规避付费要求或违反目标站条款。
+- **Compliance boundary / 合规边界**：仅用于自有账号、授权站点、QA/隐私测试与合规数据采集；不用于规避访问控制、滥用账号、规避付费要求或违反目标站条款。v1.15 站点适配规则为纯声明式元数据（等待选择器/流程提示/节奏上限/只读探测），禁止 script/eval/inject/command 等可执行字段，不提供也不得用于绕过登录、验证码、访问控制、付费墙、反滥用/风控或限流；远程同步需显式 `--yes` 且默认禁用。
 - **Privacy boundary / 隐私边界**：v1.11 只解决「LLM 不看到明文」；高级泄露防护（origin 绑定/TTL/一次性引用等）只保留占位钩子，后续单独测试后再实现。v1.12 本地偏好画像只读取白名单非隐私信号（action/ts/duration_ms/ok/engine/runtime_mode/download_mode/format/hour），不联网、无遥测、不保存 URL/标题/正文/参数/选择器/输入值/cookie/凭据/文件名。
 
 ## 2. Functional Requirements & Status / 功能需求与实现状态
@@ -107,12 +107,16 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | R-55 | 第三方浏览器生态适配（Third-party browser ecosystem bridges） | `browserkit/plugins.py`：`type=extension`（Chromium Manifest V2/V3）与 `type=userscript`；`inspect/install/list/attach/detach`；`extension install` 支持解包目录/zip/crx/生态 id/本机 `chrome:<extid>`，默认禁用；`profile.extensions` 在 chromium 引擎通过 `--load-extension`/`--disable-extensions-except` 仅会话内加载；`profile.userscripts` 通过 `context.add_init_script` + `@match/@exclude/@run-at` 守卫注入（GM_addStyle/GM_log/GM_info/unsafeWindow 兼容层，@require 不自动联网）；`bk plugin ecosystem` 矩阵；CLI `plugin extension/userscript/ecosystem`；MCP `browser_plugin` 新 action；marketplace 增至 30 条；单测 5 项（全量 71 passed） | ✅ Done |
 | R-54 | 插件生态 + 本地优先插件市场（Plugin ecosystem & marketplace） | `browserkit/plugins.py`：插件清单 `plugin.json`（type=script/hook/adapter/module，permissions，entry=python/exec/module，hooks）；自动适配 agent gjb `registry.json` 中 active CLI 工具为 adapter（60+ 现有生态工具/脚本，不复制代码）；`marketplace/index.json` 25 条精选社区索引 + `schema.json` + `CONTRIBUTING.md`；远程 registry JSON `registry add/update`（只拉元数据）；本地目录/zip/URL 安装（远程需 `--yes`、zip 路径穿越校验、50MB 限制、sha256 校验、默认禁用）；`bk plugin status/list/search/index/info/install/remove/enable/disable/run/new/validate/doctor/hooks/hook/registry`；MCP `browser_plugin`；daemon `after_action/on_open/on_close` hooks（默认关闭，只传安全元数据，超时 3s 不影响动作）；内置 `plugins/action-audit` 示例；`docs/PLUGINS.md`；单测 8 项（全量 66 passed） | ✅ Done |
 
+| R-56 | 统一生态管理系统（Unified ecosystem management） | `browserkit/ecosystem/manager.py` + `cli.py` + MCP `browser_manage`：统一管理 plugin（含 script/hook/adapter/builtin）、extension、userscript、site-rule；`bk manage overview/list/show/enable/disable/remove/attach/detach/health/report/disclaimer`；风险标签仅提示非沙箱；`health` score=100-15*errors-5*warnings 检查插件 doctor/本地规则/profile 挂接/feed 未同步；`report` 生成无脚本无外链无网络单文件 HTML 仪表盘；复用 `plugins.py` 引擎不建第二存储 | ✅ Done |
+| R-57 | 声明式站点适配规则 + 本地反馈优化闭环（Declarative site adaptation loop） | `browserkit/ecosystem/{common,sites,feedback}.py` + `site_rules/`：严格 schema 校验与递归禁止可执行字段；域名特异性+优先级匹配（`url_patterns` 仅匹配 URL path(+query)，通配符 `*` 不自动应用）；运行时 `apply_after_nav` 有界等待+只读 probes（eco/lite/heavy 上限）+ 自动上下文 `site_rule`；内置 starter pack 5 条 + `schema.json`；本地 journal 仅按主机名增量聚合（不含路径/查询/正文/凭据）；`bk eco propose/edit/approve/reject/publish` 提案审核；`bk eco feed add/sync --yes/rollback --yes/import/export`（远程先确认后联网、sha256 校验、同步前备份、新规则默认禁用、更新保留启用状态、回滚删除新增规则）；`bk site` 与 MCP `browser_ecosystem`；完整中英免责声明（canonical 在 `common.py`） | ✅ Done |
+| R-58 | 相似生态架构收敛与反屎山（Architecture convergence & anti-spaghetti） | 新增 `browserkit/ecosystem/` 作为统一生态层（common/sites/feedback/manager/cli）；`plugins.py` 保留为唯一插件/扩展/用户脚本引擎并作为稳定契约复用；`session.py` 仅两个薄挂点；`docs/ARCHITECTURE.md` 记录分层/依赖方向/数据流/扩展准则；`docs/ECOSYSTEM.md`、`site_rules/README.md`、`CONTRIBUTING.md` 全双语；`pyproject.toml` 加入 `browserkit.ecosystem`，`build_lite.py` 打包 `site_rules/` | ✅ Done |
+
 ## 3. Non-functional Requirements / 非功能需求
 
 - **Platform & dependencies / 平台与依赖**：Python ≥ 3.10；绿色包面向 Windows 64 位，内嵌 Python 3.12.9；核心隐私库只用标准库（Windows DPAPI 用 ctypes）。
 - **Disk policy / 磁盘策略**：开发仓与绿色包放 D 盘，避免占 C 盘；构建产物与本地数据 git-ignored。
-- **Security / 安全**：仓库不提交真实密钥/隐私库/登录态；`data/`、`config/runtime.json`、`dist/` 已忽略；临时 PAT 用后应撤销/轮换。
-- **Maintainability / 可维护性**：薄壳包装已有能力，不重复造轮子；站点无关通用能力优先，不写站点特化；错误信息自带下一步建议。
+- **Security / 安全**：仓库不提交真实密钥/隐私库/登录态；`data/`、`config/runtime.json`、`dist/` 已忽略；临时 PAT 用后应撤销/轮换。远程同步/导入必须 `--yes` 且默认禁用，sha256 校验、覆盖前备份、可回滚；站点规则纯声明式且单点校验拒绝可执行字段；反馈本地化且脱敏。
+- **Maintainability / 可维护性**：薄壳包装已有能力，不重复造轮子；站点无关通用能力优先，站点差异下沉为 `site_rules/` 声明式元数据而非硬编码脚本；生态能力统一收敛到 `browserkit/ecosystem/`，每种资产单一存储/引擎；错误信息自带下一步建议。
 - **Observability / 可观测性**：所有动作/回执/失败/拦截写本地 JSONL，便于 Agent 完成任务后复盘优化；日志脱敏永不落明文。
 - **Resource budget / 资源预算**：每种模式有明确的快照/注入/日志/netlog/嗅探上限；会话空闲自动回收。
 
@@ -130,15 +134,16 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 
 | Check / 验证 | Result / 结果 | Location / 位置 |
 |---|---|---|
-| Full unit suite / 全量单测 | 66 passed（v1.13 新增 plugins 8 项） | `tests/unit/` |
+| Full unit suite / 全量单测 | 82 passed（v1.15 新增 ecosystem 11 项） | `tests/unit/` |
+| Ecosystem unit tests / 生态单测 | 11 passed（schema 禁止可执行字段/匹配与启停/运行时等待与只读 probes/feed 确认与同步更新回滚与 sha256 篡改/非隐私增量反馈/提案审核导出导入/统一管理健康报告/MCP/CLI） | `tests/unit/test_ecosystem.py` |
 | Plugin unit tests / 插件单测 | 8 passed（生态适配/脚手架/validate/zip 穿越/registry+sha256/hooks/MCP） | `tests/unit/test_plugins.py` |
 | Preference unit tests / 偏好画像单测 | 6 passed（白名单/不泄露/衰减/CLI 信号/dry-run/MCP） | `tests/unit/test_preferences.py` |
 | Privacy unit tests / 隐私相关单测 | 18 passed（vault 9 + privacy 9） | `tests/unit/test_privacy_vault.py`、`test_privacy.py` |
 | v1.11 privacy vault E2E | 23 passed，0 泄漏 | `D:\tmp\bk_e2e\v111_e2e.py`（开发机测试资产） |
-| Lite bundle smoke / 绿色包冒烟 | `--version`=1.13.0；`privacy status`、`pref status`、`plugin status` 正常 | `dist/browserkit-lite-1.13.0.zip` |
+| Lite bundle smoke / 绿色包冒烟 | `--version`=1.15.0；`privacy status`、`pref status`、`plugin status`、`manage overview`、`site list`、`eco status` 正常 | `dist/browserkit-lite-1.15.0.zip` |
 | Version & sync / 版本与同步 | D 仓提交记录见 `git log`；真身/release 已同步 | `git log -1` |
 
 ## 6. Sources / 需求来源
 
-- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像、插件生态与市场等。
-- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)。
+- 多轮讨论记录（2026-12-21 ~ 2026-12-25）：运行模式、绿色包、环境一致性自检、信任模式、自动注入、隐私引用库、下载嗅探/格式、Scrapling、无障碍树、日志复盘、本地非隐私偏好画像、插件生态与市场、第三方 Chrome/Edge 扩展与用户脚本、统一管理/站点适配规则生态闭环/完整免责声明等。
+- 详细用法见 [`SKILL.md`](SKILL.md)、[`reference.md`](reference.md)、[`MODES.md`](MODES.md)、[`INJECTION.md`](INJECTION.md)、[`ECOSYSTEM.md`](ECOSYSTEM.md)、[`ARCHITECTURE.md`](ARCHITECTURE.md)、[`PLUGINS.md`](PLUGINS.md)。

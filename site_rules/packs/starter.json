@@ -1,0 +1,296 @@
+{
+  "schema": 1,
+  "kind": "browserkit-site-pack",
+  "id": "starter",
+  "name": "browserkit starter site adaptation pack / 起步站点适配包",
+  "version": "1.0.0",
+  "updated_at": "2026-12-25",
+  "author": "browserkit-curated",
+  "license": "declarative metadata; see disclaimer",
+  "description": "Starter declarative compatibility rules: bounded waits, workflow hints, polite pacing caps and read-only probes. No bypass logic; for authorized access only.",
+  "disclaimer": "免责声明：browserkit 站点适配规则（Site Adaptation Rules）是本地优先的声明式兼容配置，仅用于用户本人拥有或已获得明确授权的站点访问、可访问性适配与自动化测试。规则只提供等待选择器、页面就绪提示、流程建议、节奏上限与只读探测提示，不包含、不提供也不得用于绕过登录认证、访问控制、付费墙、验证码、反滥用/风控机制或限流；不得用于批量注册、撞库、抢购、刷量、抓取个人隐私、规避版权保护或任何违反适用法律、网站服务条款与 robots 约定的行为。社区规则属于第三方数据，仅经结构校验，不构成安全、法律或可用性担保；使用前请自行审阅，远程同步需显式确认，远程规则默认禁用。站点选择器与页面结构随时可能变化，规则可能过期或产生误操作，请先在测试账号与测试环境验证。反馈与统计默认只保存在本机，不自动上传、不包含 URL 路径/查询串/页面正文/凭据；用户主动导出或分享规则即表示其确认内容不含隐私、凭据或受版权保护的素材。使用本工具即表示您理解并自行承担全部责任。\n\nDISCLAIMER: browserkit Site Adaptation Rules are local-first, declarative compatibility metadata intended only for sites you own or are explicitly authorized to access, for accessibility adaptation and authorized automation testing. Rules only describe wait selectors, readiness hints, workflow suggestions, polite pacing caps and read-only probe hints. They do NOT include or enable bypassing authentication, access controls, paywalls, CAPTCHAs, anti-abuse/risk-control systems or rate limits; they must not be used for mass registration, credential stuffing, scalping, engagement manipulation, harvesting personal data, circumventing copyright protection, or any activity that violates applicable law, site terms of service or robots directives. Community rules are third-party data validated for structure only and come with no security, legal or availability warranty; review them before use. Remote sync requires explicit confirmation and remote rules are disabled by default. Selectors and page layouts change frequently; rules may become stale or cause mis-clicks; verify in a test account first. Feedback and statistics stay local by default, are never uploaded automatically and exclude URL paths/queries, page text and credentials. By using this software you accept full responsibility for your own use.",
+  "rules": [
+    {
+      "schema": 1,
+      "id": "generic-web",
+      "name": "Generic web workflow baseline / 通用网页流程基线",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "author": "browserkit-curated",
+      "description": "Wildcard fallback with guidance only: polite pacing and a standard snapshot->extract workflow. Not applied automatically; specific rules take precedence.",
+      "domains": [
+        "*"
+      ],
+      "category": "generic",
+      "priority": -50,
+      "tags": [
+        "generic",
+        "workflow"
+      ],
+      "wait": {
+        "ready_selectors": [
+          "main",
+          "article",
+          "[role=main]",
+          "body"
+        ],
+        "wait_until": "domcontentloaded",
+        "settle_ms": 120,
+        "timeout_ms": 2500
+      },
+      "workflow": {
+        "steps": [
+          "先 snapshot 获取 refs 与正文，再决定点击/提取。",
+          "优先用 ref 或 role=/text= 定位，避免依赖易碎的长 CSS。",
+          "需要提取结构化内容时用 bk extract；下载用 bk download。"
+        ],
+        "pagination": "根据页面实际控件选择 next_button / load_more / infinite_scroll",
+        "download_hint": "优先使用 bk download / tbx 下载本地允许保存的内容；遵守站点条款与版权要求。"
+      },
+      "pacing": {
+        "min_interval_ms": 500,
+        "scroll_steps": 4
+      },
+      "guidance": {
+        "notes": "通用兜底规则：只提供流程建议与节奏提示；不是绕过访问控制的配置。"
+      }
+    },
+    {
+      "schema": 1,
+      "id": "generic-docs",
+      "name": "Documentation sites / 文档站阅读流程",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "author": "browserkit-curated",
+      "description": "Safe defaults for documentation platforms: wait for main article and extract main content.",
+      "domains": [
+        "*.readthedocs.io",
+        "*.readthedocs.org",
+        "*.gitbook.io"
+      ],
+      "category": "docs",
+      "priority": 10,
+      "tags": [
+        "docs",
+        "extract"
+      ],
+      "wait": {
+        "ready_selectors": [
+          "main",
+          "article",
+          "[role=main]",
+          "body"
+        ],
+        "wait_until": "domcontentloaded",
+        "settle_ms": 200,
+        "timeout_ms": 5000
+      },
+      "workflow": {
+        "steps": [
+          "等 main/article 就绪后先 snapshot。",
+          "正文提取用 css=main 或 css=article；找不到时用 bk extract --text 或 --similar。"
+        ],
+        "selectors": {
+          "content": "main, article, [role=main]"
+        },
+        "pagination": "文档站通常为静态侧栏链接，优先 click 链接后重新 snapshot",
+        "extraction_hint": "bk extract --css 'main, article' 或 --similar 适配改版"
+      },
+      "pacing": {
+        "min_interval_ms": 800,
+        "scroll_steps": 3
+      },
+      "guidance": {
+        "notes": "只读文档页面适配；遵守站点条款与 robots。"
+      }
+    },
+    {
+      "schema": 1,
+      "id": "wikipedia-org",
+      "name": "Wikipedia articles / 维基百科条目",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "author": "browserkit-curated",
+      "description": "Read-only article extraction hints for Wikipedia.",
+      "domains": [
+        "wikipedia.org",
+        "*.wikipedia.org"
+      ],
+      "category": "docs",
+      "priority": 20,
+      "tags": [
+        "wiki",
+        "extract"
+      ],
+      "wait": {
+        "ready_selectors": [
+          "#mw-content-text",
+          "main",
+          "body"
+        ],
+        "wait_until": "domcontentloaded",
+        "settle_ms": 150,
+        "timeout_ms": 5000
+      },
+      "workflow": {
+        "steps": [
+          "先 snapshot 读取条目；正文提取用 #mw-content-text。",
+          "引用与脚注较多时用 bk extract --css '#mw-content-text' 并限制数量。"
+        ],
+        "selectors": {
+          "content": "#mw-content-text",
+          "title": "#firstHeading"
+        },
+        "extraction_hint": "bk extract --css '#mw-content-text'",
+        "notes": "维基媒体内容受 CC 许可约束，转载请保留署名与许可信息。"
+      },
+      "pacing": {
+        "min_interval_ms": 600,
+        "scroll_steps": 4
+      },
+      "guidance": {
+        "notes": "只读条目适配；批量访问请使用官方 API 并遵守速率要求。"
+      }
+    },
+    {
+      "schema": 1,
+      "id": "github-com",
+      "name": "GitHub repository pages / GitHub 仓库页面",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "author": "browserkit-curated",
+      "description": "Wait for main content on GitHub and prefer semantic refs; no authentication bypass.",
+      "domains": [
+        "github.com",
+        "*.github.com"
+      ],
+      "category": "developer",
+      "priority": 20,
+      "tags": [
+        "github",
+        "developer"
+      ],
+      "wait": {
+        "ready_selectors": [
+          "main",
+          "#js-repo-pjax-container",
+          "body"
+        ],
+        "wait_until": "domcontentloaded",
+        "settle_ms": 200,
+        "timeout_ms": 6000
+      },
+      "workflow": {
+        "steps": [
+          "页面为动态渲染：等 main 就绪后 snapshot，再操作 refs。",
+          "代码/文件列表优先用链接文本或 role=link 定位；下载原始文件遵守仓库许可证。"
+        ],
+        "selectors": {
+          "content": "main",
+          "repo_container": "#js-repo-pjax-container"
+        },
+        "pagination": "列表/Issue 分页通常为链接或按钮，操作后重新 snapshot",
+        "extraction_hint": "bk extract --css 'main'"
+      },
+      "pacing": {
+        "min_interval_ms": 1000,
+        "scroll_steps": 4
+      },
+      "probes": [
+        {
+          "id": "gh-rate-limit",
+          "kind": "rate_limit",
+          "text_patterns": [
+            "rate limit exceeded",
+            "too many requests"
+          ],
+          "hint": "页面提示速率限制：停止重试并等待冷却/降低频率；不要尝试绕过限制。",
+          "severity": "warn"
+        },
+        {
+          "id": "gh-signin",
+          "kind": "login_wall",
+          "selectors": [
+            "form[action='/session']",
+            "input[name='login']"
+          ],
+          "hint": "出现登录表单：若任务需要登录，请由用户本人完成或导入其已授权登录态。",
+          "severity": "info"
+        }
+      ],
+      "guidance": {
+        "notes": "仅用于已授权访问；遵守 GitHub 服务条款与 API 速率限制。"
+      }
+    },
+    {
+      "schema": 1,
+      "id": "example-docs-demo",
+      "name": "Example docs demo / 示例文档站",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "author": "browserkit-curated",
+      "description": "Demonstration rule for example.com/docs: bounded wait, cookie consent probe and workflow hints.",
+      "domains": [
+        "example.com",
+        "*.example.com"
+      ],
+      "url_patterns": [
+        "/docs",
+        "/documentation"
+      ],
+      "category": "docs",
+      "priority": 30,
+      "tags": [
+        "demo",
+        "docs"
+      ],
+      "wait": {
+        "ready_selectors": [
+          "main",
+          "article",
+          "[role=main]",
+          "body"
+        ],
+        "wait_until": "domcontentloaded",
+        "settle_ms": 150,
+        "timeout_ms": 4000
+      },
+      "workflow": {
+        "steps": [
+          "先 snapshot；正文提取用 main/article 或 bk extract --css 'main, article'。",
+          "遇到 Cookie 横幅可按 probes 提示先用 snapshot 找到按钮再点击接受/拒绝。"
+        ],
+        "selectors": {
+          "content": "main, article, [role=main]"
+        },
+        "pagination": "静态文档链接，click 后重新 snapshot",
+        "extraction_hint": "bk extract --css 'main, article'"
+      },
+      "pacing": {
+        "min_interval_ms": 500,
+        "scroll_steps": 3
+      },
+      "probes": [
+        {
+          "id": "cookie-banner",
+          "kind": "consent",
+          "selectors": [
+            "#cookie-banner",
+            ".cookie-banner",
+            "[aria-label*='cookie' i]",
+            "[id*='cookie-consent' i]"
+          ],
+          "text_patterns": [
+            "we use cookies",
+            "使用 cookie"
+          ],
+          "hint": "检测到常见 Cookie 同意横幅：用 snapshot 定位按钮后由策略决定接受/拒绝；不会自动点击。",
+          "severity": "info"
+        }
+      ],
+      "guidance": {
+        "notes": "示例规则：仅用于 example.com 的界面兼容演示，不包含任何绕过或反检测逻辑。"
+      }
+    }
+  ]
+}

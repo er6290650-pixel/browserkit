@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import adaptive, axtree, fingerprint, humanize, modes, paths, plugins, privacy, runtime, state, ui
+from .ecosystem import sites as site_rules
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
 from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
@@ -360,6 +361,9 @@ class Session:
         self.userscripts_info = []
         self.userscript_warnings = []
         self.ecosystem_warnings = []
+        # v1.15：最近一次导航命中的声明式站点适配规则（用于自动上下文）
+        self.last_site_rule = None
+        self._site_rule_url = ""
         # 快照 ref -> 所在 Frame（支持 iframe 内元素直接按 ref 操作）
         self._ref_map = {}
         # 事件监听
@@ -581,6 +585,22 @@ class Session:
             dd = self.downloads_digest()
             if dd:
                 out["downloads_digest"] = dd
+        except Exception:
+            pass
+        try:
+            # v1.15：站点适配规则自动注入（仅启用的具体域名规则；含等待结果与流程提示）
+            applied = None
+            if getattr(self, "last_site_rule", None) and getattr(self, "_site_rule_url", ""):
+                try:
+                    cur_host = (urlsplit(cur_url).hostname or "").lower().removeprefix("www.")
+                    prev_host = (urlsplit(self._site_rule_url).hostname or "").lower().removeprefix("www.")
+                    if cur_host and cur_url and cur_host == prev_host:
+                        applied = self.last_site_rule
+                except Exception:
+                    applied = None
+            sr = site_rules.site_context(cur_url, mode=self.runtime_mode, applied=applied)
+            if sr:
+                out["site_rule"] = sr
         except Exception:
             pass
         try:
@@ -1208,8 +1228,17 @@ class Session:
         return await self._finalize_nav(res, challenge_wait)
 
     async def _finalize_nav(self, res, challenge_wait=12.0):
-        """导航收尾（v1.6.3）：先做访问挑战页等待（core），再挂验证码告警/自动处理（captcha_alert）。"""
+        """导航收尾（v1.6.3）：先做访问挑战页等待（core），再应用站点适配规则，最后挂验证码告警。"""
         res = await self._finalize_nav_core(res, challenge_wait)
+        # v1.15：站点适配规则（声明式，有界等待 + settle + 只读 probes；失败绝不影响导航）
+        try:
+            sr = await site_rules.apply_after_nav(self, self.page.url)
+            if sr:
+                self.last_site_rule = sr
+                self._site_rule_url = self.page.url
+                res["site_rule"] = sr
+        except Exception as e:  # noqa: BLE001
+            self.ecosystem_warnings.append(f"站点规则应用失败: {type(e).__name__}: {e}")
         return await self._attach_captcha_alert(res)
 
     async def _finalize_nav_core(self, res, challenge_wait=12.0):

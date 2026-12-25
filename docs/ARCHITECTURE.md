@@ -1,0 +1,179 @@
+# browserkit Architecture / 架构说明（v1.15）
+
+> 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
+>
+> Goal: keep browserkit understandable and maintainable as capabilities grow by enforcing single responsibilities, one-way dependencies, and single sources of truth.
+
+---
+
+## 1. Layered view / 分层视图
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│ Entry layer / 入口层                                                        │
+│  cli.py (bk ...)     mcp_server.py (MCP tools / stdio)    daemon.py HTTP     │
+└───────────────┬──────────────────┬─────────────────────────────┬───────────┘
+                │ thin dispatch    │ thin adapters               │
+┌───────────────▼──────────────────▼─────────────────────────────▼───────────┐
+│ Orchestration / 编排层                                                      │
+│  session.py (browser session, navigation, auto-context, after-nav hooks)   │
+│  ecosystems adapters: ecosystem/cli.py, ecosystem/manager.py facade        │
+└───────┬──────────────────────┬───────────────────────┬──────────────────────┘
+        │                      │                       │
+┌───────▼──────────┐  ┌────────▼──────────┐  ┌─────────▼─────────────────────┐
+│ Plugin engine    │  │ Ecosystem layer   │  │ Local learning & privacy       │
+│  plugins.py      │  │  ecosystem/       │  │  journal.py  preferences.py    │
+│  (v1.13/1.14)    │  │  common/sites/    │  │  privacy_vault.py  trust.py    │
+│  plugin+ext+     │  │  feedback/manager │  │  (v1.10–1.12)                  │
+│  userscript+     │  │  cli.py           │  │                                │
+│  marketplace+    │  └────────┬──────────┘  └────────────────────────────────┘
+│  hooks           │           │
+└───────┬──────────┘           │
+        │                      │
+┌───────▼──────────────────────▼─────────────────────────────────────────────┐
+│ Foundation / 基础层                                                         │
+│  engines.py (Camoufox/Patchright)  paths.py  config.py  modes.py            │
+│  axtree.py  adaptive.py  captcha.py  downloader.py  media_sniff.py          │
+│  humanize / agent/  ...                                                     │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+Dependency direction / 依赖方向：**Entry → Orchestration → Domain engines (plugins / ecosystem / journal / preferences) → Foundation**. Lower layers never import upper layers. `ecosystem/*` imports `plugins`, `journal`, `paths`; `plugins` does not import `ecosystem`. `session.py` imports `ecosystem.sites` for runtime hooks (one-way).
+
+---
+
+## 2. Module map / 模块地图
+
+### 2.1 Core package (`browserkit/`)
+
+| Module | Responsibility | Notes / Boundaries |
+|---|---|---|
+| `cli.py` | argparse for all `bk` commands, local command log writer, dispatch | Only registers/dispatches; `manage/hub/eco/ecosystem/site` delegate to `ecosystem.cli`. |
+| `mcp_server.py` | MCP JSON-RPC stdio server, tool schemas + `call_tool` dispatch | `browser_manage` / `browser_ecosystem` call `ecosystem.*`; no business logic in schema handlers. |
+| `daemon.py` | background HTTP daemon, session lifecycle | Unchanged by v1.15 except logging/previous integrations. |
+| `session.py` | Playwright session abstraction: navigation, snapshot/actions, auto context, downloads/media/network, adaptive/ax, site-rule hook | `_finalize_nav` calls `ecosystem.sites.apply_after_nav`; `context_summary` adds static `site_rule` context. Failures are non-fatal. |
+| `plugins.py` | **Single engine** for plugins (script/hook/adapter/builtin), Chrome/Edge extensions (MV2/MV3), user scripts (`.user.js`, minimal GM layer), marketplace index, registry aggregation, hook bus | v1.13/v1.14 engine retained as-is; v1.15 consumes it via `ecosystem.manager`. |
+| `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation reads it incrementally. |
+| `preferences.py` | Local non-private behavior profile (`pref`) | Independent from feedback; both use non-private signals but different purposes (auto runtime mode vs site rules). |
+| `privacy_vault.py`, `trust.py`, `private_refs` | Trust mode (default off) privacy vault + salted hashes + runtime placeholder substitution | v1.10/v1.11; unchanged. |
+| `engines.py`, `modes.py`, `axtree.py`, `adaptive.py`, `captcha.py`, `downloader.py`, `media_sniff.py`, `down` tools | Foundation capabilities | Exposed through session/CLI; ecosystem must not duplicate them. |
+
+### 2.2 Ecosystem layer (`browserkit/ecosystem/`, v1.15)
+
+```text
+browserkit/ecosystem/
+├── __init__.py     facade exports (DISCLAIMER, disclaimer, common/sites/feedback/manager)
+├── common.py       shared primitives: eco_home paths, atomic JSON, canonical JSON, sha256,
+│                   safe local/http(s)/file fetch (2MB cap), domain normalization/matching,
+│                   domain specificity, url_patterns (path-only regex), deep_merge/deep_set,
+│                   slug/clean_text/hostname_of, canonical bilingual DISCLAIMER_*.
+├── sites.py        DECLARATIVE SITE RULES engine:
+│                   schema validation + forbidden exec keys + selector checks,
+│                   builtin pack loader (site_rules/index.json + packs), local install/enable/disable/remove,
+│                   backup/restore/rollback, match_site_rule(s), mode caps, site_context,
+│                   async apply_after_nav(session,url), feed add/list/remove, validate_pack,
+│                   sync_feeds (confirm-before-network, sha256, per-pack atomic install),
+│                   pack_import / pack_export, site_status.
+├── feedback.py     local non-private feedback aggregator (journal → hostname counters);
+│                   manual feedback scrub/list/summary; proposals (create/edit/inspect/list/review);
+│                   export approved proposal as pack; eco_status.
+├── manager.py      unified management view: all_items() over plugin engine + site rules;
+│                   overview/list_all/show/enable/disable/remove/attach/detach/health;
+│                   render_report() self-contained offline HTML dashboard.
+├── cli.py          argparse registration for `manage/hub`, `eco/ecosystem`, `site` + dispatch.
+└── (future)        new ecosystem capabilities go here as modules and are routed through
+                    cli.py + mcp_server.py without adding parallel storage engines.
+```
+
+### 2.3 Top-level data & community assets
+
+| Path | Kind | Role |
+|---|---|---|
+| `site_rules/index.json`, `site_rules/packs/starter.json` | Repo-builtin community feed/pack | Offline starter rules; sha256 verified when synced/validated. |
+| `site_rules/schema.json` | JSON Schema | Declarative rule contract (strict, no executable fields). |
+| `site_rules/README.md`, `CONTRIBUTING.md` | Docs | Usage + contribution/review rubric + disclaimer. |
+| `marketplace/` | Curated plugin marketplace index | v1.13/v1.14 plugin ecosystem (unchanged). |
+| `plugins/action-audit/` | Builtin hook plugin example | Shown in `bk manage` (hook type normalized to `plugin`). |
+| `docs/ECOSYSTEM.md` | Bilingual manual | Commands, schema, workflow, security boundaries, full disclaimer. |
+| `data/ecosystem/` (runtime, gitignored) | User state | site rules local dir/state, feedback, proposals, backups, feeds cache, reports. |
+
+---
+
+## 3. Why this is not a second spaghetti layer / 为什么不是第二套屎山
+
+**Before v1.15（v1.14）**：插件/扩展/用户脚本引擎集中在 `plugins.py`；管理入口分散在 `bk plugin ...` 的 status/list/info/doctor/extension/userscript/ecosystem 多个子命令，没有统一视图；站点适配需求若直接做，很容易出现“每个站点一个脚本/一份配置”的散乱结构。
+
+**v1.15 design choices / 收敛策略**:
+
+1. **One storage & engine per asset type**: plugins/extensions/userscripts still live in `plugins.py` stores; site rules live in `ecosystem/sites.py`; `manager.py` is a *facade* with no duplicates. 每种资产只有一套引擎和存储。
+2. **Unified facade, not unified re-implementation**: `bk manage` and `browser_manage` normalize types (`plugin` includes script/hook/adapter/builtin; `extension`; `userscript`; `site-rule`) and delegate every mutation to the owning engine (`plugins.*` or `sites.*`). 统一入口只做视图与转发。
+3. **Declarative-only site rules**: one validator gates *all* entry paths (builtin pack load, local install, proposal approve, feed sync, pack import, MCP inline install). No path bypasses `validate_site_rule`. 单点校验，所有入口复用。
+4. **One feedback loop**: journal → `feedback.collect_from_journal` → `propose` → `review_proposal` → `export_proposal` → feed `sync_feeds` → `rollback_last_sync`. Every state change is atomic JSON + optional backup. 单一闭环，无旁路写入。
+5. **Single disclaimer source**: canonical `DISCLAIMER_ZH/EN` and `prohibited` list live once in `common.py`; packs, rules, proposals, reports, MCP/CLI responses reuse it. 免责声明单一来源。
+6. **Explicit boundaries**: `plugins.py` was intentionally **not split** in v1.15 to avoid risky refactor churn across v1.14-tested extension/userscript/marketplace/hook behavior; its interface is treated as a stable engine contract, and new cross-cutting management goes into `ecosystem/`. If `plugins.py` is later decomposed (e.g. `plugins/` subpackage), the contract functions (`status/info/list_plugins/installed_plugins/extension_*/userscript_*/doctor/overview/...`) must remain stable and `ecosystem.manager` should continue to call them. 不在本轮高风险拆旧引擎；通过稳定契约复用，后续拆分保持接口即可。
+7. **Runtime integration is thin & fail-safe**: only two touch points in `session.py` (`_finalize_nav` async hook + `context_summary` static context); rule errors never break navigation; context refresh performs no page I/O. 运行时只有两个薄挂点，失败不影响主流程。
+
+---
+
+## 4. Key flows / 关键数据流
+
+### 4.1 Unified management
+
+```text
+bk manage list/show/enable/... (or MCP browser_manage)
+  → ecosystem.manager
+      → sites.inspect_site_rule(id)?  → sites.{enable,disable,remove}_rule
+      → else plugins.info/...           → plugins.{enable_plugin,...}
+  → manager.health/render_report: reads plugins.doctor(), sites local rules, profile config, feeds
+```
+
+### 4.2 Site rule runtime application
+
+```text
+session._finalize_nav(url)
+  → sites.apply_after_nav(session, url)
+      match_site_rule(url) [enabled only, wildcard * never auto]
+      bounded wait_for_load_state / wait_for_selector + settle (mode caps)
+      read-only page.evaluate(probes)
+      return compact info (wait/applied/matched_probes/hints/pacing/disclaimer)
+  → navigation result gets "site_rule"; session.last_site_rule cached (host-scoped)
+  → session.context_summary(url, ...) calls sites.site_context(url, mode, applied=last_site_rule)
+```
+
+### 4.3 Feedback → proposal → publish → sync/rollback
+
+```text
+local journal (journal.py)
+  → feedback.collect_from_journal(days, dry_run)
+      aggregate per hostname only; state last_collect.last_ts (incremental)
+  → feedback.propose(site, sets/patch) → validate → proposals/<pid>.json
+  → feedback.review_proposal(approve=True) → sites.install_site_rule(enabled=True, source="proposal", force=True)
+  → feedback.export_proposal(pid, out) → browserkit-site-pack JSON (approved only)
+  → [community feed index.json + packs/ + sha256]
+  → sites.sync_feeds(yes=True) → confirm guard → fetch verify sha256 → validate pack
+      → backup pre-sync (rules + pack metadata) → install rules (preserve enabled; new disabled)
+      → state.last_sync = backup_dir
+  → sites.rollback_last_sync(yes=True) → restore rules/pack metadata/state; remove newly added
+```
+
+---
+
+## 5. Extension rules for future contributors / 后续扩展准则
+
+- Put new ecosystem features in `browserkit/ecosystem/<topic>.py`; export through `ecosystem/cli.py` and `mcp_server.py`; update `docs/ECOSYSTEM.md` + `tests/unit/test_ecosystem.py`.
+- Reuse `common.py` primitives (paths, atomic writes, fetch guard, domain matching, disclaimer) instead of copying helpers.
+- Reuse `plugins.py` for anything plugin/extension/userscript; do not create another plugin store.
+- Any new persisted setting goes into `common.py` path helpers + `.gitignore`-safe `data/ecosystem/...`; never write runtime data into repo source dirs.
+- Any new rule field requires: validator allowlist + `site_rules/schema.json` + docs + tests for reject/accept; never add code/eval/exec-like fields.
+- Remote-capable operations must default to no network unless explicit `yes`/`--yes`; validate checksum when provided; backup before overwrite; keep rollback path.
+- Keep CLI/MCP responses JSON-serializable with `ok`, `code` on errors, actionable `hint`, and compact disclaimer when relevant.
+- Keep all new user-facing docs bilingual (Chinese + English) and update the canonical disclaimer only in `common.py` (single source).
+
+---
+
+## 6. Known boundaries / 已知边界（v1.15）
+
+- `plugins.py` remains a monolith by design for compatibility; only ecosystem-layer convergence is done in v1.15.
+- Site-rule runtime waits/probes depend on Playwright page methods; unit tests use fakes; no live Chromium E2E for site rules in v1.15 (same caveat as v1.14 extension GUI E2E).
+- Builtin `site_rules/` is copied into the portable lite bundle by `scripts/build_lite.py`; pip-installed wheels without the top-level `site_rules/` directory will simply have no builtin rules (local/feed rules still work) — use the lite bundle or repo checkout for builtin starter rules.
+- Site rules intentionally do **not** include any bypass/anti-detection capability; requests for CAPTCHA/login/rate-limit bypass are out of scope and rejected by validator/policy.

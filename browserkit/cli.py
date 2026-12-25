@@ -405,6 +405,10 @@ def build_parser():
     qq.add_argument("id"); qq.add_argument("-p", "--profile", default="default")
     pls.add_parser("ecosystem", help="外部生态适配矩阵（能接什么、怎么接、已知边界）")
 
+    # v1.15：统一管理系统 / 生态优化闭环 / 站点适配规则（解析与分发逻辑在 ecosystem/cli.py）
+    from .ecosystem.cli import register as _register_ecosystem_cli
+    _register_ecosystem_cli(sub)
+
     fp = sub.add_parser("fingerprint", aliases=["fp"], help="环境一致性自检：webdriver/UA/platform/locale/时区/Client Hints/WebGL")
     fps = fp.add_subparsers(dest="fp_cmd")
     _add_profile_opt(fps.add_parser("check", help="检查已打开会话的页面真实信号（默认）"))
@@ -828,7 +832,8 @@ def main(argv=None):
     global _CLI_LOG_CTX, _CLI_LOGGED
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
-    if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace"):
+    if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace",
+                   "manage", "hub", "eco", "ecosystem", "site"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -1005,6 +1010,14 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "PLUGIN_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk plugin status / doctor 排查；详见 docs/PLUGINS.md"}, 1)
+        if cmd in ("manage", "hub", "eco", "ecosystem", "site"):
+            try:
+                from .ecosystem.cli import dispatch as _ecosystem_dispatch
+                res = _ecosystem_dispatch(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "ECOSYSTEM_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk manage overview / bk eco status / bk site list 排查；详见 docs/ECOSYSTEM.md"}, 1)
         if cmd in ("fingerprint", "fp"):
             # 需要已打开会话；daemon 自动拉起/返回 NOT_OPEN 提示
             res = client.api_action(p, "fingerprint")

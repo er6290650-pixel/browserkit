@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/er6290650-pixel/browserkit/site_rules/schema.json",
+  "title": "browserkit Declarative Site Adaptation Rule",
+  "description": "Declarative-only metadata for UI compatibility and authorized automation workflow hints. Rules must NOT contain executable fields (script/eval/inject/command/...). They must never be used to bypass login, paywalls, access controls, CAPTCHA, anti-abuse/risk-control systems or rate limits. See docs/ECOSYSTEM.md for the complete bilingual disclaimer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "domains"],
+  "properties": {
+    "schema": {"type": "integer", "const": 1},
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+      "description": "Unique rule id, e.g. example-docs-demo"
+    },
+    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "version": {"type": "string", "pattern": "^\\d+(\\.\\d+){0,3}([-+][A-Za-z0-9.-]+)?$", "description": "Semver-like version, e.g. 1.0.0"},
+    "updated_at": {"type": "string", "description": "Update date, e.g. 2026-12-25"},
+    "author": {"type": "string"},
+    "license": {"type": "string"},
+    "description": {"type": "string", "maxLength": 800},
+    "domains": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {"type": "string", "minLength": 1, "maxLength": 253},
+      "description": "Hostname patterns: exact host, *.suffix wildcard, or '*' generic fallback (guidance-only; never auto-applied at runtime)."
+    },
+    "url_patterns": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {"type": "string", "maxLength": 200},
+      "description": "Optional regexes matched against URL path(+query). Patterns starting with http:// or https:// match the full URL. Hostnames are never matched by path patterns."
+    },
+    "category": {"type": "string"},
+    "tags": {"type": "array", "maxItems": 15, "items": {"type": "string", "maxLength": 32}},
+    "priority": {"type": "integer", "minimum": -100, "maximum": 100},
+    "min_bk_version": {"type": "string", "pattern": "^\\d+(\\.\\d+){0,3}([-+][A-Za-z0-9.-]+)?$"},
+    "wait": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ready_selectors": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {"type": "string", "minLength": 1, "maxLength": 200}
+        },
+        "wait_until": {"type": "string", "enum": ["domcontentloaded", "load", "networkidle"]},
+        "settle_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 60000}
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {"type": "string", "minLength": 1, "maxLength": 300}
+        },
+        "selectors": {
+          "type": "object",
+          "maxProperties": 20,
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 200},
+          "propertyNames": {"type": "string", "maxLength": 48}
+        },
+        "pagination": {"type": "string", "maxLength": 500},
+        "download_hint": {"type": "string", "maxLength": 500},
+        "extraction_hint": {"type": "string", "maxLength": 500},
+        "notes": {"type": "string", "maxLength": 500}
+      }
+    },
+    "probes": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Read-only hints. Probes only report selector/text matches and never click, type, submit or solve anything.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 48},
+          "kind": {
+            "type": "string",
+            "enum": ["challenge", "login_wall", "consent", "region_block", "empty_state", "rate_limit", "ready", "custom"]
+          },
+          "selectors": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {"type": "string", "minLength": 1, "maxLength": 200}
+          },
+          "text_patterns": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {"type": "string", "minLength": 1, "maxLength": 120}
+          },
+          "hint": {"type": "string", "maxLength": 400},
+          "severity": {"type": "string", "enum": ["info", "warn", "error"]}
+        }
+      }
+    },
+    "pacing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Polite pacing caps (hints; never a bypass of site rate limits).",
+      "properties": {
+        "min_interval_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+        "scroll_steps": {"type": "integer", "minimum": 1, "maximum": 50}
+      }
+    },
+    "guidance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "notes": {"type": "string", "maxLength": 800},
+        "recommended_next": {
+          "oneOf": [
+            {"type": "string"},
+            {"type": "object"}
+          ]
+        },
+        "prefer_tools": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {"type": "string", "maxLength": 80}
+        }
+      }
+    },
+    "disclaimer": {"type": "string", "maxLength": 4000},
+    "notes": {"type": "string"},
+    "pack_id": {"type": "string"},
+    "source": {"type": "string"}
+  },
+  "$comment": "Forbidden executable keys rejected anywhere in the rule tree by browserkit's validator: script, scripts, js, javascript, init_script, init_scripts, inject, inject_script, eval, code, exec, command, shell, entry, require, resource, userscript, extension, html, css_js. Selectors containing javascript:, <script, </script or expression( are rejected."
+}

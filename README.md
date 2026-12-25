@@ -6,8 +6,8 @@
 One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
 一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像与插件生态/插件市场。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.14.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场，以及 v1.15 统一生态管理与声明式站点适配规则闭环。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
+> **Version 版本：v1.15.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 
 ![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
 
@@ -36,6 +36,8 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Local preference profile / 本地偏好画像 (v1.12) | `bk pref status/show/learn/apply/export/reset`；离线学习本地日志中的非隐私使用信号（动作/引擎/模式/下载类型/时段），输出可解释建议与免责声明；MCP `browser_preferences` |
 | Plugin ecosystem & marketplace / 插件生态与市场 (v1.14) | `bk plugin search/install/enable/disable/run/new/validate/hooks/registry ...`；自动适配 agent gjb 60+ 现有工具/脚本、精选 30 条社区索引、JSON registry 聚合；MCP `browser_plugin` |
 | Third-party browser ecosystem / 第三方浏览器生态 (v1.14) | 适配 Chrome/Edge 扩展（MV2/MV3 本地目录/zip/crx/本机已装 `chrome:<extid>`，chromium profile 会话内 `--load-extension` 加载）与 Tampermonkey/Greasemonkey `.user.js`（`add_init_script` + @match/@run-at 守卫）；`bk plugin extension/userscript/ecosystem`；MCP `browser_plugin` 对应 action |
+| Unified ecosystem management / 统一生态管理 (v1.15) | `bk manage overview/list/show/enable/disable/remove/attach/health/report` + MCP `browser_manage`：一个入口统一管理插件/Chrome·Edge 扩展/用户脚本/声明式站点规则；离线单文件 HTML 仪表盘；风险标签仅提示非沙箱 |
+| Site adaptation loop / 站点适配闭环 (v1.15) | `bk site` + `bk eco` + MCP `browser_ecosystem`：本地非隐私反馈（仅主机名计数）→ 站点规则提案 → 审核 → 本地启用 → 导出/投稿 → 社区 feed `sync --yes` 一键更新（sha256 校验/默认禁用/备份/回滚）；全链路双语免责声明，纯声明式规则禁止绕过登录/验证码/访问控制/风控/限流 |
 
 ## Quick start / 快速开始
 
@@ -64,7 +66,7 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.13.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.15.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
@@ -137,6 +139,44 @@ bk plugin registry add <community-index.json-url> && bk plugin registry update
 
 See [`docs/PLUGINS.md`](docs/PLUGINS.md) and [`marketplace/README.md`](marketplace/README.md)（完整双语手册与投稿规范）.
 
+### Unified ecosystem management & site adaptation loop / 统一生态管理与站点适配闭环 (v1.15)
+
+v1.15 consolidates plugin/extension/userscript management and adds a **local-first, declarative site adaptation loop** under `browserkit/ecosystem/`. One management surface, one storage engine per asset type, one feedback loop, one canonical bilingual disclaimer — no scattered per-site scripts or duplicate stores.
+
+v1.15 将插件/扩展/用户脚本管理与站点适配收敛到 `browserkit/ecosystem/`：一个管理入口、每种资产一套存储引擎、一条本地反馈闭环、一份权威中英免责声明，避免每个站点各自造脚本/造轮子。
+
+```bash
+# Unified management / 统一管理
+bk manage overview                         # counts, health score, policy, disclaimer
+bk manage list --type site                 # plugin | extension | userscript | site | all
+bk manage show <id>                        # details + risk hint + engine/source
+bk manage health                           # score = 100 - 15*errors - 5*warnings
+bk manage report --out manage.html         # self-contained offline HTML dashboard
+bk manage disclaimer                       # full bilingual disclaimer
+
+# Declarative site rules / 声明式站点规则
+bk site list && bk site show github-com    # builtin starter pack + local/feed rules
+bk site match https://github.com/a/b       # preview matching rule + specificity
+bk site validate rule.json                 # rejects script/eval/inject/command etc.
+bk site install rule.json [--enable]       # local rules disabled by default
+bk site enable <id> | disable <id> | remove <id> --yes
+
+# Local non-private feedback -> proposal -> review -> publish / 本地反馈闭环
+bk eco feedback collect                    # aggregate local journal by hostname only
+bk eco propose --site docs.example.com --set wait.settle_ms=200
+bk eco edit <pid> --set 'workflow.steps=["等待 main 后 snapshot"]'
+bk eco approve <pid>                       # re-validates, installs + enables locally
+bk eco publish <pid> --out pack.json       # approved proposals export as community pack
+
+# Community feed: explicit confirmation, sha256, backup, rollback / 社区 feed 一键更新
+bk eco feed add <index.json path-or-URL>
+bk eco sync --yes                          # new/remote rules disabled unless --enable
+bk eco sync --yes --enable                # force-enable pulled rules
+bk eco rollback --yes                      # undo last sync from pre-sync backup
+```
+
+**Compliance boundary / 合规边界**: site rules are pure JSON metadata (wait selectors, workflow hints, pacing caps, read-only probes). They are **not** executable and never bypass login, CAPTCHA, access controls, paywalls, anti-abuse/risk-control systems or rate limits. Remote feeds require explicit `--yes`, rules default disabled, sha256 verified, backed up, and rollback-able; feedback stays local and excludes URL paths/queries, page text and credentials. 完整中英免责声明、schema、投稿规范与安全边界见 [`docs/ECOSYSTEM.md`](docs/ECOSYSTEM.md)、[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`site_rules/CONTRIBUTING.md`](site_rules/CONTRIBUTING.md)。
+
 ### Runtime modes & portable bundle / 运行模式与绿色包 (v1.9)
 
 ```bash
@@ -160,6 +200,7 @@ See [`docs/MODES.md`](docs/MODES.md) for the full mode matrix and design notes�
 - **Trust & privacy / 信任与隐私** `trust / privacy`
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
 - **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
+- **Ecosystem management & site rules / 统一生态管理与站点规则 (v1.15)** `manage` (`overview / list / show / enable / disable / remove / attach / detach / health / report / disclaimer`) · `eco` (`status / feed / sync / rollback / import / export / feedback / propose / proposals / approve / reject / publish`) · `site` (`list / show / match / enable / disable / remove / validate / install / status / disclaimer`)
 - **Modes & tooling / 模式与工具** `mode / fetch / extract / adapt / logs`
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
@@ -204,6 +245,10 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_PLUGIN_DIR` | `data/plugins` | installed/local plugin directory / 本地插件安装目录 |
 | `BK_PLUGIN_CONFIG` | `config/plugins.json` | plugin config (disabled list, registries, hooks_auto) / 插件配置 |
 | `BK_TOOLKIT_ROOT` | auto-detected | agent gjb toolkit root containing `registry.json` / 现有生态根目录 |
+| `BK_ECO_HOME` | `data/ecosystem` | unified ecosystem state root (site rules, feedback, proposals, backups, feed cache, reports) / 生态状态根目录 |
+| `BK_SITE_RULES_DIR` | `<BK_ECO_HOME>/site_rules` | local site rules directory / 本地站点规则目录 |
+| `BK_BUILTIN_SITE_RULES` | `<repo>/site_rules` | builtin starter site pack directory / 内置起步站点规则目录 |
+| `BK_JOURNAL_DIR` | `<data>/logs` | local full logs consumed by `bk eco feedback collect` / 本地全量日志目录 |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
@@ -211,10 +256,12 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 
 ```
 browserkit/      core package / 核心包: cli, daemon, session, engines, captcha, downloader, privacy_vault, preferences, plugins, journal, modes, axtree, adaptive, agent/
+browserkit/ecosystem/  unified ecosystem layer (v1.15): common, sites, feedback, manager, cli — site rules + feedback loop + management facade
 plugins/         builtin plugin examples / 内置插件示例 (action-audit hook)
 marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范
+site_rules/      builtin declarative site adaptation pack, schema, README, CONTRIBUTING / 内置声明式站点规则包与投稿规范
 proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
-docs/            SKILL.md, REQUIREMENTS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
+docs/            SKILL.md, REQUIREMENTS.md, ECOSYSTEM.md, ARCHITECTURE.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
 tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)
 tools/           bootstrap_fpgen.py, fix_fpgen_model.py
 scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
@@ -224,11 +271,11 @@ scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, install.sh
 
 browserkit is built for **sites you own or are authorized to automate** — your own accounts, QA, accessibility and privacy testing, and permitted data collection. Do not use it to circumvent access controls, abuse accounts, bypass payment requirements, or violate a site's terms. Optional CAPTCHA assistance and network features are used only when configured. See [`SECURITY.md`](SECURITY.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、可访问性与隐私测试，以及合规数据采集；不得用于规避访问控制、滥用账号、规避付费要求或违反站点条款。可选验证码与网络能力需显式配置后使用。
+browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、可访问性与隐私测试，以及合规数据采集；不得用于规避访问控制、滥用账号、规避付费要求或违反站点条款。可选验证码与网络能力需显式配置后使用。v1.15 站点适配规则为纯声明式元数据（等待选择器/流程提示/节奏上限/只读探测），不包含也不提供绕过登录、验证码、访问控制、付费墙、风控或限流的能力；完整免责声明见 [`docs/ECOSYSTEM.md`](docs/ECOSYSTEM.md)。
 
 ## Contributing / 贡献
 
-PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (separate repo). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).  
+PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (community feeds per [`site_rules/CONTRIBUTING.md`](site_rules/CONTRIBUTING.md)). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).  
 欢迎 PR：缺陷修复、跨平台适配、文档、新的服务适配器与站点包（独立仓库）；较大改动请先开 Issue。
 
 ## License / 许可

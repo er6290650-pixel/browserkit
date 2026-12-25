@@ -9,6 +9,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from . import __version__, client, config, downloader, modes, paths, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources  # noqa: E402
+from .ecosystem import common as eco_common, feedback as eco_feedback, manager as eco_manager, sites as eco_sites  # noqa: E402
 
 S = {"type": "string"}
 B = {"type": "boolean"}
@@ -200,6 +201,20 @@ TOOLS = [
          "yes": B, "force": B, "enable": B, "args": {"type": "array", "items": S}, "timeout": {"type": "number"},
          "stdin": S, "event": S, "payload": {"type": "object"}, "on": B, "url": S, "kind": S, "out": S, "description": S, "path": S,
          "browser": B, "no_browser": B, "profile": S, "detach": B}}},
+    {"name": "browser_manage",
+     "description": "统一管理系统（v1.15）：统一管理插件/生态适配器/Chromium 扩展/用户脚本/站点适配规则。action=overview(默认)/status/list/show/enable/disable/remove/attach/detach/health/doctor/report/disclaimer。list 按 type=all/plugin/extension/userscript/site 过滤；remove 需 yes=true；extension/userscript attach 需 profile；site-rule 按域名全局生效无需 attach。report 生成离线单文件 HTML 仪表盘（无脚本/无外链/无网络，仅元数据）。风险标签仅为提示，不是沙箱。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["overview", "status", "list", "show", "enable", "disable", "remove", "attach", "detach", "health", "doctor", "report", "disclaimer"]},
+         "id": S, "type": S, "status": S, "query": S, "all": B, "profile": S, "yes": B, "out": S}}},
+    {"name": "browser_ecosystem",
+     "description": "生态优化闭环与声明式站点适配规则（v1.15）：本地非隐私反馈（仅域名+动作计数，无路径/正文/凭据）→ 站点特化提案 → 审核 → 本地启用 → 导出社区 pack → 订阅方一键 sync 更新（自动校验 sha256/严格 schema/备份/可回滚）。action=status/disclaimer/site_list/site_show/site_match/site_enable/site_disable/site_remove/site_validate/site_install/feed_list/feed_add/feed_remove/sync/rollback/import_pack/export_pack/feedback_collect/feedback_add/feedback_summary/propose/proposals/proposal_show/proposal_edit/approve/reject/publish。规则纯声明式 JSON（等待选择器/流程提示/节奏上限/只读探测），禁止 script/eval/inject/command 等可执行字段；只用于已授权访问与界面兼容，不绕过登录/CAPTCHA/访问控制；远程同步/导入需 yes=true，社区规则默认禁用（enable=true 才启用）。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "disclaimer", "site_list", "site_show", "site_match", "site_enable", "site_disable", "site_remove", "site_validate", "site_install", "feed_list", "feed_add", "feed_remove", "sync", "rollback", "import_pack", "export_pack", "feedback_collect", "feedback_add", "feedback_summary", "propose", "proposals", "proposal_show", "proposal_edit", "approve", "reject", "publish"]},
+         "id": S, "url": S, "feed_url": S, "site": S, "domain": S, "kind": S, "base": S, "title": S, "note": S,
+         "path": S, "source": S, "out": S, "status": S, "ids": {"type": "array", "items": S},
+         "rule": {"type": "object"}, "patch": {"type": "object"}, "sets": {"type": "object"}, "details": {"type": "object"},
+         "days": I, "limit": I, "timeout": {"type": "number"},
+         "generic": B, "yes": B, "enable": B, "force": B, "dry_run": B}}},
     {"name": "doctor", "description": "环境自检：引擎、内核、环境参数模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -532,6 +547,140 @@ def call_tool(name, args):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "code": "PLUGIN_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
                     "hint": "browser_plugin action=status/doctor 排查；详见 docs/PLUGINS.md"}
+    if name == "browser_manage":
+        act = args.get("action") or "overview"
+        try:
+            if act in ("overview", "status"):
+                return eco_manager.overview()
+            if act == "list":
+                return eco_manager.list_all(kind=args.get("type") or args.get("kind") or "all",
+                                            status=args.get("status"), query=args.get("query"),
+                                            include_all=bool(args.get("all")))
+            if act == "show":
+                return eco_manager.show(args.get("id"))
+            if act == "enable":
+                return eco_manager.enable(args.get("id"))
+            if act == "disable":
+                return eco_manager.disable(args.get("id"))
+            if act == "remove":
+                return eco_manager.remove(args.get("id"), yes=bool(args.get("yes")))
+            if act in ("attach", "detach"):
+                return eco_manager.attach(args.get("id"), profile=args.get("profile") or "default",
+                                          detach=(act == "detach" or bool(args.get("detach"))))
+            if act in ("health", "doctor"):
+                return eco_manager.health()
+            if act == "report":
+                return eco_manager.render_report(out=args.get("out"))
+            if act == "disclaimer":
+                return {"ok": True, "disclaimer": eco_common.disclaimer()}
+            return {"ok": False, "code": "MANAGE_UNKNOWN_ACTION", "error": f"未知 browser_manage action: {act}"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "MANAGE_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
+                    "hint": "browser_manage action=overview/health 排查；详见 docs/ECOSYSTEM.md"}
+    if name == "browser_ecosystem":
+        act = args.get("action") or "status"
+        try:
+            if act == "status":
+                return eco_feedback.eco_status()
+            if act == "disclaimer":
+                return {"ok": True, "disclaimer": eco_common.disclaimer()}
+            if act == "site_list":
+                return eco_sites.list_site_rules(domain=args.get("domain"), enabled=(True if args.get("status") == "enabled" else (False if args.get("status") == "disabled" else None)))
+            if act == "site_show":
+                return eco_sites.inspect_site_rule(args.get("id"))
+            if act == "site_match":
+                matches = eco_sites.match_site_rules(args.get("url") or "", include_generic=bool(args.get("generic")))
+                compact = [{"id": m["rule"].get("id"), "name": m["rule"].get("name"), "version": m["rule"].get("version"),
+                            "source": m["rule"].get("_source") or "local", "matched_domain": m["matched_domain"],
+                            "specificity": m["specificity"], "priority": m["rule"].get("priority", 0)} for m in matches]
+                return {"ok": True, "url": args.get("url"), "matched": len(compact), "matches": compact,
+                        "primary": eco_sites.site_context(args.get("url") or "", mode="lite") if compact else None}
+            if act == "site_enable":
+                return eco_sites.enable_rule(args.get("id"), enabled=True)
+            if act == "site_disable":
+                return eco_sites.disable_rule(args.get("id"))
+            if act == "site_remove":
+                return eco_sites.remove_rule(args.get("id"), yes=bool(args.get("yes")))
+            if act == "site_validate":
+                rule = args.get("rule")
+                if rule is None:
+                    pth = args.get("path") or args.get("source")
+                    if not pth:
+                        return {"ok": False, "code": "MISSING_PATH", "error": "site_validate 需要 path 或 rule"}
+                    import json as _json
+                    with open(pth, "r", encoding="utf-8-sig") as _f:
+                        rule = _json.load(_f)
+                if isinstance(rule, dict) and rule.get("kind") == "browserkit-site-pack":
+                    return eco_sites.validate_pack(rule)
+                return eco_sites.validate_site_rule(rule)
+            if act == "site_install":
+                inline_rule = args.get("rule")
+                if isinstance(inline_rule, dict):
+                    if inline_rule.get("kind") == "browserkit-site-pack":
+                        vp = eco_sites.validate_pack(inline_rule)
+                        if not vp.get("ok"):
+                            return {"ok": False, "code": "PACK_INVALID", "errors": vp.get("errors"), "warnings": vp.get("warnings")}
+                        results = [eco_sites.install_site_rule(r, enabled=bool(args.get("enable")), source="mcp",
+                                                               pack_id=vp.get("id"), force=bool(args.get("force")))
+                                   for r in vp.get("rules") or []]
+                        return {"ok": all(r.get("ok") for r in results), "pack_id": vp.get("id"),
+                                "count": len(results), "installed": results}
+                    return eco_sites.install_site_rule(inline_rule, enabled=bool(args.get("enable")),
+                                                       source="mcp", force=bool(args.get("force")))
+                src = args.get("source") or args.get("path")
+                if not src:
+                    return {"ok": False, "code": "MISSING_SOURCE", "error": "site_install 需要 rule 对象或 source/path"}
+                if eco_common.is_remote_source(src):
+                    return eco_sites.pack_import(src, yes=bool(args.get("yes")), enable=bool(args.get("enable")), force=bool(args.get("force")), timeout=float(args.get("timeout") or 20))
+                return eco_sites.install_site_rules_from_file(src, enable=bool(args.get("enable")), force=bool(args.get("force")))
+            if act == "feed_list":
+                return eco_sites.feed_list()
+            if act == "feed_add":
+                return eco_sites.feed_add(args.get("feed_url") or args.get("url"))
+            if act == "feed_remove":
+                return eco_sites.feed_remove(args.get("feed_url") or args.get("url") or args.get("id"))
+            if act == "sync":
+                return eco_sites.sync_feeds(feed_url=args.get("feed_url") or args.get("url"), yes=bool(args.get("yes")),
+                                            enable=bool(args.get("enable")), force=bool(args.get("force")),
+                                            timeout=float(args.get("timeout") or 20))
+            if act == "rollback":
+                return eco_sites.rollback_last_sync(yes=bool(args.get("yes")))
+            if act == "import_pack":
+                return eco_sites.pack_import(args.get("source") or args.get("path"), yes=bool(args.get("yes")),
+                                             enable=bool(args.get("enable")), force=bool(args.get("force")),
+                                             timeout=float(args.get("timeout") or 20))
+            if act == "export_pack":
+                ids = args.get("ids")
+                if isinstance(ids, str):
+                    ids = [x.strip() for x in ids.split(",") if x.strip()]
+                return eco_sites.pack_export(out=args.get("out"), ids=ids)
+            if act == "feedback_collect":
+                return eco_feedback.collect_from_journal(days=int(args.get("days") or 14), dry_run=bool(args.get("dry_run")))
+            if act == "feedback_add":
+                return eco_feedback.feedback_add(args.get("site"), args.get("kind"), note=args.get("note") or "",
+                                                 details=args.get("details"))
+            if act == "feedback_summary":
+                return eco_feedback.signals_summary(site=args.get("site"), limit=int(args.get("limit") or 20))
+            if act == "propose":
+                return eco_feedback.propose(args.get("site"), base_rule_id=args.get("base"), patch=args.get("patch"),
+                                            sets=args.get("sets"), title=args.get("title"), note=args.get("note") or "")
+            if act == "proposals":
+                return eco_feedback.list_proposals(status=args.get("status"), limit=int(args.get("limit") or 50))
+            if act == "proposal_show":
+                return eco_feedback.inspect_proposal(args.get("id"))
+            if act == "proposal_edit":
+                return eco_feedback.edit_proposal(args.get("id"), patch=args.get("patch"), sets=args.get("sets"),
+                                                  note=args.get("note"))
+            if act == "approve":
+                return eco_feedback.review_proposal(args.get("id"), approve=True, note=args.get("note") or "")
+            if act == "reject":
+                return eco_feedback.review_proposal(args.get("id"), approve=False, note=args.get("note") or "")
+            if act == "publish":
+                return eco_feedback.export_proposal(args.get("id"), out=args.get("out"))
+            return {"ok": False, "code": "ECO_UNKNOWN_ACTION", "error": f"未知 browser_ecosystem action: {act}"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "ECO_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
+                    "hint": "browser_ecosystem action=status/feedback_summary 排查；详见 docs/ECOSYSTEM.md"}
     if name == "doctor":
         from .cli import _doctor
         return _doctor()

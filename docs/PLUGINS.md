@@ -208,3 +208,22 @@ bk open -p default https://example.com           # 按 @match 自动注入
 - Camoufox(Firefox) 不加载 Chromium 扩展；Firefox `.xpi` 暂无适配。
 - 用户脚本不自动加载 `@require/@resource`，不实现全部 `GM_*` API。
 - 远程扩展/用户脚本安装需要 `--yes`，安装后默认禁用；attach 需先 enable。
+
+---
+
+## 9. v1.15 Unified Management & Site Adaptation Rules / 统一管理与站点适配规则
+
+v1.15 keeps `plugins.py` as the **single engine** for plugins / extensions / userscripts, and adds `browserkit/ecosystem/` for cross-asset management and a declarative site adaptation loop. The plugin/extension/userscript commands and storage in this document remain fully compatible and unchanged.
+
+v1.15 保留 `plugins.py` 作为插件/扩展/用户脚本的**唯一引擎**，新增 `browserkit/ecosystem/` 负责跨资产统一管理与声明式站点适配闭环；本文的插件/扩展/用户脚本命令与存储完全兼容。
+
+```bash
+bk manage overview / list / show / enable / disable / remove --yes / attach / detach / health / report / disclaimer
+bk manage list --type plugin      # plugin (script/hook/adapter/builtin) + extension + userscript + site-rule
+bk manage show <id>               # type normalized to plugin/extension/userscript/site-rule; risk label advisory only
+```
+
+- `manager.py` delegates to `plugins.*` for plugin/extension/userscript actions and to `sites.*` for site rules — no second store, no parallel registry.
+- MCP: `browser_manage` (unified) and `browser_ecosystem` (site rules / feeds / feedback / proposals).
+- Site rules are pure declarative JSON (wait selectors, workflow hints, pacing caps, read-only probes); validator recursively rejects `script/eval/inject/command` etc. They are **not** a plugin/execution channel and never bypass login, CAPTCHA, access controls, paywalls, risk-control systems or rate limits.
+- Full manual, schema, feedback loop, feed sync/rollback and complete bilingual disclaimer: [`ECOSYSTEM.md`](ECOSYSTEM.md). Architecture & convergence rationale: [`ARCHITECTURE.md`](ARCHITECTURE.md). Contribution rubric: [`site_rules/CONTRIBUTING.md`](../site_rules/CONTRIBUTING.md).

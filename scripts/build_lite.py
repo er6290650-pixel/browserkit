@@ -266,7 +266,7 @@ def _prepare_stage(stage: Path, embed: bool, cache_dir: Path):
             shutil.copy2(ROOT / name, stage / name)
     if (ROOT / "docs").exists():
         _copy_tree(ROOT / "docs", stage / "docs", ignore=_ignore_pycache)
-    for dname in ("marketplace", "plugins"):
+    for dname in ("marketplace", "plugins", "site_rules"):
         if (ROOT / dname).exists():
             _copy_tree(ROOT / dname, stage / dname, ignore=_ignore_pycache)
     (stage / "bk.cmd").write_text(BK_CMD, encoding="ascii")

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "kind": "browserkit-site-index",
+  "name": "browserkit Site Adaptation Index / 站点适配规则索引",
+  "description": "Declarative site compatibility rules only. No bypass logic. For authorized access and accessibility/workflow hints. Review rules before enabling.",
+  "version": "1.0.0",
+  "updated_at": "2026-12-25",
+  "homepage": "https://github.com/er6290650-pixel/browserkit/tree/main/site_rules",
+  "submit": "Export with `bk eco export --out pack.json` and open a PR under site_rules/packs/ (see site_rules/CONTRIBUTING.md).",
+  "disclaimer": {
+    "zh": "免责声明：browserkit 站点适配规则（Site Adaptation Rules）是本地优先的声明式兼容配置，仅用于用户本人拥有或已获得明确授权的站点访问、可访问性适配与自动化测试。规则只提供等待选择器、页面就绪提示、流程建议、节奏上限与只读探测提示，不包含、不提供也不得用于绕过登录认证、访问控制、付费墙、验证码、反滥用/风控机制或限流；不得用于批量注册、撞库、抢购、刷量、抓取个人隐私、规避版权保护或任何违反适用法律、网站服务条款与 robots 约定的行为。社区规则属于第三方数据，仅经结构校验，不构成安全、法律或可用性担保；使用前请自行审阅，远程同步需显式确认，远程规则默认禁用。站点选择器与页面结构随时可能变化，规则可能过期或产生误操作，请先在测试账号与测试环境验证。反馈与统计默认只保存在本机，不自动上传、不包含 URL 路径/查询串/页面正文/凭据；用户主动导出或分享规则即表示其确认内容不含隐私、凭据或受版权保护的素材。使用本工具即表示您理解并自行承担全部责任。",
+    "en": "DISCLAIMER: browserkit Site Adaptation Rules are local-first, declarative compatibility metadata intended only for sites you own or are explicitly authorized to access, for accessibility adaptation and authorized automation testing. Rules only describe wait selectors, readiness hints, workflow suggestions, polite pacing caps and read-only probe hints. They do NOT include or enable bypassing authentication, access controls, paywalls, CAPTCHAs, anti-abuse/risk-control systems or rate limits; they must not be used for mass registration, credential stuffing, scalping, engagement manipulation, harvesting personal data, circumventing copyright protection, or any activity that violates applicable law, site terms of service or robots directives. Community rules are third-party data validated for structure only and come with no security, legal or availability warranty; review them before use. Remote sync requires explicit confirmation and remote rules are disabled by default. Selectors and page layouts change frequently; rules may become stale or cause mis-clicks; verify in a test account first. Feedback and statistics stay local by default, are never uploaded automatically and exclude URL paths/queries, page text and credentials. By using this software you accept full responsibility for your own use.",
+    "prohibited": [
+      "bypassing login, paywalls, access controls, CAPTCHA or anti-abuse systems",
+      "mass registration, credential stuffing, scalping, engagement manipulation",
+      "harvesting personal data, circumventing copyright protection",
+      "violating applicable law, terms of service or robots directives"
+    ]
+  },
+  "packs": [
+    {
+      "id": "starter",
+      "name": "browserkit starter pack / 起步站点适配包",
+      "version": "1.0.0",
+      "updated_at": "2026-12-25",
+      "path": "packs/starter.json",
+      "sha256": "8da9c4ce2f6c907c77180b5aaba8dcd0cbcd358908dc07b2b093afc86c9bda37",
+      "description": "Generic baseline + docs + wikipedia + github + example demo; declarative guidance only."
+    }
+  ]
+}
