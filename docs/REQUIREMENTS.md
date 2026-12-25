@@ -134,8 +134,8 @@ Legend / 图例：✅ Done 已实现并测试 ｜ 🟡 Placeholder / optional �
 | 便携绿色包内嵌 Scrapling | ⏳ Not bundled | 体积考虑；未安装时 `fetch/extract` 明确返回 `PROVIDER_MISSING`，浏览器会话不受影响 |
 | 独立 Web 控制台/官网页面 | ⏳ Planned | 当前交付形态是 CLI/MCP/REST + 文档；若要项目主页/控制台需另立需求 |
 | GitHub 仓库公开 | ✅ Done (2026-12-25) | 已清理本地路径/补测试依赖并推送 `6ce0516`；仓库 public，GitHub 识别 Apache-2.0；CI success |
-| v1.18 批量/脚本模式（Batch / opt-in script mode） | ✅ Done (2026-12-25) |
-| v1.19 Lightpanda 外部可选抓取（Lightpanda external fetch backend） | ✅ Done (2026-12-26) | `bk fetch --engine lightpanda` / MCP `browser_fetch` / batch fetch 步骤；仅外部进程可选调用本机自行安装的 AGPL-3.0 Lightpanda，不打包/不自动下载/非 open 引擎/仅 GET 只读/非沙箱；反渗透与高级泄露防护仍只保留占位 | 已实现 `browserkit/batch.py`（批量 + 声明式控制流 + compact/full + 聚合 + 预算 + 确认刹车强制停止）与 `browserkit/script.py`（仅 CLI `--allow-code` 本地 Python 子进程，非沙箱，MCP 不暴露）；反渗透/高级泄露防护仍只保留占位 |
+| v1.18 批量/脚本模式（Batch / opt-in script mode） | ✅ Done (2026-12-25) | 已实现 `browserkit/batch.py`（批量 + 声明式控制流 + compact/full + 聚合 + 预算 + 确认刹车强制停止）与 `browserkit/script.py`（仅 CLI `--allow-code` 本地 Python 子进程，非沙箱，MCP 不暴露）；反渗透/高级泄露防护仍只保留占位 |
+| v1.19 Lightpanda 外部可选抓取（Lightpanda external fetch backend） | ✅ Done (2026-12-26) | `bk fetch --engine lightpanda` / MCP `browser_fetch` / batch fetch 步骤；仅外部进程可选调用本机自行安装的 AGPL-3.0 Lightpanda，不打包/不自动下载/非 open 引擎/仅 GET 只读/非沙箱；反渗透与高级泄露防护仍只保留占位 |
 
 ## 5. Verification & Test Index / 验收与测试索引
 
