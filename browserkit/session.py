@@ -37,6 +37,7 @@ _NAV_ERROR_CODE_RE = re.compile(
     r"FILE_NOT_FOUND|INVALID_URL|BLOCKED_BY_CLIENT|FAILED)|NS_ERROR_[A-Z_]+|PR_[A-Z_]+)\b")
 CONTEXT_MODES = ("delta", "full", "off")
 DEFAULT_CONTEXT_MODE = "delta"
+DEFAULT_CLOSE_TIMEOUT = 8.0  # P0：浏览器关闭超时（秒），可用 BK_CLOSE_TIMEOUT 覆盖
 
 
 def get_context_mode() -> str:
@@ -2289,7 +2290,35 @@ class Session:
     async def export_cookies(self, path=None, fmt="netscape"):
         return await state.export_cookies(self.ctx, self.profile, path, fmt)
 
-    async def close(self):
+    def _release_refs(self):
+        """关闭后释放会话内缓存引用，避免已关闭页面/文本对象被会话长时间持有。"""
+        for attr in ("page", "_media_cache", "last_site_rule", "_site_rule_url",
+                     "_snapshot_url", "dialog_prompt_text", "last_captcha"):
+            try:
+                setattr(self, attr, None)
+            except Exception:  # noqa: BLE001
+                pass
+        for attr in ("_ref_map", "_net_index", "_cap_auto_done", "_auto_ctx_prev",
+                     "dialogs", "downloads", "_attached"):
+            try:
+                getattr(self, attr).clear()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.net.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._errors.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._cdp.clear()
+            self._cdp_attaching.clear()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def close(self, timeout: float | None = None):
         for t in list(self._pending_downloads):
             try:
                 t.cancel()
@@ -2300,7 +2329,26 @@ class Session:
                 t.cancel()
             except Exception:
                 pass
-        return await self.handle.close()
+        try:
+            tmo = float(os.environ.get("BK_CLOSE_TIMEOUT", DEFAULT_CLOSE_TIMEOUT) or DEFAULT_CLOSE_TIMEOUT)
+        except Exception:  # noqa: BLE001
+            tmo = DEFAULT_CLOSE_TIMEOUT
+        if timeout is not None:
+            tmo = float(timeout)
+        tmo = max(0.2, tmo)
+        task = asyncio.create_task(self.handle.close())
+        try:
+            done, pending = await asyncio.wait({task}, timeout=tmo)
+            if pending:
+                task.cancel()
+                try:
+                    await asyncio.wait({task}, timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise TimeoutError(f"浏览器关闭超时（{tmo:.1f}s），已中止等待")
+            return task.result()
+        finally:
+            self._release_refs()
 
 
 async def _preflight_proxy(url, timeout=2.5, proxy_id=None, profile_name=None):

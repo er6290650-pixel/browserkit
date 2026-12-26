@@ -49,6 +49,9 @@ MAX_ID_LEN = 64
 MAX_NAME_LEN = 80
 MAX_ERRORS = 20
 MAX_JOBS_PER_WORKER_DEFAULT = 25
+# P0 内存/响应体保护：单 job 结果超过阈值则落盘 data/results 并返回 result_id；总结果响应也有硬上限
+JOB_RESULT_BYTES_LIMIT = 64 * 1024
+TOTAL_RESULTS_BYTES_LIMIT = 512 * 1024
 
 TOP_KEYS = {
     "version", "name", "description", "workers", "jobs", "steps", "on_error", "compact",
@@ -724,6 +727,121 @@ def _not_run_entry(job: dict, code: str, reason: str) -> dict:
     return entry
 
 
+def _json_bytes(obj: Any) -> int:
+    try:
+        return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _cap_strings(obj: Any, limit: int) -> Any:
+    """递归截断超长字符串字段，避免轻量摘要仍夹带大正文。"""
+    if isinstance(obj, str):
+        return obj if len(obj) <= limit else obj[:limit] + f"...[truncated {len(obj) - limit} chars]"
+    if isinstance(obj, list):
+        return [_cap_strings(x, limit) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _cap_strings(v, limit) for k, v in obj.items()}
+    return obj
+
+
+def _save_full_result(action: str, obj: Any, meta: dict | None = None) -> dict:
+    """把完整结果写入 data/results；失败不抛出（只失去恢复句柄，不影响主流程）。"""
+    try:
+        from . import result_store
+        raw = json.dumps(obj, ensure_ascii=False, default=str)
+        r = result_store.save_text(None, action=action, text=raw, meta=meta or {})
+        return r if isinstance(r, dict) and r.get("ok") else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def compact_results(out: dict) -> dict:
+    """限制 pipeline 响应体量：大 job 落盘并返回 result_id，总结果超预算时仅保留轻量摘要。
+
+    小结果（默认 <64KB/ job 且总响应 <512KB）原样返回，不产生额外文件。
+    """
+    if not isinstance(out, dict):
+        return out
+    results = out.get("results")
+    if not isinstance(results, list) or not results:
+        return out
+    job_limit = max(512, int(JOB_RESULT_BYTES_LIMIT))
+    total_limit = max(1024, int(TOTAL_RESULTS_BYTES_LIMIT))
+    out_bytes = _json_bytes(out)
+    oversized_job = any(isinstance(e, dict) and _json_bytes(e) > job_limit for e in results)
+    if out_bytes <= total_limit and not oversized_job:
+        return out
+    full_saved = _save_full_result("pipeline", out, {"kind": "pipeline_full", "jobs": out.get("jobs")})
+    compacted: list[Any] = []
+    kept_bytes = 0
+    compacted_jobs = 0
+    for entry in results:
+        if not isinstance(entry, dict):
+            compacted.append(entry)
+            continue
+        if entry.get("results_omitted"):
+            compacted.append(entry)
+            kept_bytes += _json_bytes(entry)
+            continue
+        entry_bytes = _json_bytes(entry)
+        current = entry
+        if entry_bytes > job_limit:
+            saved = _save_full_result("pipeline_job", entry, {
+                "kind": "pipeline_job", "job_id": entry.get("id"), "index": entry.get("index"),
+            })
+            light = {k: v for k, v in entry.items()
+                     if k not in ("steps", "text", "content", "html", "body", "markdown", "diagnostics")}
+            light = _cap_strings(light, 2048)
+            steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
+            if steps:
+                light["steps_count"] = len(steps)
+                light["steps_omitted"] = True
+            if isinstance(entry.get("text"), str):
+                light["text_preview"] = entry["text"][:1000]
+                light["text_chars"] = len(entry["text"])
+            light["result_truncated"] = True
+            if saved.get("id"):
+                light["result_id"] = saved["id"]
+                light["result_chars"] = saved.get("chars")
+            current = light
+            compacted_jobs += 1
+            entry_bytes = _json_bytes(light)
+        if kept_bytes + entry_bytes > total_limit and compacted:
+            saved = {}
+            if not current.get("result_id"):
+                saved = _save_full_result("pipeline_job", entry, {
+                    "kind": "pipeline_job", "job_id": entry.get("id"), "index": entry.get("index"),
+                })
+            stub = {
+                "index": entry.get("index"), "id": entry.get("id"), "ok": entry.get("ok"),
+                "ran": entry.get("ran"), "status": entry.get("status"), "code": entry.get("code"),
+                "worker": entry.get("worker"), "duration_ms": entry.get("duration_ms"),
+                "results_omitted": True,
+            }
+            if entry.get("url") is not None:
+                stub["url"] = entry["url"]
+            rid = saved.get("id") or current.get("result_id")
+            if rid:
+                stub["result_id"] = rid
+            current = stub
+            compacted_jobs += 1
+            entry_bytes = _json_bytes(stub)
+        compacted.append(current)
+        kept_bytes += entry_bytes
+    out["results"] = compacted
+    if full_saved.get("id"):
+        out["result_id"] = full_saved["id"]
+        out["result_chars"] = full_saved.get("chars")
+    if compacted_jobs:
+        out["results_compacted"] = True
+        out["compacted_jobs"] = compacted_jobs
+        out["results_limit_bytes"] = total_limit
+        out["hint"] = ((out.get("hint") + "；" if out.get("hint") else "")
+                       + "部分 job 结果过大已落盘：用 result_id 通过 bk result get / browser_result_get 分页读取完整内容。")
+    return out
+
+
 async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
               run_job: Callable[[int, str, dict], Awaitable[dict]],
               close_worker: Callable[[int, str], Awaitable[Any]],
@@ -933,4 +1051,4 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
         out["hint"] = "部分 job 失败（on_error=continue 已继续执行）；查看 results[] 中 failed job 的 code/hint。"
     elif status == "failed":
         out["hint"] = "所有已执行 job 均失败；查看 results[] 中首个错误与步骤回执。"
-    return out
+    return compact_results(out)

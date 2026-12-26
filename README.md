@@ -186,6 +186,14 @@ python tests/agent_protocol_regression.py --profile agent_regression --base http
 # 覆盖登录态保持、Cookie、同源 iframe、confirm/prompt、下载落盘、不可逆确认刹车等 55 项检查
 ```
 
+### Memory & multi-session safety / 内存与多开资源保护（P0）
+
+- **轨迹缓存有界**：成功轨迹最多 40 条，默认 TTL 10 分钟、单条 ≤256KB、总 ≤8MB；蒸馏消费后立即删除（dry-run 保留）。
+- **pipeline 结果不撑爆响应**：单 job 结果 >64KB 落盘 `data/results` 并返回 `result_id`，总结果超 512KB 只保留摘要；用 `bk result get <id>` 分页取回完整内容。
+- **`/health` 可观测**：`resources` 提供 `rss_mb`、`gc_objects`、会话/worker 数、进行中 open/pipeline、轨迹与结果目录字节数。
+- **关闭不挂死**：`BK_CLOSE_TIMEOUT`（默认 8s）超时后 daemon 按 open 时登记的进程树强杀残留后代并释放会话引用。
+- 详见 [`docs/MEMORY.md`](docs/MEMORY.md)。P1/P2（全局并发上限、LRU 压力淘汰、动态 worker 裁剪、soak 压测）尚未实现。
+
 ### Requirements & roadmap / 需求与路线
 
 - 全量需求、验收状态与后续候选（R-01 ~ R-69）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)

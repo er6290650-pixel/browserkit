@@ -16,6 +16,7 @@
 """
 import argparse
 import asyncio
+import gc
 import hmac
 import json
 import os
@@ -36,7 +37,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, batch, diagnostics, engine_health, ephemeral, journal, modes, paths,  # noqa: E402
-                        pipeline, plugins, privacy, privacy_vault, prompt_guard, result_store, route, runtime, safety, telemetry)
+                        pipeline, plugins, privacy, privacy_vault, proctree, prompt_guard, result_store, route, runtime, safety,
+                        telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit import config as bk_config  # noqa: E402
@@ -57,6 +59,9 @@ TOKEN_HEADER = "X-BK-Token"
 MAX_BODY_BYTES = 8 * 1024 * 1024
 # Geodesic Route Memory：仅存本进程内存的成功 batch/script 轨迹（不落盘、不含正文，进程退出即消失）
 ROUTE_TRACES = deque(maxlen=route.TRACE_BUFFER_MAX)
+# P0 资源指标：当前正在执行的 open / pipeline 数量（仅事件循环线程更新，health 只读）
+OPEN_IN_PROGRESS = 0
+PIPELINE_RUNS_ACTIVE = 0
 
 
 def token_file():
@@ -87,6 +92,120 @@ def _warn_swallow(context: str, exc: BaseException | None = None) -> None:
         print(f"[warn] {context}{': ' + detail if detail else ''}", file=sys.stderr, flush=True)
     except Exception:
         pass
+
+def _rss_mb() -> float | None:
+    """当前 daemon 进程常驻内存（MB）；Windows 用 GetProcessMemoryInfo，Linux 读 /proc/self/statm。"""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            pmc = _PMC()
+            pmc.cb = ctypes.sizeof(_PMC)
+            if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return round(int(pmc.WorkingSetSize) / 1048576.0, 1)
+            return None
+        with open("/proc/self/statm", "r", encoding="utf-8") as f:
+            pages = int(f.read().split()[1])
+        return round(pages * os.sysconf("SC_PAGE_SIZE") / 1048576.0, 1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _gc_objects() -> int | None:
+    try:
+        return len(gc.get_objects())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _health_resources() -> dict:
+    """P0 资源观测：内存/GC/会话/并发 + 缓存字节数；只读，不触发清理或创建目录以外的操作。"""
+    names = list(SESSIONS.keys())
+    try:
+        traces = route.trace_stats(list(ROUTE_TRACES))
+    except Exception:  # noqa: BLE001
+        traces = {}
+    try:
+        results = result_store.stats()
+    except Exception:  # noqa: BLE001
+        results = {}
+    return {
+        "rss_mb": _rss_mb(),
+        "gc_objects": _gc_objects(),
+        "sessions": len(names),
+        "pipeline_worker_sessions": sum(1 for n in names if str(n).startswith("geo_")),
+        "open_in_progress": OPEN_IN_PROGRESS,
+        "pipeline_runs_active": PIPELINE_RUNS_ACTIVE,
+        "route_traces": traces,
+        "results": results,
+    }
+
+
+def _kill_session_children(s) -> dict:
+    pids = list(getattr(s, "_child_pids", []) or [])
+    try:
+        setattr(s, "_child_pids", [])
+    except Exception:  # noqa: BLE001
+        pass
+    if not pids:
+        return {"requested": [], "killed": [], "failed": []}
+    try:
+        return proctree.kill_pids(pids)
+    except Exception:  # noqa: BLE001
+        return {"requested": pids, "killed": [], "failed": pids}
+
+
+async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
+    """P0：关闭会话带超时兜底；超时/异常/正常关闭后都清理会话登记的后代进程树并返回 warning。"""
+    try:
+        tmo = float(timeout if timeout is not None else (os.environ.get("BK_CLOSE_TIMEOUT") or 8.0))
+    except Exception:  # noqa: BLE001
+        tmo = 8.0
+    tmo = max(0.2, tmo)
+    out: list[str] = []
+    task = asyncio.create_task(s.close())
+    try:
+        done, pending = await asyncio.wait({task}, timeout=tmo)
+        if pending:
+            task.cancel()
+            try:
+                await asyncio.wait({task}, timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            out.append(f"close timeout after {tmo:.1f}s; aborted wait")
+        else:
+            try:
+                res = task.result()
+            except Exception as e:  # noqa: BLE001
+                out.append(f"close error: {type(e).__name__}: {e}"[:200])
+            else:
+                if isinstance(res, list):
+                    out.extend(str(x) for x in res if x)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    killed = _kill_session_children(s)
+    k_n = len(killed.get("killed") or [])
+    f_n = len(killed.get("failed") or [])
+    if k_n or f_n:
+        out.append(f"forced process cleanup: killed={k_n} failed={f_n}")
+    return out
+
 
 # v1.7：每回合都推进时钟/检测环境变更的动作集合；刹车期间只放行 ack / close / inject / info
 _CLOCK_ACTIONS = {
@@ -344,10 +463,7 @@ async def _handle_open_inner(payload):
             except Exception:
                 pass
             SESSIONS.pop(profile, None)
-            try:
-                await s.close()
-            except Exception:
-                pass
+            await _close_session_safe(s)
             s = None
         if s is not None:
             active_mode = modes.active_mode_name()
@@ -394,14 +510,30 @@ async def _handle_open_inner(payload):
                     pass
             return {"ok": True, "already_open": True, "run_id": _run_id(s), **s.info(), **snap}
         try:
+            before_children = proctree.descendant_pids()
+        except Exception:  # noqa: BLE001
+            before_children = set()
+        try:
             s = await open_session(profile, url=url, engine=payload.get("engine"),
                                    headless=payload.get("headless"), proxy_override=payload.get("proxy"),
                                    fallback_override=payload.get("fallback"), allow_local_file=allow_local)
         except UrlPolicyError as e:
+            try:
+                leaked = proctree.descendant_pids() - before_children
+                if leaked:
+                    proctree.kill_pids(leaked)
+            except Exception:  # noqa: BLE001
+                pass
             if ephemeral_created:
                 _cleanup_ephemeral(profile)
             return enrich_failure({**e.to_dict(), "profile": profile})
         except Exception as e:  # noqa: BLE001
+            try:
+                leaked = proctree.descendant_pids() - before_children
+                if leaked:
+                    proctree.kill_pids(leaked)
+            except Exception:  # noqa: BLE001
+                pass
             if ephemeral_created:
                 _cleanup_ephemeral(profile)
             code = getattr(e, "code", None)
@@ -411,16 +543,17 @@ async def _handle_open_inner(payload):
             return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
                                    "error": f"{type(e).__name__}: {e}",
                                    "hint": "可运行 bk doctor 检查引擎 / 内核 / Chrome / 指纹模型"})
+        try:
+            s._child_pids = sorted(proctree.descendant_pids() - before_children)
+        except Exception:  # noqa: BLE001
+            s._child_pids = []
         SESSIONS[profile] = s
         s.last_used = time.time()
         try:
             snap = await s.snapshot()
         except Exception as e:  # noqa: BLE001
             SESSIONS.pop(profile, None)
-            try:
-                await s.close()
-            except Exception:
-                pass
+            await _close_session_safe(s)
             if ephemeral_created:
                 _cleanup_ephemeral(profile)
             return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
@@ -480,10 +613,12 @@ def _fire_plugin_hooks(res, event, profile, t0, action=None):
 
 async def handle_open(payload):
     """v1.7.2 包装：open 的入参与回执写入 journal（kind=open）。"""
+    global OPEN_IN_PROGRESS
     t0 = time.time()
     profile = payload.get("profile") or "default"
     params = {k: v for k, v in payload.items() if k != "profile"}
     res = None
+    OPEN_IN_PROGRESS += 1
     try:
         res = await _handle_open_inner(payload)
         if isinstance(res, dict):
@@ -493,6 +628,7 @@ async def handle_open(payload):
             res = _fire_plugin_hooks(res, "on_open", profile, t0, action="open")
         return res
     finally:
+        OPEN_IN_PROGRESS = max(0, OPEN_IN_PROGRESS - 1)
         dur = (time.time() - t0) * 1000
         s = SESSIONS.get(profile)
         fake_res = res if res is not None else {"ok": False}
@@ -538,7 +674,7 @@ async def _handle_close_inner(payload):
                         "can_force": True,
                     })
             SESSIONS.pop(profile, None)
-            errs = await s.close()
+            errs = await _close_session_safe(s)
             out = {"ok": True, "profile": profile, "closed": True, "warnings": errs or None}
             if ephemeral.is_ephemeral(profile):
                 purged = _cleanup_ephemeral(profile)
@@ -938,10 +1074,7 @@ async def _handle_action_inner(payload):
                 journal.record_session_end(s, "dead")
             except Exception:
                 pass
-            try:
-                await s.close()
-            except Exception:
-                pass
+            await _close_session_safe(s)
             return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
                     "error": "浏览器会话已断开（窗口被关闭或进程崩溃）。请重新 open / browser_open 后再操作"})
         s.ensure_live_page()
@@ -1161,10 +1294,7 @@ async def _handle_v1_inner(kind, payload):
     async with s.lock:
         if not _alive(s):
             SESSIONS.pop(profile, None)
-            try:
-                await s.close()
-            except Exception:
-                pass
+            await _close_session_safe(s)
             return {"schema_version": "agent-browser/v1", "status": "stale", "ok": False,
                     "code": "SESSION_DEAD",
                     "error": {"code": "SESSION_DEAD", "message": "浏览器会话已断开，请重新 open"}}
@@ -1446,7 +1576,10 @@ async def handle_route(payload):
     payload = payload if isinstance(payload, dict) else {}
     action = str(payload.get("action") or "list").strip().lower()
     res = None
+    trace_to_drop = None
     try:
+        if action in ("traces", "distill"):
+            route.prune_traces(ROUTE_TRACES)
         if action == "traces":
             try:
                 limit = max(1, min(route.TRACE_BUFFER_MAX, int(payload.get("limit") or 20)))
@@ -1455,7 +1588,8 @@ async def handle_route(payload):
             items = [route.trace_summary(t) for t in list(ROUTE_TRACES)[-limit:]]
             items.reverse()  # 最新在前
             return {"ok": True, "mode": "route", "action": "traces",
-                    "count": len(items), "max": route.TRACE_BUFFER_MAX, "traces": items,
+                    "count": len(items), "max": route.TRACE_BUFFER_MAX,
+                    "stats": route.trace_stats(ROUTE_TRACES), "traces": items,
                     "hint": "只返回元数据，不返回步骤/变量/URL/正文；成功 batch/script 自动进入内存，daemon 重启后清空。"}
 
         if action == "distill":
@@ -1465,6 +1599,8 @@ async def handle_route(payload):
                 raise route.RouteError(
                     "ROUTE_TRACE_NOT_FOUND", "没有找到匹配的成功轨迹",
                     "先成功执行一次 bk batch run / browser_batch；bk route traces 查看最近轨迹；或检查 trace_id/profile。")
+            if not payload.get("dry_run"):
+                trace_to_drop = trace.get("trace_id")
             cand = route.distill_trace(trace, payload)
             caller_vars = route.normalize_vars(payload.get("vars"))
             run_vars = dict(cand.get("runtime_vars") or {})
@@ -1510,6 +1646,8 @@ async def handle_route(payload):
         return {"ok": False, "code": "ROUTE_DAEMON_ERROR", "error": f"{type(e).__name__}: {e}"[:300],
                 "mode": "route", "hint": "bk route list / bk route traces 排查；详见 docs/ROUTE.md"}
     finally:
+        if trace_to_drop:
+            route.drop_trace(ROUTE_TRACES, trace_to_drop)
         if action in ("run", "distill") and isinstance(res, dict) and not res.get("dry_run"):
             try:
                 journal.record_event(
@@ -1526,7 +1664,9 @@ async def handle_route(payload):
 
 async def handle_pipeline(payload):
     """Geodesic 并行流水线入口：校验 → 隔离 worker 并发执行多个 job → 结构化汇总。"""
+    global PIPELINE_RUNS_ACTIVE
     t0 = time.time()
+    pipeline_active_inc = False
     payload = payload if isinstance(payload, dict) else {}
     raw = payload.get("spec")
     if raw is None and isinstance(payload.get("jobs"), list):
@@ -1558,6 +1698,8 @@ async def handle_pipeline(payload):
             return res
 
         run_id = secrets.token_hex(4)
+        PIPELINE_RUNS_ACTIVE += 1
+        pipeline_active_inc = True
         worker_profiles = [_pipeline_profile_name(run_id, i) for i in range(norm["workers"])]
 
         async def _open_worker(idx):
@@ -1590,6 +1732,8 @@ async def handle_pipeline(payload):
         res["headless"] = norm.get("headless")
         return res
     finally:
+        if pipeline_active_inc:
+            PIPELINE_RUNS_ACTIVE = max(0, PIPELINE_RUNS_ACTIVE - 1)
         # 兜底回收：正常路径已在 worker 退出时关闭；这里处理取消/打开中断/异常等残留。
         for name in worker_profiles:
             try:
@@ -1754,7 +1898,7 @@ class Handler(BaseHTTPRequestHandler):
             obj = {"ok": True, "service": "browserkit-daemon", "version": __version__,
                    "root": str(paths.ROOT),
                    "pid": os.getpid(), "uptime_s": int(time.time() - START_TIME),
-                   "idle_ttl_s": IDLE_TTL}
+                   "idle_ttl_s": IDLE_TTL, "resources": _health_resources()}
             if self._authorized():
                 obj["sessions"] = list(SESSIONS.keys())
             self._send(200, obj)
@@ -1873,6 +2017,10 @@ async def _gc_loop(ttl):
     interval = max(5.0, min(30.0, float(ttl) / 4.0))
     while True:
         await asyncio.sleep(interval)
+        try:
+            route.prune_traces(ROUTE_TRACES)
+        except Exception as e:  # noqa: BLE001
+            _warn_swallow("prune route traces", e)
         now = time.time()
         for name, s in list(SESSIONS.items()):
             try:
@@ -1884,7 +2032,9 @@ async def _gc_loop(ttl):
                     if time.time() - getattr(s, "last_used", now) <= ttl:
                         continue
                     SESSIONS.pop(name, None)
-                    await s.close()
+                    gc_warnings = await _close_session_safe(s)
+                    if gc_warnings:
+                        _warn_swallow(f"idle_gc close warnings {name}: {gc_warnings}")
                     if ephemeral.is_ephemeral(name):
                         _cleanup_ephemeral(name)
                     try:

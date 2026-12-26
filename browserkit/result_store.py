@@ -160,3 +160,19 @@ def get(result_id, offset: int = 0, max_chars: int = 8000) -> dict:
     if end < total:
         out["next_offset"] = end
     return out
+
+def stats() -> dict:
+    """只读统计本机结果目录（条数/总字节），供 /health 资源指标使用；不读取正文。"""
+    count = 0
+    total = 0
+    try:
+        d = results_dir()
+        for p in d.glob("res-*.json"):
+            try:
+                total += p.stat().st_size
+                count += 1
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return {"count": count, "bytes": total, "max_files": MAX_FILES, "max_result_bytes": MAX_BYTES}
