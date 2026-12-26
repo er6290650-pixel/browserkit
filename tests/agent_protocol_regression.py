@@ -730,7 +730,6 @@ def main(argv=None) -> int:
     print(f"\nSUMMARY total={len(results)} passed={sum(1 for r in results if r['ok'])} ok={ok}")
     out = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "profile": args.profile,
            "passed": sum(1 for r in results if r["ok"]), "total": len(results), "results": results}
-    from pathlib import Path
     p = Path(__file__).resolve().parent / "agent_protocol_regression_result.json"
     p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if ok else 1
