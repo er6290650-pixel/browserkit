@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import paths
+from . import __version__, paths
 
 PORT = int(os.environ.get("BK_PORT", "8765"))
 BASE = f"http://127.0.0.1:{PORT}"
@@ -37,11 +37,60 @@ def health(timeout=1.5):
         return None
 
 
-def ensure_daemon(start_timeout=30):
-    h = health()
-    if h and h.get("ok"):
-        return h
-    paths.ensure_dirs()
+def _norm_root(p):
+    try:
+        return os.path.normcase(os.path.abspath(str(p)))
+    except Exception:
+        return str(p or "")
+
+
+def _compatible_health(h):
+    """当前客户端只接受同版本 + 同源码根目录的 daemon，避免升级后继续用旧代码。"""
+    if not isinstance(h, dict) or not h.get("ok"):
+        return False
+    if h.get("service") != "browserkit-daemon":
+        return False
+    if str(h.get("version") or "") != __version__:
+        return False
+    root = h.get("root")
+    if root and _norm_root(root) != _norm_root(paths.ROOT):
+        return False
+    return True
+
+
+def _terminate_mismatched_daemon(h):
+    """优雅停止旧 daemon；超时仍占用端口则按 /health 返回的 pid 终止其进程树。"""
+    pid = h.get("pid") if isinstance(h, dict) else None
+    try:
+        _http("POST", "/shutdown", {}, timeout=8)
+    except Exception:
+        pass
+    deadline = time.time() + 4
+    while time.time() < deadline:
+        time.sleep(0.25)
+        cur = health(timeout=0.7)
+        if not cur or not cur.get("ok"):
+            return True
+    if isinstance(pid, int) and pid != os.getpid():
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            else:
+                os.kill(pid, 15)
+        except Exception:
+            pass
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            time.sleep(0.25)
+            cur = health(timeout=0.7)
+            if not cur or not cur.get("ok"):
+                return True
+    return not (health() or {}).get("ok")
+
+
+def _spawn_daemon():
     env = os.environ.copy()
     env["BK_PORT"] = str(PORT)
     env["PYTHONUTF8"] = "1"
@@ -53,20 +102,47 @@ def ensure_daemon(start_timeout=30):
         kwargs["creationflags"] = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
                                    | getattr(subprocess, "CREATE_NO_WINDOW", 0))
     subprocess.Popen([sys.executable, "-W", "ignore", "-m", "browserkit.daemon", "--port", str(PORT)], **kwargs)
+
+
+def ensure_daemon(start_timeout=30):
+    h = health()
+    if h and h.get("ok"):
+        if _compatible_health(h):
+            return h
+        if h.get("service") == "browserkit-daemon":
+            _terminate_mismatched_daemon(h)
+        else:
+            raise RuntimeError(
+                f"端口 {PORT} 已被其他服务占用（service={h.get('service')!r}），"
+                "请换端口（BK_PORT）或停止占用进程"
+            )
+    paths.ensure_dirs()
+    _spawn_daemon()
     deadline = time.time() + start_timeout
+    last = None
     while time.time() < deadline:
         time.sleep(0.4)
         h = health()
         if h and h.get("ok"):
-            return h
+            last = h
+            if _compatible_health(h):
+                return h
+    if last:
+        raise RuntimeError(
+            f"守护进程版本/源码目录不匹配：客户端 {__version__} @ {paths.ROOT}，"
+            f"实际运行 {last.get('version')} @ {last.get('root')}；可手动 bk stop 后重试"
+        )
     raise RuntimeError(f"守护进程启动超时，日志见: {paths.DAEMON_LOG}")
 
 
-def api_open(profile="default", url=None, engine=None, headless=None, proxy=None, fallback=None):
+def api_open(profile="default", url=None, engine=None, headless=None, proxy=None, fallback=None,
+             allow_local_file=False):
     ensure_daemon()
     payload = {"profile": profile}
     if url:
         payload["url"] = url
+    if allow_local_file:
+        payload["allow_local_file"] = True
     if engine:
         payload["engine"] = engine
     if headless is not None:

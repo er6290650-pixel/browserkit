@@ -114,6 +114,30 @@ def guidance_for(code: str, message: str = "", details=None, context: str | None
             "hint": "ref/handle/snapshot_id 已过期：重新 snapshot（旧接口）或 /v1/observe，再使用新 handle 操作。",
             "retryable": False,
         }
+    if c in ("URL_SCHEME_NOT_ALLOWED", "LOCAL_FILE_HOST_NOT_ALLOWED", "LOCAL_DIRECTORY_NOT_ALLOWED", "INVALID_URL"):
+        return {
+            "next_action": _next("observe", {}, "改用允许的 http/https/about:blank；本地 HTML 需显式 --allow-local-file 且不能是目录"),
+            "hint": "导航 URL 被安全策略拒绝：默认只允许 http/https/about:blank；file:// 默认关闭（需 --allow-local-file，且目录列举始终禁止）；javascript:/data:/chrome: 等不支持。",
+            "retryable": False,
+        }
+    if c in ("INVALID_PROFILE", "PROFILE_NOT_FOUND", "INVALID_PROFILE_NAME"):
+        return {
+            "next_action": _next("profile_list", {}, "查看已有 profile 名称；或按规则创建新 profile"),
+            "hint": "profile 名只能含字母/数字/-/_（1~40 字符），不能为空、不能含斜杠、不能使用 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9），不能静默回退 default。",
+            "retryable": False,
+        }
+    if c in ("PROXY_UNAVAILABLE", "PROXY_UNREACHABLE", "PROXY_ERROR"):
+        return {
+            "next_action": _next("shell", {"command": "bk proxy test"}, "检查代理节点健康或改用 --proxy direct"),
+            "hint": "代理不可用：profile.proxy=null 现在表示直连；要用代理池请显式设 proxy=auto 或 --proxy auto；先 bk proxy test 验活，坏节点不要启用。",
+            "retryable": False,
+        }
+    if c == "DAEMON_VERSION_MISMATCH":
+        return {
+            "next_action": _next("shell", {"command": "bk stop && bk doctor"}, "重启 daemon 以加载当前版本代码"),
+            "hint": "本机 daemon 版本或源码目录与当前客户端不一致；升级后需要重启 daemon（新版客户端通常会自动重启）。",
+            "retryable": False,
+        }
     if c in ("TARGET_REQUIRED", "INVALID_HANDLE", "INVALID_ACTION", "ACTION_NOT_IMPLEMENTED", "FIELDS_REQUIRED",
              "INVALID_FIELD", "TOO_MANY_FIELDS", "SELECT_VALUE_REQUIRED", "URL_REQUIRED"):
         return {

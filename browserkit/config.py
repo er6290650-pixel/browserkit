@@ -21,7 +21,7 @@ DEFAULT_PROFILE = {
     "block_webrtc": False,
     "block_images": False,
     "block_webgl": False,
-    "proxy": None,            # 代理池 id 或代理 URL；null=跟随代理池轮换策略；direct=直连
+    "proxy": None,            # v1.25 语义：null/空/direct=直连；auto/pool=按代理池轮换；id/URL=固定出口
     "fallback": "off",        # 网络回退：已全局自动关闭（防止同一账号出口 IP 跨国跳变）
     "channel": None,          # chromium 引擎的 channel（默认自动寻找 Chrome/Edge）
     "user_agent": None,       # chromium 引擎可选手动 UA
@@ -49,6 +49,19 @@ def normalize_fallback(value=None):
     return value if value in ("off", "dallas") else "off"
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL",
+                 *(f"COM{i}" for i in range(1, 10)),
+                 *(f"LPT{i}" for i in range(1, 10))}
+PROXY_SEMANTICS_VERSION = 2
+
+
+def validate_profile_name(name):
+    raw = "" if name is None else str(name)
+    if not NAME_RE.fullmatch(raw):
+        raise ValueError("profile 名称只能包含字母、数字、-、_，长度 1~40")
+    if raw.upper() in _WIN_RESERVED:
+        raise ValueError(f"profile 名称不能使用 Windows 保留设备名: {raw}")
+    return raw
 
 
 def _atomic_write(path, data):
@@ -71,10 +84,11 @@ def load_json(path, default):
 
 def _default_profiles_doc():
     return {
+        "proxy_semantics": PROXY_SEMANTICS_VERSION,
         "default_profile": "default",
         "profiles": {
-            "default": {**DEFAULT_PROFILE, "notes": "Camoufox(Camoucat) Firefox 内核：引擎级环境参数 + 交互节拍（humanize）"},
-            "chrome": {**DEFAULT_PROFILE, "engine": "chromium",
+            "default": {**deepcopy(DEFAULT_PROFILE), "notes": "Camoufox(Camoucat) Firefox 内核：引擎级环境参数 + 交互节拍（humanize）"},
+            "chrome": {**deepcopy(DEFAULT_PROFILE), "engine": "chromium",
                        "notes": "Patchright 驱动系统 Chrome：Chromium 路线 + 平滑鼠标/键盘"},
         },
     }
@@ -89,8 +103,21 @@ def load_profiles_doc():
     doc = load_json(paths.CONFIG_FILE, {"default_profile": "default", "profiles": {}})
     doc.setdefault("profiles", {})
     doc.setdefault("default_profile", next(iter(doc["profiles"]), "default"))
-    # 自动修复历史配置：把残留的 fallback=dallas 一律落盘为 off
     changed = False
+    # v1.25 语义迁移：旧版 proxy:null 实际会自动走代理池；迁移为显式 auto 保留既有出口行为，
+    # 新创建的 profile 默认 null=直连。只迁移一次（proxy_semantics=2 后不再改）。
+    try:
+        sem = int(doc.get("proxy_semantics") or 1)
+    except Exception:
+        sem = 1
+    if sem < PROXY_SEMANTICS_VERSION:
+        for prof in doc["profiles"].values():
+            if isinstance(prof, dict):
+                if "proxy" not in prof or prof.get("proxy") is None:
+                    prof["proxy"] = "auto"
+        doc["proxy_semantics"] = PROXY_SEMANTICS_VERSION
+        changed = True
+    # 自动修复历史配置：把残留的 fallback=dallas 一律落盘为 off
     if DISABLE_IP_FALLBACK:
         for prof in doc["profiles"].values():
             if isinstance(prof, dict) and prof.get("fallback") != "off":
@@ -126,34 +153,33 @@ def get_profile(name):
     doc = load_profiles_doc()
     if name not in doc["profiles"]:
         raise KeyError(f"profile '{name}' 不存在。可用: {', '.join(doc['profiles']) or '(无)'}；可用 `bk profile create {name}` 创建")
-    prof = {**DEFAULT_PROFILE, **doc["profiles"][name]}
+    prof = {**deepcopy(DEFAULT_PROFILE), **deepcopy(doc["profiles"][name])}
     prof["fallback"] = normalize_fallback(prof.get("fallback"))
     return prof
 
 
 def create_profile(name, **overrides):
-    if not NAME_RE.fullmatch(name or ""):
-        raise ValueError("profile 名称只能包含字母、数字、-、_，长度 1~40")
+    name = validate_profile_name(name)
     doc = load_profiles_doc()
     if name in doc["profiles"]:
         raise ValueError(f"profile '{name}' 已存在")
-    prof = {**DEFAULT_PROFILE, **{k: v for k, v in overrides.items() if v is not None and k in DEFAULT_PROFILE}}
+    prof = {**deepcopy(DEFAULT_PROFILE), **deepcopy({k: v for k, v in overrides.items() if v is not None and k in DEFAULT_PROFILE})}
     prof["fallback"] = normalize_fallback(prof.get("fallback"))
     prof["created_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     doc["profiles"][name] = prof
     save_profiles_doc(doc)
-    return prof
+    return deepcopy(prof)
 
 
 def update_profile(name, **changes):
     doc = load_profiles_doc()
     if name not in doc["profiles"]:
         raise KeyError(f"profile '{name}' 不存在")
-    doc["profiles"][name].update({k: v for k, v in changes.items() if k in DEFAULT_PROFILE})
+    doc["profiles"][name].update({k: deepcopy(v) for k, v in changes.items() if k in DEFAULT_PROFILE})
     if DISABLE_IP_FALLBACK:
         doc["profiles"][name]["fallback"] = "off"
     save_profiles_doc(doc)
-    out = {**DEFAULT_PROFILE, **doc["profiles"][name]}
+    out = {**deepcopy(DEFAULT_PROFILE), **deepcopy(doc["profiles"][name])}
     out["fallback"] = normalize_fallback(out.get("fallback"))
     return out
 

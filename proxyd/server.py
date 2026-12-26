@@ -61,7 +61,7 @@ def _demand_refresh(label=None):
     def run():
         global _demand_running
         try:
-            sources.pull_free("auto", limit=2, timeout=8)
+            sources.pull_free("auto", limit=2, timeout=8, enable=False)
         except Exception:  # noqa: BLE001
             pass
         finally:

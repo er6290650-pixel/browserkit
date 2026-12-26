@@ -91,7 +91,7 @@ def _next_id(doc, prefix="p"):
     return f"{prefix}{n}"
 
 
-def add_proxy(url, label="", region="", pid=None):
+def add_proxy(url, label="", region="", pid=None, disabled=False, source=""):
     url = (url or "").strip()
     parse_proxy_url(url)
     with store.LOCK:
@@ -104,7 +104,8 @@ def add_proxy(url, label="", region="", pid=None):
             pid = f"p{random.randint(100, 999)}"
         entry = {
             "id": pid, "url": url, "label": label, "region": region,
-            "disabled": False, "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "source": source or "manual",
+            "disabled": bool(disabled), "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         doc["proxies"].append(entry)
         store.save_doc(doc)
@@ -199,39 +200,58 @@ def set_mode(mode):
 
 
 def _eligible(doc, label=None):
-    entries = [p for p in doc["proxies"] if not p.get("disabled")]
+    """只返回启用且明确验活成功的节点；不再回退到未验活/已失效节点。"""
+    entries = [p for p in doc["proxies"] if not p.get("disabled") and p.get("healthy") is True]
     if label:
         key = str(label).lower()
         entries = [p for p in entries if key in str(p.get("label", "")).lower()]
-    ok = [p for p in entries if p.get("healthy") is not False]
-    return ok or entries
+    return entries
 
 
 def _probe(entry, timeout=12):
-    """真正走代理请求出口 IP（顺便拿国家/城市/时区）。不写池。"""
+    """走代理做双目标 HTTPS 验活：出口 IP + 真实站点 example.com 可达。不写池。"""
     import requests
     proxies = {"http": entry["url"], "https": entry["url"]}
     res = {"id": entry.get("id"), "ok": False}
     t0 = time.time()
-    endpoints = (
-        ("http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,timezone,query", True),
-        ("https://api.ipify.org?format=json", False),
-    )
     last_err = None
-    for url, geo in endpoints:
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"}
+
+    def _get(url, t):
+        return requests.get(url, proxies=proxies, timeout=(min(4.0, max(1.0, float(t))), float(t)),
+                            headers=headers)
+
+    ip = None
+    try:
+        r = _get("https://api.ipify.org?format=json", timeout)
+        if r.status_code == 200:
+            ip = (r.json() or {}).get("ip")
+            if not ip:
+                last_err = "ipify 返回缺少 ip"
+        else:
+            last_err = f"ipify HTTP {r.status_code}"
+    except Exception as e:  # noqa: BLE001
+        last_err = f"ipify {type(e).__name__}: {str(e)[:160]}"
+    if ip:
         try:
-            r = requests.get(url, proxies=proxies, timeout=timeout)
-            if r.status_code == 200:
-                data = r.json()
-                ip = data.get("ip") or data.get("query")
-                if ip:
-                    res.update(ok=True, ip=ip, ms=int((time.time() - t0) * 1000))
-                    if geo and data.get("status") == "success":
-                        res.update(country=data.get("country"), country_code=data.get("countryCode"),
-                                   city=data.get("city"), timezone=data.get("timezone"))
-                    break
+            r2 = _get("https://example.com/", timeout)
+            if r2.status_code == 200 and (r2.text or "").strip():
+                res.update(ok=True, ip=ip, ms=int((time.time() - t0) * 1000))
+            else:
+                last_err = f"example.com HTTP {r2.status_code}"
         except Exception as e:  # noqa: BLE001
-            last_err = str(e)[:200]
+            last_err = f"example.com {type(e).__name__}: {str(e)[:160]}"
+    if res.get("ok"):
+        # 地理位置只是补充信息，失败不影响验活结果
+        try:
+            rg = _get("http://ip-api.com/json/?fields=status,country,countryCode,city,timezone,query",
+                      min(float(timeout), 4.0))
+            data = rg.json() if rg.status_code == 200 else {}
+            if data.get("status") == "success":
+                res.update(country=data.get("country"), country_code=data.get("countryCode"),
+                           city=data.get("city"), timezone=data.get("timezone"))
+        except Exception:  # noqa: BLE001
+            pass
     if not res.get("ok") and last_err:
         res["error"] = last_err
     return res
@@ -340,7 +360,7 @@ def select(consumer="default", profile_proxy=None, forced=None, mode_override=No
 
         entries = _eligible(doc, label=label)
         if not entries or mode == "none":
-            return None, mode
+            return None, ("none" if mode == "none" else "no_healthy_proxy")
 
         entry = None
         if mode == "sticky":

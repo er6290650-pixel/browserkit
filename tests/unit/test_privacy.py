@@ -131,19 +131,41 @@ def test_export_blocked_untrusted_and_allowed_trusted(monkeypatch):
 
 def test_eval_cookie_storage_result_hidden(monkeypatch):
     _mock_runtime(monkeypatch, {})
+    # v1.25：按结果内容脱敏（Cookie 名/值对只替换值），不匹配 JS 源码关键字
     out = privacy.apply_action_result({"ok": True, "result": "sid=abc; theme=dark"}, action="eval",
                                       params={"script": "() => document.cookie"})
-    assert out["result"] == "***" and out["privacy"]["redacted"] is True
+    assert out["result"] == "sid=***; theme=dark" and out["privacy"]["redacted"] is True
     # 同回执其他字段仍需脱敏，不能因 result 被隐藏就跳过
     out = privacy.apply_action_result(
         {"ok": True, "result": "s", "blockers": [{"text": "go alice@example.com"}]},
-        action="eval", params={"script": "() => localStorage.getItem('s')"})
+        action="eval", params={"script": "() => localStorage.getItem('s')"},
+        eval_context={"cookie_names": [], "secret_values": ["s"]})
     assert out["result"] == "***" and "alice@example.com" not in out["blockers"][0]["text"]
     assert "***" in out["blockers"][0]["text"]
     # 普通 eval 不整段隐藏，但字符串里的密钥/邮箱仍按模式脱敏
     out = privacy.apply_action_result({"ok": True, "result": {"email": "a@b.com", "token": "sk-1234567890abcdef"}},
                                       action="eval", params={"script": "() => ({email: 1})"})
     assert out["result"]["email"] == "***" and out["result"]["token"] == "***"
+
+
+def test_eval_redaction_is_content_based_not_source_keyword(monkeypatch):
+    _mock_runtime(monkeypatch, {})
+    ctx = {"cookie_names": ["secret_cookie"], "secret_values": ["SECRETVALUE123"]}
+    # 绕过源码关键字（document['coo'+'kie']）仍按结果值脱敏
+    out = privacy.apply_action_result({"ok": True, "result": "secret_cookie=SECRETVALUE123"}, action="eval",
+                                      params={"script": "document['coo'+'kie']"}, eval_context=ctx)
+    assert "SECRETVALUE123" not in out["result"] and "secret_cookie=***" == out["result"]
+    # 正常 document.cookie 同样不回显明文
+    out = privacy.apply_action_result({"ok": True, "result": "secret_cookie=SECRETVALUE123"}, action="eval",
+                                      params={"script": "document.cookie"}, eval_context=ctx)
+    assert "SECRETVALUE123" not in out["result"]
+    # 不误伤：长度/切片等普通结果保持原样
+    out = privacy.apply_action_result({"ok": True, "result": 0}, action="eval",
+                                      params={"script": "localStorage.length"}, eval_context=ctx)
+    assert out["result"] == 0
+    out = privacy.apply_action_result({"ok": True, "result": "sec"}, action="eval",
+                                      params={"script": "document.cookie.slice(0,3)"}, eval_context=ctx)
+    assert out["result"] == "sec"
 
 
 def test_sniff_summary_preserves_place_metadata():

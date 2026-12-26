@@ -97,6 +97,7 @@ _IDCARD_RE = re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])")
 _CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 _COOKIE_HEADER_RE = re.compile(r"(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+")
+_COOKIE_PAIR_RE = re.compile(r"(?<![\w.-])([A-Za-z0-9_.\-]{1,128})=([^;\s\r\n]+)")
 _REL_QUERY_RE = re.compile(r"^([^?\s]+)\?([^#\s]+)(?:#.*)?$")
 
 _SECRET_VALUE_PATTERNS = [
@@ -345,6 +346,60 @@ def _sanitize_segment(s: str, h: set[str]) -> str:
     return s
 
 
+def _is_cookie_pair_key(key: str, cookie_names: set[str]) -> bool:
+    k = str(key or "")
+    kl = k.lower()
+    if kl in cookie_names:
+        return True
+    if journal._is_secret_key(k):
+        return True
+    return any(hint in kl for hint in ("cookie", "session", "sid", "token", "auth", "login"))
+
+
+def _sanitize_eval_string(value: str, hide: set[str], ctx: dict | None = None) -> str:
+    """v1.25：按 eval 结果内容脱敏，而不是匹配 JS 源码关键字。
+
+    - 结果正好等于当前页面 cookie/localStorage/sessionStorage 真值 → 整体 ***；
+    - 结果含较长真值（>=4 字符）或 Cookie 名/值对 → 只替换值，保留结构；
+    - 数字/长度/切片等普通结果不会被整段误伤（如 localStorage.length -> 0）。
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    hide_names = set(hide)
+    cookie_names = {str(x).lower() for x in ((ctx or {}).get("cookie_names") or []) if str(x)}
+    secret_values = sorted({str(x) for x in ((ctx or {}).get("secret_values") or [])
+                            if isinstance(x, (str, int, float)) and str(x)},
+                           key=len, reverse=True)
+    if value in secret_values:
+        return "***"
+    out = value
+    for sv in secret_values:
+        if len(sv) >= 4 and sv in out:
+            out = out.replace(sv, "***")
+    if "cookies" in hide_names or "secrets" in hide_names:
+        def repl(m):
+            k, v = m.group(1), m.group(2)
+            if v == "***":
+                return m.group(0)
+            if _is_cookie_pair_key(k, cookie_names):
+                return f"{k}=***"
+            return m.group(0)
+        out = _COOKIE_PAIR_RE.sub(repl, out)
+    return sanitize_text(out, hide_names)
+
+
+def _sanitize_eval_value(obj, hide: set[str], ctx: dict | None = None, _depth=0):
+    if _depth > 12:
+        return obj
+    if isinstance(obj, str):
+        return _sanitize_eval_string(obj, hide, ctx)
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_eval_value(x, hide, ctx, _depth + 1) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_eval_value(v, hide, ctx, _depth + 1) for k, v in obj.items()}
+    return obj
+
+
 def sanitize_text(value: str, hide) -> str:
     """对字符串做模式级脱敏；已入库隐私优先替换成 <bk:...> token，且 token 不再被正则破坏。"""
     if not isinstance(value, str) or not value:
@@ -500,25 +555,26 @@ def trust_required(action: str, profile: str | None = None) -> dict:
     }
 
 
-def apply_action_result(res, action: str | None = None, params: dict | None = None, profile: str | None = None):
+def apply_action_result(res, action: str | None = None, params: dict | None = None, profile: str | None = None,
+                        eval_context: dict | None = None):
     """对 Agent 可见回执做统一隐私过滤；返回新对象（不修改入参）。"""
     p = load_policy()
     hide = set(p["hide"])
     if not hide or not isinstance(res, dict):
         return res
-    # eval 访问 Cookie/Storage 且对应类别隐藏：结果隐藏，但同回执其余字段仍要脱敏
-    eval_hide = False
-    if action == "eval" and res.get("ok") and isinstance((params or {}).get("script"), str):
-        script = str((params or {}).get("script") or "")
-        eval_hide = bool("cookies" in hide and re.search(r"document\.cookie|localStorage|sessionStorage|indexedDB", script, re.I))
     # 导出登录态：即使调用方跳过 daemon 预检，也在回执层拦截
     if action in ("export_state", "export_cookies") and blocks_export(p):
         return trust_required(action, profile)
     _changed = [False]
     out = _redact_obj(deepcopy(res), hide, action=action, params=params, _changed=_changed)
-    if eval_hide and isinstance(out, dict):
-        out["result"] = "***"
-        _changed[0] = True
+    eval_masked = False
+    if action == "eval" and isinstance(out, dict) and out.get("ok") and "result" in out:
+        before = out.get("result")
+        after = _sanitize_eval_value(before, hide, eval_context)
+        if after != before:
+            out["result"] = after
+            _changed[0] = True
+            eval_masked = True
     if _changed[0] and isinstance(out, dict):
         meta = out.get("privacy") if isinstance(out.get("privacy"), dict) else {}
         meta.update({
@@ -526,8 +582,8 @@ def apply_action_result(res, action: str | None = None, params: dict | None = No
             "hidden": [c for c in CATEGORY_ORDER if c in hide],
             "redacted": True,
             "vault": privacy_vault.status().get("count", 0),
-            "hint": ("不信任模式：eval 访问 Cookie/Storage 的结果已隐藏；调试需 bk trust on。"
-                     if eval_hide else
+            "hint": ("不信任模式：eval 结果中的 Cookie/Storage 等隐私值已按内容脱敏；调试需 bk trust on。"
+                     if eval_masked else
                      ("当前为不信任模式（默认），隐私内容已隐藏；已入库项以 <bk:类型:格式头:h=...> 引用显示，"
                       "真值只在 fill/type/fetch/inject 运行时注入。" if not p["enabled"]
                       else "信任模式下仍有自定义隐藏类别生效；bk trust show 查看。")),

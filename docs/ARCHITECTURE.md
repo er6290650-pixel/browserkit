@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.24.0）
+# browserkit Architecture / 架构说明（v1.25.0）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -299,3 +299,9 @@ CLI/MCP/daemon never import it.
 - v1.19 Lightpanda is an **optional external process** for read-only `fetch` only (AGPL-3.0; not bundled, never auto-downloaded; no rendering/screenshots/coordinate clicks/login state/cookies/extensions/fingerprint spoofing; not a sandbox; not an `open` engine). Its `fetch --dump html` CLI returns `status=null` (no HTTP status); custom headers/request bodies/non-GET are explicitly rejected (`LIGHTPANDA_UNSUPPORTED`) instead of silently ignored. Performance figures quoted upstream come from Lightpanda's own benchmarks and may not hold for every page. Unit tests use a fake local binary and are offline; the lite bundle ships no Lightpanda binary.
 - v1.18 batch/script is an orchestration and receipt-compaction layer, **not** a sandbox or anti-exfiltration system. `bk script run --allow-code` executes arbitrary local Python with the user's OS privileges and no isolation; it is CLI-only, opt-in, never exposed via MCP/daemon, and documented as such. Advanced anti-exfiltration policies stay a placeholder. Batch/script unit tests are offline (fake executors/daemons); the portable-bundle smoke test covers `batch validate` / `script --dry-run` / `script run --allow-code` in the lite package.
 - v1.20 release tooling is local developer automation, **not** a sandbox, code-signing system, approval workflow or uploader. It relies on local git/gh auth and GitHub API availability (retries may still fail on network outages); `windows-smoke` CI builds a `--no-embed` source bundle and runs the basic smoke only (no embedded Python, no browser); real-browser smoke is run locally through `smoke_bundle.py --browser` and covers only a local `file://` page via chromium. Sync never deletes extra files in target dirs.
+
+### 4.8 v1.25 Safety & daemon negotiation
+
+- `browserkit/url_guard.py` centralizes top-level navigation validation (`http/https/about:blank` only by default; `file://` requires `--allow-local-file` and never permits directory listing) and raises structured `UrlPolicyError` (`URL_SCHEME_NOT_ALLOWED`, `LOCAL_DIRECTORY_NOT_ALLOWED`, `INVALID_URL`).
+- `Session` keeps a monotonic `_ref_next` counter and `_snapshot_url`; navigation/reload/tab switch clears `_ref_map`, so stale refs fail immediately with `STALE_HANDLE` instead of CSS waiting. Daemon `/health` exposes `version` + `root`; client restarts mismatched daemons before use.
+- Proxy semantics v1.25: `profile.proxy=null` = direct; `auto` = proxyd healthy-only selection; legacy configs migrate once via `proxy_semantics: 2`. Eval privacy is content-based using current cookie/storage values gathered by `Session.privacy_context()`.

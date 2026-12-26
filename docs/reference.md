@@ -8,11 +8,11 @@
 
 | 分类 | 命令 |
 |---|---|
-| 会话 | `open [profile] [--url URL] [--engine camoufox\|chromium] [--headed\|--headless] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--no-snapshot]`、`close [-p] [--force]`（验证/提交/跳转中默认拒绝静默关闭）、`phase [-p]`、`sessions`、`status`、`serve [--port N] [--idle-ttl 秒]`、`stop` |
+| 会话 | `open [profile] [--url URL] [--engine camoufox\|chromium] [--headed\|--headless] [--proxy direct\|auto\|ID\|URL] [--fallback off\|dallas] [--allow-local-file] [--no-snapshot]`、`close [-p] [--force]`（验证/提交/跳转中默认拒绝静默关闭）、`phase [-p]`、`sessions`、`status`、`serve [--port N] [--idle-ttl 秒]`、`stop` |
 | 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]`（命中访问挑战页（challenge page）自动等待其通过，默认 12 秒、0=只探测）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用平滑拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000]`、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 避免 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等访问挑战页（challenge page）自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
 | 弹窗与观测 | `dialog [--mode accept\|dismiss] [--prompt-text TXT] [--clear]`、`downloads [--wait 秒]`、`netlog [--limit N] [--filter URL子串] [--resource-type document\|xhr\|fetch\|script\|image\|stylesheet...] [--clear]`、`cookies [get\|set NAME VALUE --url URL \| clear] [--url URL]... [--domain D] [--path P] [--http-only] [--secure]` |
 | 登录态 | `export-state [PATH]`、`import-state PATH`、`export-cookies [PATH] [--format netscape\|header]` |
-| 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy ID\|URL\|direct] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
+| 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy direct|auto|ID|URL] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
 | 代理池 | `proxy list [--healthy\|--unhealthy] [--label 渠道]`、`proxy add URL [--id p1] [--label 名称] [--region US]`、`proxy import FILE [--label 渠道] [--region US] [--prefix 前缀]`（`-` 读 stdin）、`proxy remove ID`、`proxy enable ID`、`proxy disable ID`、`proxy test [ID] [--concurrency 8] [--timeout 12] [--only-unhealthy]`、`proxy mode sticky\|round_robin\|random\|none`、`proxy rotate [profile]`、`proxy pull [--source auto\|proxmint\|monosans\|goodips\|zdaye\|89ip\|geonode] [--limit N] [--timeout N] [--dry-run]` |
 | 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
 | 本地策略遥测 (v1.17) | `telemetry status`（默认）、`telemetry on`、`telemetry off`、`telemetry report [--days N]`、`telemetry clear --yes`（默认关闭、纯本地、不联网、不上传仓库；`BK_TELEMETRY` / `BK_TELEMETRY_DIR` 可覆盖） |
@@ -102,7 +102,7 @@ MCP 客户端配置（通用）：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 健康检查（`version、pid、uptime_s、idle_ttl_s、sessions`） |
+| GET | `/health` | 健康检查（`version、root、pid、uptime_s、idle_ttl_s、sessions`） |
 | GET | `/sessions` | 会话列表（含 `last_used`） |
 | POST | `/open` | `{profile, url?, engine?, headless?, proxy?}` 打开/复用会话（死会话自动重建） |
 | POST | `/action` | `{profile, action, ...params}`，action 见下 |（`action=fetch` 无需 open，支持 `engine=http|lightpanda`、`wait_until`、`wait_ms`、`obey_robots`；Lightpanda 为外部可选只读后端，v1.19）
@@ -125,7 +125,7 @@ MCP 客户端配置（通用）：
 - 阶段保护（v1.6）：`/close` 默认先探测页面阶段，返回 `{ok:false, code:"SESSION_PENDING", phase, phase_state, next_action, hint}` 且保留会话；`force:true` 跳过保护直接关闭。
 - 失败自解释（v1.6）：失败响应（旧 `/action` 或 `/v1/*`）统一尽量补 `next_action` + `hint` + `retryable`，如 `STALE_HANDLE→observe`、`NOT_OPEN→open`、`TIMEOUT→wait_and_observe`、`CAPTCHA→human_or_confirm`。
 - 错误码：`/action` 对死会话返回 `{"ok":false,"code":"SESSION_DEAD","profile":...}`；未打开返回 `{"ok":false,"code":"NOT_OPEN",...}`（HTTP 仍为 200，不再抛 500）。
-- 空闲回收：`bk.cmd serve --idle-ttl N` 或 `BK_IDLE_TTL=N`（秒，0=关闭），超时会话由后台 `_gc_loop` 自动关闭；每个会话记录 `last_used`。
+- 空闲回收：`bk.cmd serve --idle-ttl N` 或 `BK_IDLE_TTL=N`（秒，0=关闭；默认 1800），超时会话由后台 `_gc_loop` 自动关闭；每个会话记录 `last_used`。
 - 超时：单个 action 默认 240s 超时。
 
 ### Agent Protocol v1（`/v1/*`）
@@ -335,3 +335,15 @@ MCP 客户端配置（通用）：
 - `bk` 参数解析错误：统一输出 JSON `{"ok":false,"code":"INVALID_ARGS","error":"...","retryable":false,"next_action":{"action":"observe"}}` 并以退出码 2 结束；不再输出 argparse 文本 usage。
 - 失败指引：`STALE_HANDLE` / `STALE_SNAPSHOT` / `SNAPSHOT_REQUIRED` 改为 `retryable=false`；旧接口 ref 语法是 `e1` 或 `ref=...`（`r999999` 非 ref 语法）。
 - `tests/agent_protocol_regression.py`：测试期间临时开启信任并恢复 `runtime.json`（兼容 cookies/`confirm_token` 默认打码），干净环境 55/55。
+
+## v1.25 新增 / 变更：第四轮实测 P0/P1 修复
+
+- **代理语义**：`profile.proxy=null` 严格直连（不再自动走代理池）；`auto`/`pool` 显式走代理池健康节点；旧配置 `proxy_semantics<2` 一次性把 null 迁为 `auto` 保留既有出口绑定；新建 profile 默认 null 直连。`bk proxy pull` 新节点默认 `disabled`，`--enable`（MCP `proxy_pull{enable:true}`）才启用；proxyd 仅 `enabled && healthy is True` 可选，验活走 HTTPS 出口 IP + example.com 双目标。`open` 对选定代理做 2.5s TCP 预检，失败返回 `PROXY_UNREACHABLE`（`retryable=false`，hint 指向 `bk proxy test`/`--proxy direct`）。
+- **eval 隐私**：`privacy.apply_action_result(..., eval_context=...)` 按结果值/Cookie 名值对脱敏（保留 `name=***` 结构），`document['coo'+'kie']` 等混淆表达式不再漏明文；`localStorage.length`、`document.cookie.slice(0,3)` 等普通结果不再整段误伤。
+- **daemon 版本协商**：`GET /health` 返回 `version` + `root`；客户端发现 `service/version/root` 不一致会优雅停止旧 daemon（超时按 pid 终止进程树）并启动当前版本；默认 `idle_ttl_s=1800`；忽略客户端提前断开（WinError 10054）traceback。
+- **URL 白名单**：`bk open/goto ... [--allow-local-file]`（MCP `browser_open/browser_goto allow_local_file`）；默认只允许 `http/https/about:blank`；`file://` 默认 `URL_SCHEME_NOT_ALLOWED`（`retryable=false`），显式允许时仅具体本地文件，目录返回 `LOCAL_DIRECTORY_NOT_ALLOWED`；`javascript:`/`data:`/`chrome:` 等直接拒绝。
+- **ref/profile/契约**：snapshot ref 全局递增；导航/重载/切页清空 ref 映射；旧 ref 与 `r\d+`（如 `r999999`）立即 `STALE_HANDLE`（`retryable=false`）。空 profile 返回 `INVALID_PROFILE`（不回退 default）；拒绝 `CON/PRN/AUX/NUL/COM1-9/LPT1-9` 等保留名；`profile create/set` 异常结构化；`TARGET_REQUIRED/URL_REQUIRED` 补齐全部失败字段；`profiles.json` 默认字段深拷贝；`profile_created/profile_created_note` 仅在自动建 profile 时返回。
+- **测试**：全量单测 207 passed；`smoke_test.py` 双引擎 88/0；`agent_protocol_regression.py` 55/55；真机复核见 `docs/MODES.md` §14。
+- 完整中英免责声明见 `docs/MODES.md` 第 14 节。
+
+

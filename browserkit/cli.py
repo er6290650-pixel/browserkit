@@ -14,6 +14,7 @@ from . import (__version__, batch, client, config, data_clean, downloader, engin
                preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, safety,
                session, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
+from .agent.contract import enrich_failure  # noqa: E402
 
 _CLI_LOG_CTX = None
 _CLI_LOGGED = False
@@ -427,8 +428,9 @@ def build_parser():
     g = p.add_mutually_exclusive_group()
     g.add_argument("--headless", dest="headless", action="store_true", default=None, help="无头模式")
     g.add_argument("--headed", dest="headless", action="store_false", help="有头模式（默认）")
-    p.add_argument("--proxy", help="代理池 id / 代理 URL；direct 表示本次直连")
+    p.add_argument("--proxy", help="代理：direct / auto / 代理池 id / 代理 URL；默认按 profile.proxy（null=直连）")
     p.add_argument("--fallback", choices=["off", "dallas"], help="已全局自动关闭 IP 回退；兼容保留该参数，传入 dallas 也会被规范化成 off")
+    p.add_argument("--allow-local-file", dest="allow_local_file", action="store_true", help="显式允许打开本机 HTML 文件（file://；默认禁止，目录列举始终禁止）")
     p.add_argument("--no-snapshot", action="store_true", help="不返回首屏快照，只返回会话信息")
     p.add_argument("-p", "--profile", default=None, help=argparse.SUPPRESS)
 
@@ -448,6 +450,7 @@ def build_parser():
     p.add_argument("--timeout", type=int, default=45000)
     p.add_argument("--challenge-wait", dest="challenge_wait", type=float, default=12.0,
                    help="命中访问挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
+    p.add_argument("--allow-local-file", dest="allow_local_file", action="store_true", help="显式允许导航到本机 HTML 文件（file://；默认禁止）")
 
     # --- v1.9 运行模式 + 指纹自检 ---
     mp = sub.add_parser("mode", help="运行模式：eco(边缘节能) / lite(绿色轻量) / heavy(重型满配)")
@@ -982,6 +985,7 @@ def build_parser():
     q.add_argument("--source", choices=["auto"] + list(proxy_sources.SOURCES), default="auto")
     q.add_argument("--limit", type=int, default=10, help="目标可用代理数（默认 10）")
     q.add_argument("--timeout", type=int, default=8, help="单个代理验活超时秒数（默认 8）")
+    q.add_argument("--enable", action="store_true", help="入池后立即启用（v1.25 起免费源默认 disabled，避免坏代理被自动选中）")
     q.add_argument("--dry-run", dest="dry_run", action="store_true", help="只验活不写入代理池")
 
     # v1.18：批量模式 & 声明式脚本工作流 + 显式 opt-in 本地 Python 脚本
@@ -1444,8 +1448,15 @@ def main(argv=None):
 
         # --- 会话 ---
         if cmd == "open":
-            prof = args.profile_pos or args.profile or "default"
-            res = client.api_open(profile=prof, url=args.url, engine=args.engine, headless=args.headless, proxy=args.proxy, fallback=args.fallback)
+            if args.profile_pos is not None:
+                prof = args.profile_pos
+            elif args.profile is not None:
+                prof = args.profile
+            else:
+                prof = "default"
+            res = client.api_open(profile=prof, url=args.url, engine=args.engine, headless=args.headless,
+                                  proxy=args.proxy, fallback=args.fallback,
+                                  allow_local_file=bool(args.allow_local_file))
             if args.no_snapshot:
                 res.pop("refs", None)
                 res.pop("text", None)
@@ -1458,7 +1469,8 @@ def main(argv=None):
         # --- 页面动作 ---
         if cmd == "goto":
             return out(client.api_action(p, "goto", url=args.url, wait_until=args.wait_until, timeout=args.timeout,
-                                         challenge_wait=args.challenge_wait))
+                                         challenge_wait=args.challenge_wait,
+                                         allow_local_file=bool(args.allow_local_file)))
         if cmd == "snap":
             return out(client.api_action(p, "snapshot", max_refs=args.max_refs, max_text=args.max_text,
                                          include_text=not args.no_text, ax=args.ax, max_ax_nodes=args.max_ax_nodes,
@@ -1647,10 +1659,15 @@ def main(argv=None):
             if args.action == "show":
                 return out({"ok": True, "profile": args.name, "config": config.get_profile(args.name)})
             if args.action == "create":
-                prof = config.create_profile(args.name, engine=args.engine, os=args.os, locale=args.locale,
-                                             timezone=args.timezone,
-                                             proxy=args.proxy, fallback=args.fallback, headless=args.headless, user_agent=args.user_agent,
-                                             extensions=_csv(args.extensions), userscripts=_csv(args.userscripts))
+                try:
+                    prof = config.create_profile(args.name, engine=args.engine, os=args.os, locale=args.locale,
+                                                 timezone=args.timezone,
+                                                 proxy=args.proxy, fallback=args.fallback, headless=args.headless, user_agent=args.user_agent,
+                                                 extensions=_csv(args.extensions), userscripts=_csv(args.userscripts))
+                except (ValueError, KeyError) as e:
+                    code = "PROFILE_EXISTS" if "already exists" in str(e).lower() or "已存在" in str(e) else "INVALID_PROFILE"
+                    return out(enrich_failure({"ok": False, "code": code, "profile": args.name,
+                                               "error": f"{type(e).__name__}: {e}"}), 1)
                 return out({"ok": True, "created": args.name, "config": prof})
             if args.action == "delete":
                 return out(config.delete_profile(args.name, purge=args.purge))
@@ -1666,7 +1683,12 @@ def main(argv=None):
                         changes[k] = _csv(v)
                 if not changes:
                     return out({"ok": False, "error": "没有要修改的字段"}, 1)
-                return out({"ok": True, "updated": args.name, "config": config.update_profile(args.name, **changes)})
+                try:
+                    updated = config.update_profile(args.name, **changes)
+                except (ValueError, KeyError) as e:
+                    return out(enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": args.name,
+                                               "error": f"{type(e).__name__}: {e}"}), 1)
+                return out({"ok": True, "updated": args.name, "config": updated})
 
         # --- proxy ---
         if cmd == "proxy":
@@ -1697,7 +1719,8 @@ def main(argv=None):
             if args.action == "mode":
                 return out(proxy_pool.set_mode(args.mode))
             if args.action == "pull":
-                return out(proxy_sources.pull_free(args.source, limit=args.limit, timeout=args.timeout, save=not args.dry_run))
+                return out(proxy_sources.pull_free(args.source, limit=args.limit, timeout=args.timeout,
+                                                   save=not args.dry_run, enable=bool(args.enable)))
 
         return out({"ok": False, "error": f"未知命令: {cmd}"}, 1)
     except SystemExit:

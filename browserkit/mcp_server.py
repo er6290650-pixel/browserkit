@@ -22,10 +22,11 @@ RISK_OPTS = {"risk": {"type": "string", "enum": ["normal", "irreversible"],
 
 TOOLS = [
     {"name": "browser_open",
-     "description": "打开（或复用）一个受管浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/环境配置都保存在该 profile 下）。engine: camoufox(Firefox 引擎级环境参数 + 交互节拍，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填代理池 id、代理 URL 或 direct 直连；不填则按代理池轮换策略自动分配。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
+     "description": "打开（或复用）一个受管浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/环境配置都保存在该 profile 下）。engine: camoufox(Firefox 引擎级环境参数 + 交互节拍，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填 direct / auto / 代理池 id / 代理 URL；不填则按 profile.proxy（v1.25 起 null=直连，auto=代理池自动选健康节点）。默认只允许 http/https/about:blank，file:// 本地 HTML 需显式 allow_local_file=true 且不能是目录。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
      "inputSchema": {"type": "object", "properties": {
          "profile": S, "url": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]},
-         "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]}}}},
+         "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]},
+         "allow_local_file": B}}},
     {"name": "browser_close",
      "description": "关闭会话（浏览器进程退出，登录态与环境配置档案保留在 profile 目录中，下次 open 自动恢复）。默认带阶段保护：页面在访问验证/验证码/提交中/跳转中会拒绝静默关闭并返回 code=SESSION_PENDING、phase_state 与 next_action；确认要立即关闭时传 force=true。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "force": B}}},
@@ -34,7 +35,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "browser_goto",
      "description": "在当前页面打开网址。命中访问验证页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
-     "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}}, "required": ["url"]}},
+     "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}, "allow_local_file": B}, "required": ["url"]}},
     {"name": "browser_snapshot",
      "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。v1.23 支持 text_offset 正文分页：返回 text_total/next_text_offset/truncated，按块读取减少上下文。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B, "text_offset": I}}},
@@ -183,8 +184,8 @@ TOOLS = [
     {"name": "proxy_rotate", "description": "立即为指定 profile（或全局指针）切到下一个代理；已打开会话需 close 后重新 open 生效。", "inputSchema": {"type": "object", "properties": {"profile": S}}},
     {"name": "proxy_mode", "description": "设置代理轮换模式：sticky(每 profile 固定一个) / round_robin(每次 open 轮换) / random / none(直连)。",
      "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["sticky", "round_robin", "random", "none"]}}, "required": ["mode"]}},
-    {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池。source=auto 自动跨源凑够 limit 个。",
-     "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B}}},
+    {"name": "proxy_pull", "description": "从免登录免费代理源抓取候选（直连优先，不通自动走达拉斯中转），验活后把可用代理加入代理池；v1.25 起新拉取代理默认 disabled，需显式 enable=true 才启用，避免坏代理被自动选中。source=auto 自动跨源凑够 limit 个。",
+     "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["auto", "proxmint", "monosans", "goodips", "zdaye", "89ip", "geonode"]}, "limit": {"type": "integer"}, "timeout": {"type": "integer"}, "dry_run": B, "enable": B}}},
     {"name": "browser_fingerprint",
      "description": "指纹自检/审计（需先 open 会话）：action=check(默认) 读取当前页真实信号并与 profile/运行模式/本机真机屏幕比对，返回 score、pass/warn/fail（含 CDP Runtime.enable 泄漏探针、WebRTC/代理时区一致性）；默认把摘要记录到本地健康历史，record=false 不记录。action=audit 额外支持 online=true（显式 opt-in 联网）访问公开测试页（sannysoft/creepjs/browserscan/browserleaks_webrtc/browserleaks_tls/deviceinfo，可用 only 选择）只返回脱敏摘要，不保存完整页面/截图/Cookie，不自动上传；不承诺任何站点 100% 不识别，仅用于授权 QA。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "record": B,
@@ -287,7 +288,7 @@ def call_tool(name, args):
     if name == "browser_open":
         return client.api_open(profile=args.get("profile") or "default", url=args.get("url"),
                                engine=args.get("engine"), headless=args.get("headless"), proxy=args.get("proxy"),
-                               fallback=args.get("fallback"))
+                               fallback=args.get("fallback"), allow_local_file=bool(args.get("allow_local_file")))
     if name == "browser_close":
         return client.api_close(prof, force=bool(args.get("force")))
     if name == "browser_sessions":
@@ -304,7 +305,8 @@ def call_tool(name, args):
                                     "max_chars": args.get("max_chars"), "wait_until": args.get("wait_until"),
                                     "wait_ms": args.get("wait_ms"), "obey_robots": args.get("obey_robots")}),
         "browser_goto": ("goto", {"url": args.get("url"), "wait_until": args.get("wait_until"),
-                                  "challenge_wait": args.get("challenge_wait")}),
+                                  "challenge_wait": args.get("challenge_wait"),
+                                  "allow_local_file": args.get("allow_local_file")}),
         "browser_snapshot": ("snapshot", {"max_refs": args.get("max_refs"), "max_text": args.get("max_text"),
                                           "include_text": args.get("include_text"),
                                           "text_offset": args.get("text_offset")}),
@@ -440,7 +442,8 @@ def call_tool(name, args):
         return proxy_pool.set_mode(args["mode"])
     if name == "proxy_pull":
         return proxy_sources.pull_free(args.get("source", "auto"), limit=int(args.get("limit", 10)),
-                                       timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"))
+                                       timeout=int(args.get("timeout", 8)), save=not args.get("dry_run"),
+                                       enable=bool(args.get("enable")))
     if name == "browser_guard":
         act = args.get("action") or "status"
         if act == "mode":

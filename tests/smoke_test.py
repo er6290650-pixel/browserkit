@@ -69,14 +69,18 @@ def test_proxy_pool():
         proxy_pool.add_proxy("http://u:p@10.0.0.1:3128", label="smoke", pid="smoke_p")
     except ValueError:
         pass
+    proxy_pool.report_proxy("smoke_p", ok=True)
     proxy_pool.set_mode("sticky")
     cfg = config.get_profile("default")
-    cfg.pop("proxy", None)
+    cfg["proxy"] = "auto"  # v1.25：null=直连；显式 auto 才走代理池
     e1, m1 = proxy_pool.select_proxy("smoke_a", cfg)
     e2, m2 = proxy_pool.select_proxy("smoke_a", cfg)
     check("代理 sticky 绑定", e1 is not None and e2 is not None and e1["id"] == e2["id"], f"{m1}/{m2}")
     e3, _ = proxy_pool.select_proxy("smoke_a", cfg, forced="direct")
     check("代理 direct 直连", e3 is None)
+    cfg.pop("proxy", None)
+    e4, m4 = proxy_pool.select_proxy("smoke_a", cfg)
+    check("代理 null 默认直连", e4 is None and m4 == "direct", f"{e4}/{m4}")
     proxy_pool.set_mode("round_robin")
     proxy_pool.rotate("smoke_a")
     proxy_pool.remove_proxy("smoke_p")
@@ -103,6 +107,7 @@ def test_proxy_pool():
     st = proxy_pool.list_proxies().get("stats", {})
     check("proxy 停用统计", st.get("disabled") == base_stats.get("disabled", 0) + 1 and st.get("total") == base_stats.get("total", 0), f"{base_stats} -> {st}")
     proxy_pool.report_proxy("tst1", ok=False, error="smoke: unhealthy")
+    proxy_pool.report_proxy("tst2", ok=True)
     elig = [x["id"] for x in proxy_pool._eligible(proxy_pool.load_doc())]
     check("proxy 健康优先选路", "tst2" in elig and "tst1" not in elig and "tst3" not in elig, str(elig))
     for pid in ("tst1", "tst2", "tst3"):

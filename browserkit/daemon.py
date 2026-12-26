@@ -37,6 +37,7 @@ from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit import config as bk_config  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
 from browserkit.agent.contract import enrich_failure, exception_guidance  # noqa: E402
+from browserkit.url_guard import UrlPolicyError, validate_navigation_url  # noqa: E402
 
 SESSIONS = {}
 LOOP = None
@@ -204,9 +205,33 @@ def _ensure_open_profile(profile, payload):
     return True
 
 
+def _open_profile_name(payload):
+    """区分“未传 profile”(默认 default) 与显式空串/非法类型（绝不静默回退）。"""
+    if "profile" not in payload or payload.get("profile") is None:
+        return "default", None
+    raw = payload.get("profile")
+    if not isinstance(raw, str) or not raw.strip():
+        err = enrich_failure({
+            "ok": False, "code": "INVALID_PROFILE", "profile": str(raw),
+            "error": "profile 名称不能为空字符串或非字符串（不会静默回退 default）。",
+            "retryable": False,
+            "next_action": {"action": "profile_list", "why": "查看合法 profile 名称，或显式传入 -p default / 新 profile 名"},
+        })
+        return None, err
+    return raw.strip(), None
+
+
 async def _handle_open_inner(payload):
-    profile = payload.get("profile") or "default"
+    profile, perr = _open_profile_name(payload)
+    if perr:
+        return perr
     url = payload.get("url")
+    allow_local = bool(payload.get("allow_local_file"))
+    if url:
+        try:
+            url = validate_navigation_url(url, allow_local_file=allow_local)
+        except UrlPolicyError as e:
+            return enrich_failure({**e.to_dict(), "profile": profile})
     profile_created = False
     try:
         profile_created = _ensure_open_profile(profile, payload)
@@ -245,7 +270,10 @@ async def _handle_open_inner(payload):
                 s.fallback = normalize_fallback(payload["fallback"])  # 当前全局强制 off（IP 回退自动关闭）
             s.ensure_live_page()
             if url:
-                await s.goto(url)
+                try:
+                    await s.goto(url, allow_local_file=allow_local)
+                except UrlPolicyError as e:
+                    return enrich_failure({**e.to_dict(), "profile": profile})
             snap = await s.snapshot()
             s.rt.tick(s, "open")
             s.rt.note_action("open")
@@ -273,8 +301,14 @@ async def _handle_open_inner(payload):
         try:
             s = await open_session(profile, url=url, engine=payload.get("engine"),
                                    headless=payload.get("headless"), proxy_override=payload.get("proxy"),
-                                   fallback_override=payload.get("fallback"))
+                                   fallback_override=payload.get("fallback"), allow_local_file=allow_local)
+        except UrlPolicyError as e:
+            return enrich_failure({**e.to_dict(), "profile": profile})
         except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None)
+            if code:
+                return enrich_failure({"ok": False, "code": str(code), "profile": profile,
+                                       "error": f"{type(e).__name__}: {e}"})
             return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
                                    "error": f"{type(e).__name__}: {e}",
                                    "hint": "可运行 bk doctor 检查引擎 / 内核 / Chrome / 指纹模型"})
@@ -420,16 +454,23 @@ async def handle_close(payload):
 async def _dispatch(s, action, p):
     if action in ("click", "hover", "hold", "fill", "type", "select", "upload"):
         if not str(p.get("target") or "").strip():
-            return {"ok": False, "code": "TARGET_REQUIRED", "action": action,
-                    "error": f"动作 {action} 缺少必填参数: target",
-                    "hint": "先 snapshot/observe 获取元素 ref/target，再发起动作；不要重复发送缺少 target 的请求。"}
+            return enrich_failure({"ok": False, "code": "TARGET_REQUIRED", "action": action,
+                                   "error": f"动作 {action} 缺少必填参数: target",
+                                   "hint": "先 snapshot/observe 获取元素 ref/target，再发起动作；不要重复发送缺少 target 的请求。"})
     if action == "goto" and not str(p.get("url") or "").strip():
-        return {"ok": False, "code": "URL_REQUIRED", "action": action,
-                "error": "动作 goto 缺少必填参数: url",
-                "hint": "goto 必须提供 url，例如 https://example.com 或 about:blank。"}
+        return enrich_failure({"ok": False, "code": "URL_REQUIRED", "action": action,
+                               "error": "动作 goto 缺少必填参数: url",
+                               "hint": "goto 必须提供 url，例如 https://example.com 或 about:blank。"})
     if action == "goto":
-        return await s.goto(p["url"], wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
-                            challenge_wait=p.get("challenge_wait", 12.0))
+        allow = p.get("allow_local_file")
+        if allow is None:
+            allow = getattr(s, "allow_local_file", False)
+        try:
+            nav_url = validate_navigation_url(p["url"], allow_local_file=bool(allow))
+        except UrlPolicyError as e:
+            return enrich_failure({**e.to_dict(), "action": action})
+        return await s.goto(nav_url, wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
+                            challenge_wait=p.get("challenge_wait", 12.0), allow_local_file=bool(allow))
     if action == "fingerprint":
         return await s.fingerprint_check()
     if action == "fingerprint_audit":
@@ -906,7 +947,17 @@ async def handle_action(payload):
     try:
         res = await _handle_action_inner(dict(payload))
         if isinstance(res, dict):
-            res = privacy.apply_action_result(res, action=action, params=params, profile=profile)
+            eval_ctx = None
+            if action == "eval" and res.get("ok"):
+                try:
+                    hide = set(privacy.load_policy().get("hide") or [])
+                    s = SESSIONS.get(profile)
+                    if s is not None and ({"cookies", "secrets"} & hide):
+                        eval_ctx = await s.privacy_context()
+                except Exception:  # noqa: BLE001
+                    eval_ctx = None
+            res = privacy.apply_action_result(res, action=action, params=params, profile=profile,
+                                              eval_context=eval_ctx)
             res = _fire_plugin_hooks(res, "after_action", profile, t0, action=action)
         return res
     except Exception as e:  # noqa: BLE001
@@ -1167,6 +1218,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             self._send(200, {"ok": True, "service": "browserkit-daemon", "version": __version__,
+                             "root": str(paths.ROOT),
                              "pid": os.getpid(), "uptime_s": int(time.time() - START_TIME),
                              "idle_ttl_s": IDLE_TTL, "sessions": list(SESSIONS.keys())})
         elif self.path.startswith("/sessions"):
@@ -1219,6 +1271,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, out)
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """本机 HTTP 服务：客户端提前断开（WinError 10054 等）时不再刷 traceback。"""
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def _already_running(port):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as r:
@@ -1257,8 +1319,8 @@ def main(argv=None):
     global LOOP, STOP_EVENT, CTRL_LOCK, IDLE_TTL
     ap = argparse.ArgumentParser(prog="browserkit.daemon")
     ap.add_argument("--port", type=int, default=int(os.environ.get("BK_PORT", "8765")))
-    ap.add_argument("--idle-ttl", type=int, default=int(os.environ.get("BK_IDLE_TTL", "0")),
-                    help="空闲会话自动回收秒数（0=关闭）")
+    ap.add_argument("--idle-ttl", type=int, default=int(os.environ.get("BK_IDLE_TTL", "1800")),
+                    help="空闲会话自动回收秒数（0=关闭；默认 1800，与 bk.cmd / 文档一致）")
     args = ap.parse_args(argv)
 
     if _already_running(args.port):
@@ -1274,7 +1336,7 @@ def main(argv=None):
     IDLE_TTL = max(0, int(args.idle_ttl or 0))
 
     try:
-        httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        httpd = QuietThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError as e:
         print(f"browserkit daemon cannot bind 127.0.0.1:{args.port}: {e}", flush=True)
         return

@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import socket
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from .config import get_profile, normalize_fallback
 from .engines import open_engine
 from .proxy_pool import parse_proxy_url, select_proxy, report_proxy
 from .proxy_sources import dallas_proxies
+from .url_guard import validate_navigation_url
 
 _UNSET = object()
 _BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -401,9 +403,13 @@ class StaleRefError(ValueError):
     code = "STALE_HANDLE"
 
 
+class ProxyUnreachableError(OSError):
+    code = "PROXY_UNREACHABLE"
+
+
 class Session:
     def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off",
-                 mode_cfg=None):
+                 mode_cfg=None, allow_local_file=False):
         self.profile = profile
         # v1.9：三档运行模式（eco/lite/heavy）及本会话生效上限
         self.mode_cfg = mode_cfg or modes.get_mode()
@@ -416,6 +422,7 @@ class Session:
         self.proxy_mode = proxy_mode
         self.profile_dir = profile_dir
         self.headless = bool(headless)
+        self.allow_local_file = bool(allow_local_file)
         self.fallback = normalize_fallback(fallback)
         self.fallback_active = False
         self.opened_at = time.time()
@@ -431,6 +438,8 @@ class Session:
         self._site_rule_url = ""
         # 快照 ref -> 所在 Frame（支持 iframe 内元素直接按 ref 操作）
         self._ref_map = {}
+        self._ref_next = 0
+        self._snapshot_url = None
         # 事件监听
         self._attached = []
         self._tasks = set()
@@ -1164,10 +1173,18 @@ class Session:
         t = str(target).strip()
         if t.startswith("@"):
             t = t[1:]
-        if re.fullmatch(r"e\d+", t):
+        if re.fullmatch(r"[er]\d+", t):
             t = "ref=" + t
         if t.startswith("ref="):
             ref = t[4:]
+            try:
+                cur_url = self.page.url if self.page is not None else None
+            except Exception:
+                cur_url = None
+            if getattr(self, "_snapshot_url", None) and cur_url and cur_url != self._snapshot_url:
+                snap_url = self._snapshot_url
+                self._invalidate_refs()
+                raise StaleRefError(f"ref {ref} 属于旧页面 {snap_url}，当前已导航到 {cur_url}；请重新 snapshot")
             fr = self._ref_map.get(ref)
             if fr is not None:
                 try:
@@ -1281,7 +1298,7 @@ class Session:
         返回 (loc, adapt)：低置信度时 loc=None、adapt 为可直接返回给调用方的 ADAPTIVE_LOW_CONFIDENCE 载荷。"""
         loc = self._resolve(target)
         t = str(target).strip().lstrip("@")
-        is_ref = bool(re.fullmatch(r"e\d+", t)) or t.startswith("ref=") or bool(re.match(r"^f\d+:", t))
+        is_ref = bool(re.fullmatch(r"[er]\d+", t)) or t.startswith("ref=") or bool(re.match(r"^f\d+:", t))
         if is_ref:
             return loc, None
         try:
@@ -1340,12 +1357,18 @@ class Session:
         self.proxy_mode = "fallback"
         self.fallback_active = True
         self._attached = []
-        self._ref_map = {}
+        self._invalidate_refs()
         await self.init()
 
-    async def goto(self, url, wait_until="domcontentloaded", timeout=45000, challenge_wait=12.0):
-        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
-            url = "https://" + url
+    def _invalidate_refs(self):
+        """导航/换页后使上一页 ref 全部失效（编号全局递增，不复用）。"""
+        self._ref_map = {}
+        self._snapshot_url = None
+
+    async def goto(self, url, wait_until="domcontentloaded", timeout=45000, challenge_wait=12.0, allow_local_file=None):
+        allow_local = self.allow_local_file if allow_local_file is None else bool(allow_local_file)
+        url = validate_navigation_url(url, allow_local_file=allow_local)
+        self._invalidate_refs()
         t0 = time.perf_counter()
         direct_error = None
         try:
@@ -1495,7 +1518,7 @@ class Session:
         all_refs = []
         ref_map = {}
         frames_info = []
-        base = 0
+        base = int(getattr(self, "_ref_next", 0) or 0)
         main_data = None
         for idx, fr in enumerate(frames):
             try:
@@ -1530,6 +1553,11 @@ class Session:
             else:
                 main_data = data
         self._ref_map = ref_map
+        self._ref_next = max(int(getattr(self, "_ref_next", 0) or 0), int(base))
+        try:
+            self._snapshot_url = self.page.url
+        except Exception:
+            self._snapshot_url = None
         if main_data is None:
             raise RuntimeError("主文档快照失败（浏览器可能已关闭）")
         main_data["refs"] = all_refs
@@ -1909,6 +1937,34 @@ class Session:
                 out["result_path"] = st["path"]
         return out
 
+    async def privacy_context(self):
+        """返回当前页面真实 cookie/storage 名与值，供 eval 结果按内容脱敏（v1.25）。"""
+        names, values = set(), set()
+        try:
+            for c in await self.ctx.cookies():
+                if not isinstance(c, dict):
+                    continue
+                if c.get("name"):
+                    names.add(str(c["name"]))
+                if c.get("value") is not None and str(c.get("value")).strip():
+                    values.add(str(c["value"]))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            pairs = await asyncio.wait_for(self.page.evaluate(
+                "() => { const out = []; for (const st of [localStorage, sessionStorage]) {"
+                " try { for (let i = 0; i < st.length; i++) { const k = st.key(i);"
+                " const v = st.getItem(k); if (k != null) out.push([String(k), v == null ? '' : String(v)]); }"
+                " } catch (e) {} } return out; }"), timeout=1.5)
+            for k, v in (pairs or []):
+                if k:
+                    names.add(str(k))
+                if v:
+                    values.add(str(v))
+        except Exception:  # noqa: BLE001
+            pass
+        return {"cookie_names": sorted(names), "secret_values": sorted(values)}
+
     async def eval_main(self, expression):
         """在页面主世界执行 JS（Chromium 走 CDP Runtime.evaluate；其余引擎退回 page.evaluate）。"""
         try:
@@ -2004,9 +2060,12 @@ class Session:
                 out.append({"index": i, "url": p.url, "title": await self._safe_title(p), "active": p is self.page})
             return {"ok": True, "tabs": out}
         if action == "new":
+            if url:
+                url = validate_navigation_url(url, allow_local_file=self.allow_local_file)
             np = await self.ctx.new_page()
             self._attach_page(np)
             self.page = np
+            self._invalidate_refs()
             if url:
                 await np.goto(url, wait_until="domcontentloaded", timeout=45000)
             return {"ok": True, "new_tab_index": len(self.ctx.pages) - 1, "url": self.page.url, "title": await self._safe_title()}
@@ -2015,6 +2074,7 @@ class Session:
             if idx < 0 or idx >= len(pages):
                 raise IndexError(f"tab index {idx} 超出范围（共 {len(pages)} 个标签页）")
             self.page = pages[idx]
+            self._invalidate_refs()
             try:
                 await self.page.bring_to_front()
             except Exception:
@@ -2042,6 +2102,7 @@ class Session:
         elif action == "reload":
             await self.page.reload(wait_until="domcontentloaded", timeout=45000)
         await asyncio.sleep(0.2)
+        self._invalidate_refs()
         return {"ok": True, "action": action, "url": self.page.url, "title": await self._safe_title()}
 
     # ---------- Cookie ----------
@@ -2121,7 +2182,39 @@ class Session:
         return await self.handle.close()
 
 
-async def open_session(profile_name, url=None, engine=None, headless=None, proxy_override=None, fallback_override=None):
+async def _preflight_proxy(url, timeout=2.5, proxy_id=None, profile_name=None):
+    """启动内核前对代理做一次短 TCP 预检：端口不通 2.5s 内快速失败，避免 Camoufox 卡 135s+。"""
+    try:
+        parts = urlsplit(str(url))
+        host = parts.hostname
+        port = parts.port or (443 if parts.scheme == "https" else 1080 if parts.scheme.startswith("socks") else 80)
+    except Exception:
+        return
+    if not host or not port:
+        return
+
+    def _tcp():
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+
+    try:
+        await asyncio.to_thread(_tcp)
+    except Exception as e:  # noqa: BLE001
+        if proxy_id not in (None, "adhoc"):
+            try:
+                report_proxy(proxy_id, ok=False, error=f"TCP preflight failed: {e}", consumer=profile_name or "")
+            except Exception:
+                pass
+        raise ProxyUnreachableError(
+            f"代理 {host}:{port} 无法建立 TCP 连接（{type(e).__name__}: {e}）；"
+            "请 bk proxy test 检查或使用 --proxy direct，不是浏览器内核问题"
+        ) from e
+
+
+async def open_session(profile_name, url=None, engine=None, headless=None, proxy_override=None, fallback_override=None,
+                       allow_local_file=False):
+    if url:
+        url = validate_navigation_url(url, allow_local_file=allow_local_file)
     mode_spec = modes.get_mode()
     cfg = modes.effective_profile(profile_name, mode_spec["id"])
     engine_kind = engine or cfg.get("engine") or "camoufox"
@@ -2131,6 +2224,8 @@ async def open_session(profile_name, url=None, engine=None, headless=None, proxy
         raise ValueError("fallback 只能是 off 或 dallas")
     fb = normalize_fallback(raw_fb)  # 全局策略当前强制 off
     entry, mode = select_proxy(profile_name, cfg, forced=proxy_override)
+    if entry and entry.get("url"):
+        await _preflight_proxy(entry["url"], proxy_id=entry.get("id"), profile_name=profile_name)
     proxy_dict = parse_proxy_url(entry["url"]) if entry else None
     profile_data_dir = paths.PROFILES_DIR / profile_name
     # v1.14：解析 profile.extensions（仅 chromium 生效；目录/启用状态校验后有告警不回滚会话）
@@ -2144,7 +2239,7 @@ async def open_session(profile_name, url=None, engine=None, headless=None, proxy
     engine_cfg["_extension_dirs"] = list(ext_info.get("dirs") or [])
     handle = await open_engine(profile_name, engine_cfg, engine_kind, proxy_dict, hl, profile_data_dir, proxy_entry=entry)
     s = Session(profile_name, engine_kind, handle, entry, mode, profile_data_dir, headless=hl, fallback=fb,
-                mode_cfg=mode_spec)
+                mode_cfg=mode_spec, allow_local_file=allow_local_file)
     s.extensions_info = list(ext_info.get("ids") or [])
     s.ecosystem_warnings = list(ext_info.get("warnings") or [])
     await s.init()

@@ -264,7 +264,7 @@ def run_smoke(
                 opened = False
                 if prof_ok:
                     rc, out, err = run_bk(
-                        root, ["open", "bk_smoke", "--url", url, "--engine", "chromium", "--headless"],
+                        root, ["open", "bk_smoke", "--url", url, "--engine", "chromium", "--headless", "--allow-local-file"],
                         env, timeout=timeout,
                     )
                     try:

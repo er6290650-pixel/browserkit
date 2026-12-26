@@ -5,7 +5,7 @@ description: 操控带浏览器环境隔离（Browser Profile Isolation）的自
 
 # browserkit — Managed Browser Automation Skill / 受管浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.24.1，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.25.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -624,3 +624,12 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - CLI 参数/子命令解析错误改为结构化 JSON：`code=INVALID_ARGS`、`error`、`retryable=false`、`next_action.action=observe`，退出码 2；不再输出 argparse 文本 usage。
 - `STALE_HANDLE` / `STALE_SNAPSHOT` / `SNAPSHOT_REQUIRED` 明确 `retryable=false`；旧接口 ref 语法为 `e1` 或 `ref=...`（`r999999` 会被当 CSS 选择器，不是 ref）。
 - `tests/agent_protocol_regression.py` 测试期间临时开启信任并恢复 `config/runtime.json`（兼容 cookies/`confirm_token` 默认打码 `***`），干净环境 55/55。
+
+## v1.25 增补：第四轮实测 P0/P1 修复
+
+- **代理语义**：`profile.proxy=null` 严格直连（不会自动注入代理池）；要轮换用 `--proxy auto` 或 `profile.proxy=auto`。旧配置通过 `proxy_semantics=2` 一次性把旧 null 迁为 `auto`；新建 profile 默认直连。`bk proxy pull` 默认 `disabled`（需 `--enable`），proxyd 只选 `enabled && healthy is True` 节点，验活改为 HTTPS 出口 IP + example.com。`open` 前对代理做 2.5s TCP 预检，端口不通返回不可重试 `PROXY_UNREACHABLE`（hint：`bk proxy test` 或 `--proxy direct`，不是内核问题）。
+- **eval 隐私按结果脱敏**：`document['coo'+'kie']` 等混淆访问不再漏明文；`document.cookie` 返回 `secret_cookie=***` 结构；`localStorage.length -> 0`、`document.cookie.slice(0,3) -> "sec"` 不再整段误伤。
+- **daemon 版本协商**：`/health` 含 `version` + `root`，客户端发现旧版本/异源码目录 daemon 自动停止并重启当前版本；`idle_ttl_s` 默认 1800；客户端提前断开不再刷 traceback。
+- **URL 安全**：`open/goto` 默认只允许 `http/https/about:blank`；`file://` 需显式 `--allow-local-file`（MCP `allow_local_file=true`）且只允许具体文件，目录返回 `LOCAL_DIRECTORY_NOT_ALLOWED`；`javascript:`/`data:`/`chrome:` 等返回不可重试 `URL_SCHEME_NOT_ALLOWED`。
+- **ref/profile/错误契约**：ref 编号全局递增，跨导航旧 ref 立即 `STALE_HANDLE`（`retryable=false`）；`r999999` 按 ref 语法即时失败。`bk open ""` 返回 `INVALID_PROFILE` 不回退 default；拒绝 `CON/PRN/AUX/NUL/COM1-9/LPT1-9` 与含斜杠名；`profile create/set` 参数/不存在错误结构化；`TARGET_REQUIRED`/`URL_REQUIRED` 带完整 `hint/retryable/next_action`；`profile_created` 仅在自动建 profile 时出现。
+- 边界与完整中英免责声明见 `references/MODES.md` 第 14 节：代理池/预检不保证第三方免费代理质量；eval 脱敏是结果内容级最佳努力防护，不是完整 DLP，不抗高熵编码/页面脚本自身外传；daemon 重启可能关闭旧会话；URL 白名单只限主导航入口，不是网络沙箱，`--allow-local-file` 打开本地文件时页面仍可能读取该文件及引用资源；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，不承诺 100% 防护。

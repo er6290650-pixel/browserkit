@@ -243,19 +243,15 @@ def fetch_candidates(source, timeout=15, with_route=False):
 
 
 def _probe(url, timeout=8):
-    import requests
-    try:
-        r = requests.get(PROBE_URL, proxies={"http": url, "https": url}, timeout=timeout)
-        if r.status_code == 200:
-            ip = (r.json() or {}).get("origin", "").split(",")[-1].strip()
-            if ip:
-                return True, ip
-    except Exception as e:  # noqa: BLE001
-        return False, str(e)[:120]
-    return False, None
+    """复用 pool._probe：HTTPS 出口 IP + example.com 双目标验活。"""
+    res = pool._probe({"url": url}, timeout=max(4, int(timeout or 8)))
+    if res.get("ok") and res.get("ip"):
+        return True, res["ip"]
+    return False, res.get("error") or "probe failed"
 
 
-def pull_free(source="auto", limit=10, timeout=8, save=True):
+def pull_free(source="auto", limit=10, timeout=8, save=True, enable=False):
+    """拉取并验活免费代理。v1.25 起入池默认 disabled，需显式 enable=True 才会被选路。"""
     want = max(1, int(limit))
     queue = AUTO_ORDER if source == "auto" else [source]
     if source != "auto" and source not in SOURCES:
@@ -284,7 +280,7 @@ def pull_free(source="auto", limit=10, timeout=8, save=True):
             healthy.append({"url": url, "ip": info, "source": src})
             if save:
                 try:
-                    pool.add_proxy(url, label=f"{src}-free")
+                    pool.add_proxy(url, label=f"{src}-free", source=src, disabled=not bool(enable))
                     added_ips[url] = info
                 except ValueError:
                     pass
@@ -301,4 +297,6 @@ def pull_free(source="auto", limit=10, timeout=8, save=True):
             store.save_doc(doc)
     return {"ok": True, "source": source, "fetched": sum(d.get("candidates", 0) for d in details),
             "tested": sum(d.get("tested", 0) for d in details), "healthy": len(healthy),
-            "added": len(added_ips), "saved": bool(save), "details": details, "proxies": healthy}
+            "added": len(added_ips), "saved": bool(save), "enabled": bool(enable),
+            "note": ("已入池并启用" if enable else "已入池但默认 disabled；确认可用后用 bk proxy test / enable，或 bk proxy pull --enable"),
+            "details": details, "proxies": healthy}
