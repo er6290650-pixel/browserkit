@@ -181,7 +181,7 @@ def guidance_for(code: str, message: str = "", details=None, context: str | None
 def exception_guidance(exc: BaseException, context: str | None = None) -> dict:
     """把未捕获异常转成结构化失败响应（daemon 兜底用）。"""
     msg = f"{type(exc).__name__}: {exc}"
-    inferred = _classify_message(msg)
+    inferred = str(getattr(exc, "code", "") or _classify_message(msg)).upper()
     g = guidance_for(inferred, msg, None, context=context)
     out = {
         "ok": False,

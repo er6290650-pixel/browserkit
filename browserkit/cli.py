@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, batch, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
+from . import (__version__, batch, client, config, data_clean, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
                preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, safety,
                session, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
@@ -262,10 +262,8 @@ def _doctor():
     c["playwright_pkg"] = _pkg_ver("playwright")
     c["chrome_exe"] = next((p for p in CHROME_CANDIDATES if Path(p).exists()), None)
     c["edge_exe"] = next((p for p in EDGE_CANDIDATES if Path(p).exists()), None)
-    camou_root = Path(os.environ.get("LOCALAPPDATA", "")) / "camoucat" / "camoucat" / "Cache" / "browsers" / "official"
-    c["camoufox_browser_installed"] = camou_root.exists() and any(camou_root.iterdir())
-    spec = importlib.util.find_spec("fpgen")
-    fpgen_ok = bool(spec and spec.origin and (Path(spec.origin).parent / "data" / "values.dat").exists())
+    c["camoufox_browser_installed"] = engine_health._camoufox_browser_present()
+    fpgen_ok = engine_health._fpgen_model_present()
     c["fpgen_model_ok"] = fpgen_ok
     h = client.health()
     c["daemon"] = {"running": bool(h and h.get("ok")), "pid": (h or {}).get("pid"), "sessions": (h or {}).get("sessions", [])}
@@ -624,6 +622,16 @@ def build_parser():
     q.add_argument("--max-chars", type=int, default=8000)
     q = rps.add_parser("list", help="列出本机结果句柄（只读元数据）")
     q.add_argument("-n", "--limit", type=int, default=50)
+
+    # v1.24：本地数据占用统计与安全清理（默认 dry-run，--yes 才删除）
+    dp = sub.add_parser("data", help="本地数据占用与安全清理（v1.24）：status（默认）/ clean [--what ...] [--older-than DAYS] [--yes]")
+    dps = dp.add_subparsers(dest="data_cmd")
+    dps.add_parser("status", help="查看 data/ 各类数据占用（只读，不创建目录）")
+    q = dps.add_parser("clean", help="清理过期的本地数据（默认 dry-run；加 --yes 才实际删除）")
+    q.add_argument("--what", default="", help="清理类别，逗号分隔：results,journal,logs,screenshots,downloads,exports[,health,telemetry]；默认 results,journal,logs,screenshots,downloads,exports")
+    q.add_argument("--older-than", type=float, default=14, help="只清理 N 天前的文件（默认 14；0 表示全部候选）")
+    q.add_argument("--yes", action="store_true", help="确认删除（不加则仅 dry-run 预演）")
+    q.add_argument("--dry-run", action="store_true", help="只预演不删除（默认行为）")
 
     # v1.16：引擎健康度 / 模式矩阵 / 指纹趋势（本地离线、只读摘要）
     en = sub.add_parser("engine", aliases=["eng"], help="引擎健康度与指纹趋势：health（默认）/ matrix / history")
@@ -1353,6 +1361,14 @@ def main(argv=None):
             else:
                 res = result_store.list_results(limit=args.limit)
             return out(res, 0 if res.get("ok") else 1)
+        if cmd == "data":
+            dcmd = getattr(args, "data_cmd", None) or "status"
+            if dcmd == "clean":
+                dry = bool(getattr(args, "dry_run", False) or not getattr(args, "yes", False))
+                res = data_clean.clean(what=getattr(args, "what", None), older_than_days=getattr(args, "older_than", 14),
+                                       dry_run=dry, yes=bool(getattr(args, "yes", False)))
+                return out(res, 0 if res.get("ok") else 1)
+            return out(data_clean.status())
         if cmd in ("engine", "eng"):
             try:
                 res = _cmd_engine(args)

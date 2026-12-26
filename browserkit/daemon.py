@@ -390,6 +390,15 @@ async def handle_close(payload):
 
 
 async def _dispatch(s, action, p):
+    if action in ("click", "hover", "hold", "fill", "type", "select", "upload"):
+        if not str(p.get("target") or "").strip():
+            return {"ok": False, "code": "TARGET_REQUIRED", "action": action,
+                    "error": f"动作 {action} 缺少必填参数: target",
+                    "hint": "先 snapshot/observe 获取元素 ref/target，再发起动作；不要重复发送缺少 target 的请求。"}
+    if action == "goto" and not str(p.get("url") or "").strip():
+        return {"ok": False, "code": "URL_REQUIRED", "action": action,
+                "error": "动作 goto 缺少必填参数: url",
+                "hint": "goto 必须提供 url，例如 https://example.com 或 about:blank。"}
     if action == "goto":
         return await s.goto(p["url"], wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
                             challenge_wait=p.get("challenge_wait", 12.0))

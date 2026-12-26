@@ -396,6 +396,11 @@ def _fit_auto_context(out: dict, max_bytes: int) -> dict:
     return out
 
 
+class StaleRefError(ValueError):
+    """旧接口的 ref 不在当前快照映射中；应立即提示重新 snapshot，而不是走 CSS 等待。"""
+    code = "STALE_HANDLE"
+
+
 class Session:
     def __init__(self, profile, engine_kind, handle, proxy_entry, proxy_mode, profile_dir, headless=False, fallback="off",
                  mode_cfg=None):
@@ -1170,7 +1175,7 @@ class Session:
                         return fr.locator(f'[data-bk-ref="{ref}"]').first
                 except Exception:
                     pass
-            return self.page.locator(f'[data-bk-ref="{ref}"]').first
+            raise StaleRefError(f"未知或已失效的 ref: {ref}；请重新 snapshot 获取新 ref")
         m = re.match(r"^f(\d+):(.+)$", t)
         if m:
             frames = self._frames()

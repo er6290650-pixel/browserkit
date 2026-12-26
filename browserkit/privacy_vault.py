@@ -2,7 +2,8 @@
 
 目标很窄：不信任模式下，LLM 看不到隐私明文，只看到「格式头 + 加盐哈希」引用，例如：
     <bk:api_key:sk-***:h=9f2c1a7b3e02>
-真实值保存在本地 data/privacy_vault.json（Windows 下用 DPAPI 加密 payload），
+真实值保存在本地 data/privacy_vault.json：Windows 默认用 DPAPI 加密 payload；
+Linux/macOS 或设置 BK_VAULT_PASSPHRASE 时用 vault_crypto 的 scrypt+HMAC-SHA256 加密（口令或 0600 密钥文件），
 只有在运行时注入时（fill/type/fetch/inject/download）才由本模块换回真值。
 
 安全边界不构成完整的高级泄露防护系统；origin 绑定 / TTL / 一次性引用 / 防提示注入等策略仅保留占位钩子
@@ -20,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import paths
+from . import paths, vault_crypto
 
 VAULT_VERSION = 1
 HASH_HEX = 12
@@ -173,17 +174,24 @@ def vault_path() -> Path:
     return Path(override).expanduser() if override else (paths.DATA_DIR / "privacy_vault.json")
 
 
+def _use_dpapi() -> bool:
+    """Windows 默认 DPAPI；显式设置 BK_VAULT_PASSPHRASE 时改用跨平台口令加密（可跨系统迁移）。"""
+    return os.name == "nt" and not vault_crypto.has_passphrase()
+
+
 def _new_doc() -> dict:
+    enc = "dpapi" if _use_dpapi() else vault_crypto.ENC
     return {
         "version": VAULT_VERSION,
         "salt": secrets.token_hex(16),
-        "enc": "dpapi" if os.name == "nt" else "none",
+        "enc": enc,
         "payload": None,
         "entries": [],
     }
 
 
-_CACHE: dict = {"key": None, "salt": None, "entries": {}, "locked": False, "enc": "none"}
+_CACHE: dict = {"key": None, "salt": None, "entries": {}, "locked": False, "enc": "none",
+                "doc": {}, "lock_error": None, "lock_code": None}
 
 
 def _cache_key(p: Path) -> tuple | None:
@@ -221,7 +229,7 @@ def _load() -> dict:
     if key is None:
         doc = _new_doc()
         _CACHE.update({"key": None, "salt": doc["salt"], "entries": {}, "locked": False,
-                       "enc": doc["enc"], "doc": doc})
+                       "enc": doc["enc"], "doc": doc, "lock_error": None, "lock_code": None})
         return _CACHE
     doc = _read_doc()
     entries: dict[str, dict] = {}
@@ -241,12 +249,17 @@ def _load() -> dict:
             e["value"] = raw.get("value", "")
         entries[e["h"]] = e
     locked = False
-    if doc.get("enc") == "dpapi" and doc.get("payload"):
+    lock_error = None
+    lock_code = None
+    enc = str(doc.get("enc") or "none")
+    if enc == "dpapi" and doc.get("payload"):
         try:
             raw_blob = base64.b64decode(doc["payload"])
             plain = _dpapi(raw_blob, protect=False)
             if plain is None:
                 locked = True
+                lock_error = "隐私库被 DPAPI 锁定，无法读取原值；请用创建它的 Windows 账户运行"
+                lock_code = "VAULT_LOCKED"
             else:
                 vals = json.loads(plain.decode("utf-8"))
                 if isinstance(vals, dict):
@@ -255,10 +268,35 @@ def _load() -> dict:
                             entries[h]["value"] = v
         except Exception:
             locked = True
-    elif doc.get("enc") == "dpapi" and entries:
+            lock_error = "隐私库载荷损坏或被锁定，无法读取原值"
+            lock_code = "VAULT_LOCKED"
+    elif enc == "dpapi" and entries:
         locked = True
+        lock_error = "隐私库存有加密条目但缺少 payload；请用创建它的 Windows 账户运行"
+        lock_code = "VAULT_LOCKED"
+    elif enc == vault_crypto.ENC:
+        try:
+            if doc.get("payload"):
+                plain = vault_crypto.decrypt_payload(doc)
+                vals = json.loads(plain.decode("utf-8"))
+                if isinstance(vals, dict):
+                    for h, v in vals.items():
+                        if h in entries:
+                            entries[h]["value"] = v
+            elif entries:
+                locked = True
+                lock_error = "隐私库已加密但缺少 payload"
+                lock_code = "VAULT_LOCKED"
+        except vault_crypto.VaultCryptoError as e:
+            locked = True
+            lock_error = e.message
+            lock_code = e.code
+        except Exception as e:  # noqa: BLE001
+            locked = True
+            lock_error = f"隐私库解密失败: {type(e).__name__}"
+            lock_code = "VAULT_LOCKED"
     _CACHE.update({"key": key, "salt": doc["salt"], "entries": entries, "locked": locked,
-                   "enc": doc.get("enc", "none"), "doc": doc})
+                   "enc": enc, "doc": doc, "lock_error": lock_error, "lock_code": lock_code})
     return _CACHE
 
 
@@ -268,6 +306,10 @@ def _atomic_write(path: Path, doc: dict):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
         os.replace(tmp, path)
     except Exception:
         try:
@@ -290,21 +332,28 @@ def _save(salt: str, entries: dict[str, dict]) -> None:
         metas.append(meta)
         values[e["h"]] = e.get("value", "")
     payload_text = json.dumps(values, ensure_ascii=False).encode("utf-8")
-    blob = _dpapi(payload_text, protect=True) if os.name == "nt" else None
-    if blob is not None:
-        doc = {
-            "version": VAULT_VERSION, "salt": salt, "enc": "dpapi",
-            "payload": base64.b64encode(blob).decode("ascii"), "entries": metas,
-        }
-    else:
-        for meta in metas:
-            meta["value"] = values.get(meta["h"], "")
-        doc = {"version": VAULT_VERSION, "salt": salt, "enc": "none", "payload": None, "entries": metas}
+    doc = None
+    if _use_dpapi():
+        blob = _dpapi(payload_text, protect=True)
+        if blob is not None:
+            doc = {
+                "version": VAULT_VERSION, "salt": salt, "enc": "dpapi", "key_source": "dpapi",
+                "payload": base64.b64encode(blob).decode("ascii"), "entries": metas,
+            }
+    if doc is None:
+        try:
+            enc_fields = vault_crypto.encrypt_payload(payload_text)
+        except vault_crypto.VaultCryptoError as e:
+            raise VaultError(e.code, e.message) from e
+        except Exception as e:  # noqa: BLE001
+            raise VaultError("VAULT_ENCRYPT_FAILED", f"隐私库加密失败: {type(e).__name__}: {e}") from e
+        doc = {"version": VAULT_VERSION, "salt": salt, **enc_fields, "entries": metas}
     p = vault_path()
     _atomic_write(p, doc)
     # 写入后同步内存缓存（否则 key 更新但 entries 仍是旧值）
     _CACHE.update({"key": _cache_key(p), "salt": salt, "entries": {k: dict(v) for k, v in entries.items()},
-                   "locked": False, "enc": doc.get("enc", "none"), "doc": doc})
+                   "locked": False, "enc": doc.get("enc", "none"), "doc": doc,
+                   "lock_error": None, "lock_code": None})
 
 
 def _ensure_loaded_for_write() -> tuple[str, dict[str, dict]]:
@@ -317,13 +366,14 @@ def _ensure_loaded_for_write() -> tuple[str, dict[str, dict]]:
             raise
         c = _new_doc()
         _CACHE.update({"key": None, "salt": c["salt"], "entries": {}, "locked": False,
-                       "enc": c["enc"], "doc": c})
+                       "enc": c["enc"], "doc": c, "lock_error": None, "lock_code": None})
     salt = c["salt"] or secrets.token_hex(16)
     entries = {}
     for h, e in (c.get("entries") or {}).items():
         ee = dict(e)
         if ee.get("value") is None and c.get("locked"):
-            raise VaultError("VAULT_LOCKED", "隐私库被当前用户/机器锁定，无法读取原值；请用创建它的 Windows 账户运行")
+            raise VaultError(c.get("lock_code") or "VAULT_LOCKED",
+                             c.get("lock_error") or "隐私库已锁定，无法读取原值；请检查口令或密钥文件")
         entries[h] = ee
     return salt, entries
 
@@ -371,7 +421,8 @@ def _parse_ref(ref: str | None) -> tuple[str | None, str | None]:
 def _lookup(h: str, type_: str | None = None) -> dict | None:
     c = _load()
     if c.get("locked"):
-        raise VaultError("VAULT_LOCKED", "隐私库被当前用户/机器锁定，无法读取原值；请用创建它的 Windows 账户运行")
+        raise VaultError(c.get("lock_code") or "VAULT_LOCKED",
+                         c.get("lock_error") or "隐私库已锁定，无法读取原值；请检查口令或密钥文件")
     e = (c.get("entries") or {}).get(str(h))
     if not e:
         return None
@@ -433,16 +484,27 @@ def list_entries(reveal: bool = False) -> dict:
     c = _load()
     entries = c.get("entries") or {}
     items = [_view(e, include_value=bool(reveal)) for e in sorted(entries.values(), key=lambda x: (x["type"], x["created_at"], x["h"]))]
+    enc = str(c.get("enc") or "none")
+    encrypted = enc in ("dpapi", vault_crypto.ENC)
+    key_source = (c.get("doc") or {}).get("key_source")
+    if not key_source:
+        key_source = "dpapi" if enc == "dpapi" else ("passphrase" if vault_crypto.has_passphrase() else "keyfile")
     out = {
         "ok": True,
         "count": len(items),
         "vault_path": str(vault_path()),
-        "encrypted": c.get("enc") == "dpapi",
+        "encrypted": encrypted,
+        "enc": enc,
+        "key_source": key_source if encrypted else None,
         "locked": bool(c.get("locked")),
         "items": items,
         "antileak": antileak_snapshot(),
         "hint": "items[].token 即 LLM 可见引用（格式头+加盐哈希）；原值只在 fill/type/fetch/inject 运行时注入。",
     }
+    if enc == "none":
+        out["security_warning"] = "旧版明文隐私库：下次写入会自动迁移为加密格式（Windows DPAPI / 跨平台 scrypt-hmac）。"
+    if c.get("locked"):
+        out["lock_reason"] = c.get("lock_error")
     return out
 
 
@@ -452,16 +514,29 @@ def status() -> dict:
     by_type: dict[str, int] = {}
     for e in entries.values():
         by_type[e["type"]] = by_type.get(e["type"], 0) + 1
-    return {
+    enc = str(c.get("enc") or "none")
+    encrypted = enc in ("dpapi", vault_crypto.ENC)
+    key_source = (c.get("doc") or {}).get("key_source")
+    if not key_source:
+        key_source = "dpapi" if enc == "dpapi" else ("passphrase" if vault_crypto.has_passphrase() else "keyfile")
+    out = {
         "ok": True,
         "count": len(entries),
         "by_type": by_type,
         "vault_path": str(vault_path()),
         "exists": vault_path().exists(),
-        "encrypted": c.get("enc") == "dpapi",
+        "encrypted": encrypted,
+        "enc": enc,
+        "key_source": key_source if encrypted else None,
         "locked": bool(c.get("locked")),
+        "crypto": vault_crypto.backend_status(),
         "antileak": antileak_snapshot(),
     }
+    if enc == "none":
+        out["security_warning"] = "旧版明文隐私库：下次写入会自动迁移为加密格式（Windows DPAPI / 跨平台 scrypt-hmac）。"
+    if c.get("locked"):
+        out["lock_reason"] = c.get("lock_error")
+    return out
 
 
 def remove(ref: str) -> dict:

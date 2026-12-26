@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.23.0）
+# browserkit Architecture / 架构说明（v1.24.0）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -55,7 +55,9 @@ Dependency direction / 依赖方向：**Entry → Orchestration → Domain engin
 | `plugins.py` | **Single engine** for plugins (script/hook/adapter/builtin), Chrome/Edge extensions (MV2/MV3), user scripts (`.user.js`, minimal GM layer), marketplace index, registry aggregation, hook bus | v1.13/v1.14 engine retained as-is; v1.15 consumes it via `ecosystem.manager`. |
 | `journal.py` | Local full-log journal (JSONL by day) for audit/optimization | v1.15 feedback aggregation and v1.17 telemetry `journal_fallback` read it incrementally/read-only; telemetry writes no journal data. |
 | `preferences.py` | Local non-private behavior profile (`pref`) | Independent from feedback; both use non-private signals but different purposes (auto runtime mode vs site rules). |
-| `privacy_vault.py`, `trust.py`, `private_refs` | Trust mode (default off) privacy vault + salted hashes + runtime placeholder substitution | v1.10/v1.11; unchanged. |
+| `privacy_vault.py`, `trust.py`, `private_refs` | Trust mode (default off) privacy vault + salted hashes + runtime placeholder substitution | v1.10/v1.11; v1.24: Windows DPAPI default, non-Windows/keyfile/passphrase via `vault_crypto.scrypt-hmac`; reads legacy `enc:"none"` and migrates on next write; locked state never falls back to plaintext. |
+| `vault_crypto.py` (v1.24) | Cross-platform portable vault crypto (stdlib only): scrypt/PBKDF2 KDF, HMAC-SHA256 keystream + Encrypt-then-MAC, key-file creation (0600) and passphrase/keyfile status | Local-at-rest protection for the private vault; not HSM/secure-erase/anti-exfiltration; key file and vault are separate files on the same machine. |
+| `data_clean.py` (v1.24) | Read-only local data footprint/status, retention-policy summary and guarded deletion of old regular files under `data/` (`results/journal/logs/screenshots/downloads/exports/health/telemetry`) | Dry-run by default; `--yes` required; refuses to touch `data/privacy_vault.json`, `data/privacy_vault.key`, `data/profiles`, `config`, `data/plugins`; not a secure-erase tool. |
 | `engines.py`, `modes.py`, `axtree.py`, `adaptive.py`, `captcha.py`, `downloader.py`, `media_sniff.py`, `down` tools | Foundation capabilities | Exposed through session/CLI; ecosystem must not duplicate them. |
 | `engine_health.py` (v1.16) | Local engine/dependency inventory, mode×engine matrix, fingerprint summary history + trend, explicit health advice | Only reads local deps + `data/health/fingerprints.jsonl`; never stores URLs/titles/signals; never switches engines mid-session. |
 | `safety.py` (v1.16) | Irreversible-action heuristic + local confirmation store (pending/one-time token bound to profile/action/payload digest) | Protocol guardrail only (not sandbox/anti-exfiltration); daemon calls it before env-brake/execution; trust mode never bypasses it. |
@@ -109,6 +111,22 @@ browserkit/ecosystem/
 | `docs/ECOSYSTEM.md` | Bilingual manual | Commands, schema, workflow, security boundaries, full disclaimer. |
 | `data/ecosystem/` (runtime, gitignored) | User state | site rules local dir/state, feedback, proposals, backups, feeds cache, reports. |
 | `data/telemetry/` (runtime, gitignored) | User state | v1.17 local policy telemetry config + compact whitelist events only; no network/upload; user may clear via `bk telemetry clear --yes` (or keep disabled). |
+| `data/privacy_vault.key` (runtime, gitignored) | User key file | v1.24 random 32-byte hex key for non-Windows/keyfile vault mode (0600); never cleaned by `bk data clean`; must be backed up separately from the vault. |
+| `tests/agent_protocol_regression.py` | Deterministic localhost E2E fixture | Requires a browser profile but no external network/model/paid CAPTCHA; covers login state, Cookie flow, same-origin iframe, confirm/prompt dialogs, download-to-disk and irreversible confirmation brake. |
+
+### 2.4 Dual-engine contract / 双引擎抽象契约（v1.24 轻量说明）
+
+Camoufox (Firefox) and Patchright/Chromium both implement the same session-level contract; engine-specific code lives in `engines.py` and the `session.py` adapter layer:
+
+| Contract surface / 契约面 | Shared guarantee / 共享约定 | Engine-specific notes / 引擎差异 |
+|---|---|---|
+| Session lifecycle | `open` / `goto` / `reload` / `tabs` / `close` / `phase` | Launch args, proxy/WebRTC flags and fingerprint injection remain inside `engines.py`; callers never branch on engine for navigation. |
+| Observe (`/v1/observe`, `snap`) | Stable snapshot shape (`elements`, `text`, `frames`, `snapshot_id`) and `h:*` handles; iframe refs carry `frame` index | A11y/DOM extraction depth and available frame count follow runtime mode caps; eco mode may omit iframes. |
+| Act (`/v1/act`, `click/fill/type/select/hold/drag/press`) | Same action names, expect/verification semantics, stale-handle errors and confirmation-brake pipeline | Humanized pointer timing differs; Chromium uses its own humanize path, Firefox uses Camoufox humanize where available. |
+| Screen/read | `shot`, `text`, `ax`, `extract`, `netlog` | Rendering/font metrics differ; fingerprint self-check is the source of truth for real-device claims, not a cross-engine equality guarantee. |
+| Privacy/safety | `privacy_vault`, `safety` confirmation, `prompt_guard` and journal/telemetry hooks wrap both engines identically | No engine may bypass the shared confirmation brake or vault expansion path. |
+
+Any new engine must implement this session contract and pass `tests/unit` + the localhost `tests/agent_protocol_regression.py` baseline; engine-specific behavior must not leak into CLI/MCP action schemas.
 
 ---
 
@@ -221,6 +239,10 @@ the shared fetch post-processing; `daemon.py` owns the existing fetch receipt/hi
 and keeps the external markers in compact receipts. No `open`/session/plugin/fingerprint/captcha path imports or calls it.
 `lightpanda.py` is pure stdlib with no network/download imports; the repository and lite bundle contain no Lightpanda
 binary (AGPL-3.0 boundary: external process invocation only).
+
+### 4.7 Deterministic localhost E2E baseline (v1.24)
+
+`tests/agent_protocol_regression.py` starts an in-process `ThreadingHTTPServer` on `127.0.0.1` (ephemeral port) with fixed HTML fixtures, then drives a real browser profile through `/open`, `/v1/observe`, `/v1/act`, `/action` and `/close`; it auto-creates the profile when missing. It covers the original v1.21 regression scenarios plus v1.24 login/Cookie persistence, same-origin iframe filling/clicking, confirm/prompt dialog modes, download-to-disk verification and the irreversible confirmation brake (blocked → approved → token retry → one-shot replay rejection). `tests/smoke_test.py` serves `tests/site/` fixtures (login/lab/shadow DOM/iframe/dialog/download), temporarily enables trust for raw export/cookie verification and restores `config/runtime.json`, and forces `proxy="direct"` for local fixture sessions. Both are deterministic, offline, localhost-only and clean their downloaded fixtures; they are smoke baselines, not a replacement for site-specific authorized QA.
 
 ### 4.6 Release orchestration & bundle smoke (v1.20)
 

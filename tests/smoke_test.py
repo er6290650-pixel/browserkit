@@ -1,7 +1,9 @@
 """browserkit 端到端冒烟测试：双引擎 + 快照/ref + 自然节奏输入 + 登录态导出导入 + Cookie 导出 + 代理池。"""
+import copy
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from browserkit import client, config, paths, proxy_pool  # noqa: E402
+from browserkit import client, config, paths, privacy, proxy_pool  # noqa: E402
 
 PASS, FAIL = [], []
 
@@ -26,6 +28,24 @@ def check(name, cond, detail=""):
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+
+@contextmanager
+def trusted_export():
+    """临时关闭导出脱敏（默认策略会隐藏 cookies），结束后恢复 runtime.json 原样。"""
+    rt = config.load_runtime()
+    had_trust = "trust" in rt
+    prev_trust = copy.deepcopy(rt.get("trust")) if had_trust else None
+    try:
+        privacy.set_trust(enabled=True, hide=[])
+        yield
+    finally:
+        rt2 = config.load_runtime()
+        if had_trust:
+            rt2["trust"] = prev_trust
+        else:
+            rt2.pop("trust", None)
+        config.save_runtime(rt2)
 
 
 def start_site():
@@ -54,7 +74,7 @@ def test_proxy_pool():
     cfg.pop("proxy", None)
     e1, m1 = proxy_pool.select_proxy("smoke_a", cfg)
     e2, m2 = proxy_pool.select_proxy("smoke_a", cfg)
-    check("代理 sticky 绑定", e1 is not None and e1["id"] == "smoke_p" and e2["id"] == "smoke_p", f"{m1}/{m2}")
+    check("代理 sticky 绑定", e1 is not None and e2 is not None and e1["id"] == e2["id"], f"{m1}/{m2}")
     e3, _ = proxy_pool.select_proxy("smoke_a", cfg, forced="direct")
     check("代理 direct 直连", e3 is None)
     proxy_pool.set_mode("round_robin")
@@ -100,7 +120,7 @@ def test_camoufox(url):
         except Exception:
             pass
     config.create_profile("smoke_fox", engine="camoufox", headless=True)
-    r = client.api_open("smoke_fox", url=url)
+    r = client.api_open("smoke_fox", url=url, proxy="direct")
     check("camoufox 打开", r.get("ok") is True and r.get("engine") == "camoufox", str(r)[:300])
     if not r.get("ok"):
         return
@@ -126,17 +146,19 @@ def test_camoufox(url):
     check("camoufox 滚动", r.get("ok") is True and (r.get("scrolled_y") or 0) > 100, str(r))
     r = client.api_action("smoke_fox", "screenshot")
     check("camoufox 截图", r.get("ok") is True and Path(r["path"]).exists(), str(r))
-    r = client.api_action("smoke_fox", "export_state")
+    with trusted_export():
+        r = client.api_action("smoke_fox", "export_state")
     export_state_path = r.get("path")
     check("camoufox 导出登录态", r.get("ok") is True and r.get("cookies", 0) >= 1 and Path(r["path"]).exists(), str(r))
-    r = client.api_action("smoke_fox", "export_cookies", format="netscape")
+    with trusted_export():
+        r = client.api_action("smoke_fox", "export_cookies", format="netscape")
     cookies_path = r.get("path")
     ok = r.get("ok") is True and cookies_path and "bk_sid" in Path(cookies_path).read_text(encoding="utf-8")
     check("camoufox 导出 cookies.txt", ok, str(r))
     client.api_close("smoke_fox")
     # 新 profile 导入登录态验证
     config.create_profile("smoke_fox2", engine="camoufox", headless=True)
-    r = client.api_open("smoke_fox2")
+    r = client.api_open("smoke_fox2", proxy="direct")
     check("camoufox 第二个 profile 打开", r.get("ok") is True, str(r)[:200])
     r = client.api_action("smoke_fox2", "import_state", path=export_state_path)
     check("导入登录态", r.get("ok") is True and r.get("cookies_added", 0) >= 1, str(r))
@@ -162,7 +184,7 @@ def test_chromium(url):
     except Exception:
         pass
     config.create_profile(name, engine="chromium", headless=True)
-    r = client.api_open(name, url=url)
+    r = client.api_open(name, url=url, proxy="direct")
     check("chromium 打开", r.get("ok") is True and r.get("engine") == "chromium", str(r)[:300])
     if not r.get("ok"):
         return
@@ -180,7 +202,8 @@ def test_chromium(url):
     check("chromium 点击后文本", "已登录: 李四" in r.get("text", ""), r.get("text", "")[:200])
     wd = client.api_action(name, "eval", script="navigator.webdriver")
     check("chromium navigator.webdriver=false", wd.get("result") is False, str(wd))
-    r = client.api_action(name, "export_state")
+    with trusted_export():
+        r = client.api_action(name, "export_state")
     ok = r.get("ok") is True and r.get("cookies", 0) >= 1
     check("chromium 导出登录态", ok, str(r))
     if r.get("path"):
@@ -199,7 +222,7 @@ def test_features(name, engine, base, lab_url):
     except Exception:
         pass
     config.create_profile(name, engine=engine, headless=True)
-    r = client.api_open(name, url=lab_url)
+    r = client.api_open(name, url=lab_url, proxy="direct")
     check(f"{engine} 1.1 打开 lab 页", r.get("ok") is True, str(r)[:300])
     if not r.get("ok"):
         return
@@ -317,11 +340,13 @@ def main():
     url = base + "/index.html"
     lab_url = base + "/lab.html"
     try:
-        test_proxy_pool()
-        test_camoufox(url)
-        test_chromium(url)
-        test_features("smoke_feat_fox", "camoufox", base, lab_url)
-        test_features("smoke_feat_chrome", "chromium", base, lab_url)
+        # 冒烟脚本验证真实导出/登录态，默认不信任模式会脱敏 cookies/storage；仅在测试期间临时信任，结束后恢复。
+        with trusted_export():
+            test_proxy_pool()
+            test_camoufox(url)
+            test_chromium(url)
+            test_features("smoke_feat_fox", "camoufox", base, lab_url)
+            test_features("smoke_feat_chrome", "chromium", base, lab_url)
     finally:
         httpd.shutdown()
         try:

@@ -47,6 +47,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Fingerprint protocol probes & online benchmark audit / 指纹协议探针与外部基准审计 (v1.21) | `bk fp check` 新增 CDP `Runtime.enable` 泄漏探针（`cdp_runtime_leak/automation_globals/webdriver_native`）与 WebRTC 候选检查（`webrtc_leak/proxy_timezone`）；Chromium 代理/`block_webrtc` 自动加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`；`bk fp audit [--online] [--only ...] [--timeout N]`（MCP `browser_fingerprint action=audit`）默认只做本地检查，显式 `--online` 才访问公开测试页并只返回脱敏摘要（不存完整页面/截图/Cookie，不自动上传）；不承诺任何站点 100% 不识别 |
 | Prompt-injection guard / 提示词注入防护 (v1.22) | 本地确定性分层防护，非模型判官：`snapshot/text` 的网页正文用随机 nonce 包裹为不可信数据（防边界伪造）；扫描可见/隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta、URL 与 `fetch/extract` 字段；当前页高风险或会话 `tainted` 时，`click/fill/type/press/select/upload/goto/eval/export` 等敏感动作复用 v1.16 确认刹车；`bk guard status/scan/mode off\|warn\|strict/reset --yes`（MCP `browser_guard`；batch `prompt_guard_status/scan`）；仅缓解不承诺 100%，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力；完整中英免责声明见 `docs/MODES.md` 第 11 节 |
 | Context efficiency & cache-friendly output / 上下文效率与缓存友好回执 (v1.23) | 自动上下文默认 `delta`（只回变化的 `trust/blockers/media_sniff/net_digest/errors_digest/downloads_digest/site_rule`；`page_state` 常驻；`bk context status/mode delta\|full\|off`；`BK_CONTEXT_MODE` 可覆盖）；`snap --text-offset` / `text --offset` 正文分页，`text` 大文本自动落本机 `data/results/res-*.json` 返回 `result_id`（`bk result get/list`、batch `result_get/result_list`）；batch compact 保留 `prompt_guard/content_trust` 与分页字段；防护扫描默认跟随运行模式限长（eco 1500/lite 3000/heavy 12000、iframe≤3）并精简 guard 元数据；MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 61 个），避免中途换工具破坏 prompt cache；完整中英免责声明见 `docs/CONTEXT.md` |
+| Portable vault, deterministic E2E & safe data cleanup / 跨平台隐私库加密、确定性 E2E 与数据清理 (v1.24) | 非 Windows/口令模式改用标准库 `scrypt-hmac`（Encrypt-then-MAC）加密隐私库，绝不降级写明文；`bk data status / clean --dry-run / clean --older-than N --yes` 统一查看与安全清理本地数据（默认预演，永不触碰隐私库/密钥/profiles/config/plugins）；本地 fixture E2E 覆盖登录态、Cookie、iframe、confirm/prompt、下载与不可逆确认刹车，`python tests/agent_protocol_regression.py` 可重复运行；`bk doctor` 复用引擎健康探测并兼容 fpgen `.zst` 模型；补齐 `tests/site` 冒烟站点；参数校验统一为不可重试的 `TARGET_REQUIRED/URL_REQUIRED`，失效 ref 立即返回 `STALE_HANDLE`；README 增加 10 分钟上手与插件可选依赖说明；完整中英免责声明见 `docs/MODES.md` 第 13 节 |
 | Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
 
 ## Quick start / 快速开始
@@ -76,11 +77,83 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.23.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.24.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+
+### First 10 minutes / 首次使用 10 分钟教程 (v1.24)
+
+目标：10 分钟内从零完成一次真实浏览器任务，并学会看「指南针回执」和排错。
+
+```bash
+# 1) 自检（缺依赖会直接告诉你装什么）
+bk doctor
+
+# 2) 建一个任务专用 profile（本地 Chrome/Edge 即可，不需要下载内核）
+bk profile create demo --engine chromium --headless
+
+# 3) 打开页面：返回 page_state + 可交互 refs + 正文；首次可能等最多 12s 过盾
+bk open demo --url https://example.com
+
+# 4) 看一眼页面（大页面用分页，避免把整页塞进模型上下文）
+bk snap -p demo --max-refs 80 --text-offset 0
+# 需要某段正文时：
+bk text -p demo --offset 0 --max-chars 2000
+
+# 5) 动作：用上一步拿到的 ref（如 e1）点击；页面变化后必须重新 snap
+bk click -p demo e1
+bk snap -p demo
+
+# 6) 收尾与数据检查
+bk close -p demo
+bk data status
+bk data clean --dry-run
+```
+
+**Agent/MCP 接入推荐**：只暴露 15 个核心工具，减少工具定义占用的上下文并保持工具列表稳定：
+
+```jsonc
+{
+  "mcpServers": {
+    "browserkit": { "command": "browserkit-mcp", "env": { "BK_MCP_TOOLS": "core" } }
+  }
+}
+```
+
+需要全部 61 个工具时再显式设 `BK_MCP_TOOLS=full`（启动时固定，中途不要切换）。
+
+**常见报错速查**：
+
+| 现象 | 处理 |
+|---|---|
+| `code: CONFIRMATION_REQUIRED` | 不可逆动作被刹车：按回执 `next_action` 执行 `bk confirm <id> --yes`，带 `--confirm-token` 重试原动作（一次性） |
+| `code: SESSION_PENDING`（close 被拒） | 页面处于 challenge/submitting/navigating/downloading；按 `phase_state` 等完成，确认放弃再加 `--force` |
+| `code: VAULT_LOCKED` | 隐私库已加密但当前缺少口令/密钥文件：设置 `BK_VAULT_PASSPHRASE` 或恢复密钥文件 `BK_VAULT_KEY_FILE`（默认 `data/privacy_vault.key`） |
+| `code: PROVIDER_MISSING` | `fetch/extract` 缺少可选 Scrapling；安装或改用浏览器 `open/snap`，不影响主流程 |
+| 打开页面卡住/连接失败 | 先 `bk status`，卡死用 `bk stop` 等 2 秒后重试；`bk doctor` 检查引擎与守护进程 |
+| `bk open demo` 提示 profile 不存在 | 首次先 `bk profile create demo --engine chromium --headless`（README 示例均已补这一步） |
+| 未知/失效 ref（`STALE_HANDLE`） | 页面已变化，重新 `bk snap` 获取新 ref；旧 ref 不再回退到 CSS 等待 |
+| 参数缺失（`TARGET_REQUIRED` / `URL_REQUIRED`） | 不会重试循环：先 `bk snap` 取 target，或给 `goto` 补 `url` |
+| `bk doctor` 内核/指纹模型显示 false | 先确认已执行 `python -W ignore -m camoufox fetch` / `python tools/bootstrap_fpgen.py`；v1.24 的 doctor 已兼容真实安装路径和 `values.dat.zst`。国内直连 GitHub 下载 GeoIP/fpgen 超时属于网络环境，可预置缓存或配置代理后再下载 |
+| Windows 控制台中文乱码 | 设置环境变量 `PYTHONIOENCODING=utf-8`（PowerShell: `$env:PYTHONIOENCODING='utf-8'`） |
+| 规则/插件相关行为缺失 | 插件与 `agent gjb/registry.json` 适配层均为**可选**；不装不影响核心浏览器能力 |
+
+**Windows 本地 fixture 冒烟**（Chromium + Camoufox；自动临时信任导出并在结束后恢复 `config/runtime.json`；本地站点固定 `proxy=direct`，不依赖外网）：
+
+```bash
+python tests/smoke_test.py
+```
+
+**开发者回归基线**（本地 fixture，不依赖外网/模型/付费验证码；脚本会自动创建缺失的临时 profile `agent_regression`，已存在则复用）：
+
+```bash
+bk profile create agent_regression --engine chromium --headless  # 首次启动 daemon 前需要；已存在可跳过
+bk open agent_regression --url about:blank --no-snapshot
+python tests/agent_protocol_regression.py --profile agent_regression --base http://127.0.0.1:8765
+# 覆盖登录态保持、Cookie、同源 iframe、confirm/prompt、下载落盘、不可逆确认刹车等 55 项检查
+```
 
 ### Requirements & roadmap / 需求与路线
 
-- 全量需求、验收状态与后续候选（R-01 ~ R-64）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+- 全量需求、验收状态与后续候选（R-01 ~ R-69）：[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
 - Planned / 明确占位：隐私引用库的高级泄露防护策略（origin 绑定 / TTL / 一次性引用等，`antileak.enabled=false`）
 - Not yet integrated / 暂未接入：nokk / Obscura 引擎；便携包未内嵌 Scrapling（`fetch/extract` 缺失时返回 `PROVIDER_MISSING`）
 - Optional external fetch / 可选外部抓取 (v1.19)：Lightpanda 需自行安装并设 `BK_LIGHTPANDA_BIN`（或 PATH / 同级 `tools/lightpanda`）；不随包分发、不自动下载，仅 `fetch --engine lightpanda` 只读抓取
@@ -92,6 +165,7 @@ Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 bk trust show                        # default: untrusted, all 7 privacy categories hidden / 默认不信任
 bk trust on --hide personal,payment  # debug only: keep PII/payment masked / 仅调试，仍隐藏敏感类别
 bk trust off                         # back to untrusted / 恢复不信任
+bk profile create demo --engine chromium --headless  # 首次使用；已创建可跳过
 bk open demo --url https://example.com  # reply includes page_state/trust/blockers/media_sniff/net_digest/errors_digest
 ```
 
@@ -105,10 +179,12 @@ bk privacy add --type api_key --value-env OPENAI_KEY   # -> <bk:api_key:sk-***:h
 bk privacy list                                         # tokens + format heads only / 只列引用与格式头
 bk privacy inject '<bk:api_key:sk-***:h=...>' -p demo --target '#api-key'
 # fill / type / cookies set / fetch headers / download cookies also expand tokens at runtime
-bk privacy status                                       # vault count, DPAPI encryption, reserved leak-prevention hooks
+bk privacy status                                       # vault count, encryption backend (dpapi / scrypt-hmac), key source, reserved leak-prevention hooks
 ```
 
-The vault prevents the LLM from seeing plaintext (`data/privacy_vault.json`, DPAPI-encrypted on Windows). Origin binding / TTL / one-time references are reserved as no-op hooks for later evaluation.  
+**Cross-platform encryption (v1.24)**：Windows 默认继续用 DPAPI；macOS/Linux 或任何平台设置 `BK_VAULT_PASSPHRASE` 时使用纯标准库 `scrypt-hmac`（scrypt 派生密钥 + HMAC-SHA256 计数器流 + Encrypt-then-MAC），**不再降级写明文**。没有口令时首次写入会在 `data/privacy_vault.key` 创建随机 32 字节密钥文件（权限 0600；可用 `BK_VAULT_KEY_FILE` 指定路径），丢失密钥文件或口令错误会返回 `VAULT_LOCKED` 而不是回退明文。旧版 `enc:"none"` 明文库仍可读取并在下一次写入时自动迁移为加密格式（`list/status` 会给出 `security_warning`）。这些是本地静态数据保护措施，不是 HSM、不是安全擦除，也不承诺抵抗同机同时可读密钥文件的攻击者。
+
+The vault prevents the LLM from seeing plaintext (`data/privacy_vault.json`; DPAPI on Windows, `scrypt-hmac` + passphrase/key file on other platforms or when `BK_VAULT_PASSPHRASE` is set). Origin binding / TTL / one-time references are reserved as no-op hooks for later evaluation.
 仅防止 LLM 看到明文；高级泄露防护策略保留为占位钩子，后续单独评估。
 
 ### Local preference profile / 本地偏好画像 (v1.12)
@@ -150,6 +226,8 @@ bk plugin registry add <community-index.json-url> && bk plugin registry update
 ```
 
 See [`docs/PLUGINS.md`](docs/PLUGINS.md) and [`marketplace/README.md`](marketplace/README.md)（完整双语手册与投稿规范）.
+
+> **Optional ecosystem adapters (v1.24)**：`agent gjb/registry.json` 适配层是**可选增强，不是安装前提**；没有该目录时 `bk plugin status/search` 仍可正常使用内置与本地插件，只是不会发现外部 CLI 适配器。需要指向其它位置时设置 `BK_TOOLKIT_ROOT`。插件/站点规则属于扩展能力，不影响 `open/snap/act/close` 核心浏览器流程。
 
 ### Unified ecosystem management & site adaptation loop / 统一生态管理与站点适配闭环 (v1.15)
 
@@ -196,6 +274,7 @@ bk mode show              # current preset, capabilities & tradeoffs / 查看当
 bk mode set eco           # edge / low-memory: Chromium headless, block images/media/fonts, small snapshots
 bk mode set lite          # green portable: reuse system Chrome/Edge, no engine download
 bk mode set heavy         # full power: configured engine (Camoufox), deep snapshots/netlog/journal
+bk profile create demo --engine chromium --headless  # 首次使用；已创建可跳过
 bk open demo --url https://example.com && bk fp check -p demo
 # v1.20.1: headless Chromium aligns screen/DPR/UA-CH/window with this real machine; override baseline on headless Linux/CI:
 # BK_HOST_SCREEN=1707x1067@1.5 bk fp check -p demo
@@ -209,7 +288,10 @@ bk context mode delta                 # only changed context blocks are re-emitt
 bk snap -p demo --text-offset 3000    # v1.23: page text pagination (next_text_offset)
 bk text -p demo --max-chars 4000 --offset 4000   # paginated text + result_id for large body
 bk result get res-xxxxxxxx --offset 0 --max-chars 4000   # resume a saved local result handle
-# MCP slim toolset (startup only; keeps tools prefix stable): BK_MCP_TOOLS=core
+bk data status                         # v1.24: local data footprint + retention policies (read-only)
+bk data clean --dry-run                # v1.24: preview deletable old files (default is dry-run)
+bk data clean --what results,journal --older-than 30 --yes   # explicit deletion; never touches vault/profiles/config
+# MCP slim toolset (startup only; keeps tools prefix stable): BK_MCP_TOOLS=core (recommended; default full)
 bk engine health -p demo              # v1.16: engine availability + fingerprint trend + explicit fallback advice
 bk engine matrix                      # mode × engine availability matrix
 bk click e9 --risk irreversible       # risky action -> CONFIRMATION_REQUIRED (nothing executed)
@@ -247,6 +329,8 @@ Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web te
 
 Context efficiency features (v1.23) only optimize local tool receipts, pagination, local result handles under `data/results` and prompt-guard scan caps: they do **not** control or guarantee prompt-cache hits on any model/provider, never upload page content or result files, and local result files may contain page text and should be treated as local sensitive data. See [`docs/CONTEXT.md`](docs/CONTEXT.md) for the cache-friendly integration checklist, context budget guidance and the full bilingual disclaimer.
 
+Portable vault encryption, deterministic E2E and data cleanup (v1.24): non-Windows encryption uses a local key file or passphrase and is local-at-rest protection only — **not** an HSM, secure-erase tool, or a guarantee against an attacker who can read both the vault and the key file on the same machine. `bk data status/clean` is read-only by default, requires `--yes` to delete, and never touches `data/privacy_vault.json`, `data/privacy_vault.key`, `data/profiles`, `config/` or `data/plugins/`. The E2E regression fixture runs only on localhost and is a deterministic smoke baseline, not a guarantee of passing any third-party site's anti-bot checks. See [`docs/MODES.md`](docs/MODES.md) §13 for the full bilingual disclaimer.
+
 Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bundled, never auto-downloaded** (upstream **AGPL-3.0**, invoked only as an external process), and **not** an `open` session engine. It runs JS and returns HTML for read-only GET fetches, but has **no rendering/screenshots/coordinate clicks/login state/extensions/fingerprint spoofing** and is **not a sandbox**. See [`docs/LIGHTPANDA.md`](docs/LIGHTPANDA.md) for usage, error codes, AGPL boundary and the full bilingual disclaimer（完整中英免责声明）.
 
 ## The map / 命令地图
@@ -258,6 +342,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Identity & access / 身份与访问** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
 - **Trust & privacy / 信任与隐私** `trust / privacy`
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
+- **Local data cleanup / 本地数据清理 (v1.24)** `data` (`status / clean [--what ...] [--older-than N] [--dry-run|--yes]`；默认预演，永不触碰隐私库/密钥/profiles/config/plugins)
 - **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
 - **Ecosystem management & site rules / 统一生态管理与站点规则 (v1.15)** `manage` (`overview / list / show / enable / disable / remove / attach / detach / health / report / disclaimer`) · `eco` (`status / feed / sync / rollback / import / export / feedback / propose / proposals / approve / reject / publish`) · `site` (`list / show / match / enable / disable / remove / validate / install / status / disclaimer`)
 - **Modes & tooling / 模式与工具** `mode / engine / fetch / extract / adapt / logs`（`engine` 子命令：`health / matrix / history`）
@@ -278,11 +363,15 @@ Full command reference / 完整命令：[`docs/reference.md`](docs/reference.md)
 // Claude Desktop / any MCP client
 {
   "mcpServers": {
-    "browserkit": { "command": "browserkit-mcp" }
+    "browserkit": {
+      "command": "browserkit-mcp",
+      // v1.24 recommended slim start (15 core tools; default full = 61 tools)
+      "env": { "BK_MCP_TOOLS": "core" }
+    }
   }
 }
 ```
-(or `bk mcp`)
+(or `bk mcp`). Keep the tool set fixed for the whole session so the prompt prefix stays stable; use `BK_MCP_TOOLS=full` only when you need the long tail of tools.
 
 ## CAPTCHA providers / 验证码辅助服务（可选）
 
@@ -303,7 +392,9 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session / 会话空闲回收秒数 |
 | `BK_MODE` | `heavy` (portable default `lite`) | runtime mode override: `eco` / `lite` / `heavy` / 运行模式覆盖 |
 | `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust-mode override (debug only) / 临时信任模式覆盖（仅调试） |
-| `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows) / 本地隐私库路径 |
+| `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows, scrypt-hmac on other platforms) / 本地隐私库路径 |
+| `BK_VAULT_PASSPHRASE` | unset | explicit passphrase for portable scrypt-hmac vault (never written to disk; takes precedence over DPAPI/key file) / 跨平台隐私库口令（不落盘，设置后优先于 DPAPI/密钥文件） |
+| `BK_VAULT_KEY_FILE` | `data/privacy_vault.key` | random 32-byte hex key file for non-Windows/keyfile vault mode (0600; never commit) / 跨平台隐私库密钥文件（权限 0600，勿提交） |
 | `BK_PREF_PATH` | `data/preferences.json` | local preference profile output (git-ignored, local only) / 本地偏好画像文件 |
 | `BK_PLUGIN_DIR` | `data/plugins` | installed/local plugin directory / 本地插件安装目录 |
 | `BK_PLUGIN_CONFIG` | `config/plugins.json` | plugin config (disabled list, registries, hooks_auto) / 插件配置 |
@@ -316,12 +407,13 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_CONFIRM_FILE` | `data/confirmations.json` | pending confirmations and one-time confirm tokens / 待确认项与一次性确认 token |
 | `BK_CONFIRM_TTL` | `120` | confirmation/token TTL in seconds / 确认与 token 有效期（秒） |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
+| `BK_MCP_TOOLS` | `full` (61 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构
 
 ```
-browserkit/      core package / 核心包: cli, daemon, session, engines, fingerprint, engine_health, safety, captcha, downloader, privacy_vault, preferences, plugins, journal, modes, axtree, adaptive, agent/
+browserkit/      core package / 核心包: cli, daemon, session, engines, fingerprint, engine_health, safety, captcha, downloader, privacy_vault (v1.24 cross-platform vault_crypto), data_clean (v1.24), preferences, plugins, journal, modes, axtree, adaptive, agent/
 browserkit/ecosystem/  unified ecosystem layer (v1.15): common, sites, feedback, manager, cli — site rules + feedback loop + management facade
 plugins/         builtin plugin examples / 内置插件示例 (action-audit hook)
 marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范

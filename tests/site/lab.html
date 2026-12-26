@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>browserkit smoke - lab</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    .row { margin: 12px 0; }
+    #hovertip { display: none; padding: 4px 8px; background: #eef; }
+  </style>
+</head>
+<body>
+  <h1>功能实验页</h1>
+
+  <div class="row">
+    <label for="email">邮箱</label>
+    <input id="email" name="email" type="email">
+  </div>
+
+  <div class="row">
+    <iframe id="frame" src="frame.html" title="子框架" width="360" height="100"></iframe>
+    <div id="fmsg"></div>
+  </div>
+
+  <div class="row">
+    <div id="shadowhost"></div>
+    <div id="shadowout"></div>
+  </div>
+
+  <div class="row">
+    <div id="hoverbox" style="display:inline-block;padding:6px 10px;background:#ddd">悬停目标</div>
+    <span id="hovertip">悬停提示</span>
+  </div>
+
+  <div class="row">
+    <label for="fruit">水果</label>
+    <select id="fruit" name="fruit">
+      <option value="apple">苹果</option>
+      <option value="banana">香蕉</option>
+      <option value="cherry">樱桃</option>
+    </select>
+    <span id="fruitout"></span>
+  </div>
+
+  <div class="row">
+    <input id="file" type="file" style="display:none">
+    <span id="fileout"></span>
+  </div>
+
+  <div class="row">
+    <button id="btnconfirm" type="button">弹窗A</button>
+    <button id="btnprompt" type="button">弹窗B</button>
+    <span id="dlgout"></span>
+  </div>
+
+  <div class="row">
+    <a id="dl" href="/report.txt" download="report.txt">下载报告</a>
+  </div>
+
+  <script src="lab.js"></script>
+</body>
+</html>

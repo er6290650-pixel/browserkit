@@ -318,3 +318,13 @@ MCP 客户端配置（通用）：
 - `bk guard scan -p P [--max-text N]` 默认跟随运行模式上限；回执 `prompt_guard` 为紧凑字段。
 - MCP `BK_MCP_TOOLS=core` 启动时固定 15 个核心工具（默认 full 61 个）。
 - 完整中英免责声明见 `docs/CONTEXT.md`：只优化本机回执/分页/句柄/扫描上限，不控制也不保证模型 prompt cache 命中，不联网、不上传，结果文件可能含页面正文，仅用于合法授权的自动化与 QA。
+
+## v1.24 新增 / 变更：跨平台隐私库、数据清理、确定性 E2E 与质量修复
+
+- `bk privacy status`：返回 `enc`（`dpapi` / `scrypt-hmac`）、`key_source`、`security_warning`、`lock_reason`；非 Windows 或设置 `BK_VAULT_PASSPHRASE` 时使用纯标准库 `scrypt-hmac`（PBKDF2 回退、Encrypt-then-MAC），不降级写明文；密钥文件可用 `BK_VAULT_KEY_FILE` 指定（默认 `data/privacy_vault.key`）；锁定/口令错/密钥缺失返回 `VAULT_LOCKED`；旧明文库下次写入自动迁移。
+- `bk data status`：只读统计本地数据；`bk data clean [--what results,journal,logs,screenshots,downloads,exports] [--older-than N] [--yes] [--dry-run]` 默认预演，`--yes` 才删除，永不触碰隐私库/密钥/profiles/config/plugins。
+- `bk doctor`：`camoufox_browser_installed` 复用 `engine_health` 候选路径，`fpgen_model_ok` 同时识别 `values.dat` 与 `values.dat.zst`。
+- 参数校验：缺 `target` 返回 `TARGET_REQUIRED`，`goto` 缺 `url` 返回 `URL_REQUIRED`，`retryable=false`、`next_action=observe`；未知/脱离 ref 立即返回 `STALE_HANDLE`。
+- `bk fp check`：新增 `failed_checks` / `warned_checks`（`key/level/expected/actual/hint/detail`）。
+- 测试：`tests/unit/test_vault_crypto_data.py` 5 项、`tests/unit/test_v124_quality.py` 7 项；全量 189 passed；本地 fixture `tests/smoke_test.py` 87/87、`tests/agent_protocol_regression.py` 55/55。
+- 完整中英免责声明见 `docs/MODES.md` 第 13 节；插件可选依赖边界见 `docs/PLUGINS.md` 第 10 节。

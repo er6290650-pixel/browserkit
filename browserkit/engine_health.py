@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -79,6 +80,34 @@ def _camoufox_browser_present() -> bool:
             return True
     except Exception:
         pass
+    return False
+
+
+def _fpgen_model_present() -> bool:
+    """fpgen 指纹模型是否已落盘（兼容 values.dat 与 fpgen 1.3+ 直接落盘的 .zst）。"""
+    names = ("values.dat", "values.dat.zst")
+    dirs = []
+    try:
+        import camoucore.fpgen_model as fm  # type: ignore
+        fn = getattr(fm, "fpgen_data_dir", None)
+        if callable(fn):
+            dirs.append(Path(fn()))
+    except Exception:
+        pass
+    for mod in ("fpgen", "camoucore"):
+        try:
+            spec = importlib.util.find_spec(mod)
+            if spec and spec.origin:
+                base = Path(spec.origin).parent
+                dirs.extend([base / "data", base / "fpgen" / "data"])
+        except Exception:
+            pass
+    for d in dirs:
+        try:
+            if any((d / n).exists() for n in names):
+                return True
+        except Exception:
+            pass
     return False
 
 

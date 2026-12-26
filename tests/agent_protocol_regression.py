@@ -8,6 +8,9 @@
 4. target=_blank 新标签页打开后自动切换并观察新页
 5. expect 校验（通过 / 失败）
 6. aliyun 类不支持验证码：返回 blocked + captcha_auto.skipped，不调用付费接口
+7. v1.24 确定性 E2E：登录态保持（Cookie + localStorage）、Cookie 设置/读取/清除、
+   同源 iframe 内填写与点击、confirm/prompt 弹窗 accept/dismiss、点击下载落盘、
+   不可逆动作确认刹车（拦截 → 批准 → 带 token 重试 → 一次性失效）
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 FORM_HTML = """<!doctype html><html><head><title>Fixture Form</title></head><body>
 <h1>Fixture Signup</h1>
@@ -120,21 +124,80 @@ BUSY_HTML = """<!doctype html><html><head><title>Busy Fixture</title></head><bod
 <div aria-busy="true" style="padding:12px;border:1px solid #333">正在提交中</div>
 <p>BUSY-FIXTURE</p></body></html>"""
 
+LOGIN_HTML = """<!doctype html><html><head><title>Login Fixture</title></head><body>
+<h1>登录夹具</h1>
+<form action="/login" method="post">
+  <label>用户名 <input name="username" type="text" placeholder="用户名"></label>
+  <label>密码 <input name="password" type="password" placeholder="密码"></label>
+  <button type="submit">登录</button>
+</form>
+<p id="loginmsg">LOGIN_PAGE</p></body></html>"""
+
+LOGIN_REQUIRED_HTML = """<!doctype html><html><head><title>Login Required</title></head><body>
+<h1>请先登录</h1><p id="loginmsg">LOGIN_REQUIRED</p></body></html>"""
+
+DASHBOARD_HTML = """<!doctype html><html><head><title>Dashboard Fixture</title></head><body>
+<h1>控制台</h1><p id="loginmsg">DASHBOARD-OK</p><p id="ls">LS:</p>
+<script>localStorage.setItem('bk_login', '1'); document.getElementById('ls').textContent = 'LS:' + localStorage.getItem('bk_login');</script>
+</body></html>"""
+
+IFRAME_HTML = """<!doctype html><html><head><title>Iframe Fixture</title></head><body>
+<h1>iframe 夹具</h1>
+<iframe name="payframe" src="/frame_child" style="width:380px;height:180px;border:1px solid #333"></iframe>
+<p id="mainmsg">MAIN-FRAME</p></body></html>"""
+
+FRAME_CHILD_HTML = """<!doctype html><html><head><title>Frame Child</title></head><body>
+<label>卡号 <input id="card" type="text" placeholder="卡号"></label>
+<button id="paybtn" onclick="document.getElementById('frame-msg').textContent='FRAME-PAID'; try { parent.document.getElementById('mainmsg').textContent='FRAME-DONE'; } catch (e) {}">保存卡号</button>
+<p id="frame-msg">UNPAID</p></body></html>"""
+
+DIALOG_HTML = """<!doctype html><html><head><title>Dialog Fixture</title></head><body>
+<h1>弹窗夹具</h1>
+<button id="confirmbtn" onclick="const r = confirm('确认操作'); document.getElementById('dialogmsg').textContent = r ? 'DIALOG-ACCEPTED' : 'DIALOG-DISMISSED'">打开确认弹窗</button>
+<button id="promptbtn" onclick="const r = prompt('输入口令', 'default'); document.getElementById('dialogmsg').textContent = 'PROMPT:' + r">打开输入弹窗</button>
+<p id="dialogmsg">INIT</p></body></html>"""
+
+DOWNLOAD_HTML = """<!doctype html><html><head><title>Download Fixture</title></head><body>
+<h1>下载夹具</h1>
+<a href="/download_file" download="fixture-report.txt">下载报告</a>
+<p id="dlmsg">READY</p></body></html>"""
+
+DOWNLOAD_BODY = "BROWSERKIT-FIXTURE-DOWNLOAD\n" * 8
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # noqa: D401
         pass
 
-    def _send(self, body: str, status: int = 200, ctype: str = "text/html; charset=utf-8"):
+    def _send(self, body: str, status: int = 200, ctype: str = "text/html; charset=utf-8", headers: dict | None = None):
         data = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        cookie = self.headers.get("Cookie") or ""
+        if path == "/dashboard":
+            if "bk_session=ok" in cookie:
+                return self._send(DASHBOARD_HTML)
+            return self._send(LOGIN_REQUIRED_HTML)
+        if path == "/cookie_echo":
+            msg = "COOKIE:" + cookie
+            return self._send(f"<!doctype html><html><head><title>Cookie Echo</title></head><body><p id='cookie'>{msg}</p></body></html>")
+        if path == "/download_file":
+            data = DOWNLOAD_BODY.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="fixture-report.txt"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         pages = {
             "/form": FORM_HTML,
             "/done": DONE_HTML,
@@ -147,15 +210,29 @@ class Handler(BaseHTTPRequestHandler):
             "/drag": DRAG_HTML,
             "/captcha": CAPTCHA_HTML,
             "/busy": BUSY_HTML,
+            "/login": LOGIN_HTML,
+            "/iframe": IFRAME_HTML,
+            "/frame_child": FRAME_CHILD_HTML,
+            "/dialog": DIALOG_HTML,
+            "/download": DOWNLOAD_HTML,
         }
         if path in pages:
             return self._send(pages[path])
         self._send("not found", 404, "text/plain")
 
     def do_POST(self):
+        path = self.path.split("?", 1)[0]
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        if path == "/login":
+            from urllib.parse import parse_qs
+            form = parse_qs(raw)
+            user = (form.get("username") or [""])[0]
+            pwd = (form.get("password") or [""])[0]
+            if user == "fixture" and pwd == "pass123":
+                return self._send("", 302, "text/plain",
+                                  {"Location": "/dashboard", "Set-Cookie": "bk_session=ok; Path=/; HttpOnly; SameSite=Lax"})
+            return self._send("<p id='loginmsg'>LOGIN_BAD</p>", 401)
         self._send(DONE_HTML)
 
 
@@ -402,7 +479,182 @@ def run_suite(profile: str, base_url: str, port: int) -> list[dict]:
         check("drag_to_alias_verified", drag_to_res.get("status") == "verified",
               f"status={drag_to_res.get('status')} err={drag_to_res.get('error')}")
 
-        # 10) 失败结构化提示：stale snapshot → next_action=observe + hint
+        # 10) v1.24 E2E：登录态保持（服务端 Cookie + localStorage）+ Cookie 设置/读取/清除
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/login"})
+        time.sleep(0.3)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        user_el = find_el(obs, role="textbox", type_="text", name_has="用户名")
+        pwd_el = find_el(obs, role="textbox", type_="password")
+        login_fill = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "fill_many",
+            "fields": [
+                {"target": user_el["handle"], "text": "fixture"},
+                {"target": pwd_el["handle"], "text": "pass123", "secret": True},
+            ],
+            "observe_after": True,
+        })
+        obs = login_fill.get("observation") or obs
+        login_btn = find_el(obs, role="button", name_has="登录")
+        login_res = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "click",
+            "target": login_btn["handle"], "expect": {"url_contains": "/dashboard", "text_contains": "DASHBOARD-OK"},
+            "observe_after": True,
+        })
+        check("login_cookie_flow_verified",
+              login_res.get("status") == "verified"
+              and "DASHBOARD-OK" in ((login_res.get("observation") or {}).get("text") or {}).get("content", ""),
+              f"status={login_res.get('status')} url={(login_res.get('observation') or {}).get('url')} err={login_res.get('error')}")
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/spa"})
+        time.sleep(0.2)
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dashboard"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        dash_text = (obs.get("text") or {}).get("content", "")
+        check("login_state_persists_after_navigation", "DASHBOARD-OK" in dash_text and "LS:1" in dash_text, dash_text[:300])
+        ck = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "get", "urls": [root]})
+        ck_list = ck.get("cookies") or []
+        check("login_cookie_present", any(x.get("name") == "bk_session" and x.get("value") == "ok" for x in ck_list), str(ck)[:300])
+        ck_set = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "set",
+                                    "name": "bk_flag", "value": "from_set", "url": root})
+        check("cookie_set_ok", ck_set.get("ok") is True and int(ck_set.get("added") or 0) >= 1, str(ck_set)[:200])
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/cookie_echo"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 80, "max_text": 3000})
+        echo_text = (obs.get("text") or {}).get("content", "")
+        check("cookie_roundtrip_seen_by_page", "bk_flag=from_set" in echo_text, echo_text[:300])
+        ck_clr = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "clear"})
+        check("cookie_clear_ok", ck_clr.get("ok") is True and ck_clr.get("cleared") is True, str(ck_clr)[:200])
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dashboard"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 80, "max_text": 2000})
+        cleared_text = (obs.get("text") or {}).get("content", "")
+        check("cookie_clear_logs_out", "LOGIN_REQUIRED" in cleared_text and "DASHBOARD-OK" not in cleared_text, cleared_text[:300])
+
+        # 11) v1.24 E2E：同源 iframe 内填写与点击（ref 带 frame 标记）
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/iframe"})
+        time.sleep(0.45)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        frames = obs.get("frames") or []
+        check("iframe_child_observed",
+              any(f.get("index") == 1 and "/frame_child" in (f.get("url") or "") for f in frames), str(frames))
+        card_el = find_el(obs, role="textbox", type_="text", name_has="卡号")
+        pay_el = find_el(obs, role="button", name_has="保存卡号")
+        check("iframe_refs_tagged_with_frame", card_el.get("frame") == 1 and pay_el.get("frame") == 1,
+              f"card={card_el.get('frame')} pay={pay_el.get('frame')}")
+        frame_fill = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "fill",
+            "target": card_el["handle"], "text": "6222-0000", "expect": {"value_equals": "6222-0000"},
+            "observe_after": True,
+        })
+        check("iframe_fill_verified", frame_fill.get("status") == "verified",
+              f"status={frame_fill.get('status')} err={frame_fill.get('error')}")
+        obs = frame_fill.get("observation") or obs
+        pay_el = find_el(obs, role="button", name_has="保存卡号")
+        frame_click = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "click",
+            "target": pay_el["handle"], "expect": {"text_contains": "FRAME-DONE"}, "observe_after": True,
+        })
+        check("iframe_click_verified", frame_click.get("status") == "verified"
+              and "FRAME-DONE" in ((frame_click.get("observation") or {}).get("text") or {}).get("content", ""),
+              f"status={frame_click.get('status')} err={frame_click.get('error')}")
+
+        # 12) v1.24 E2E：confirm / prompt 弹窗默认 accept、dismiss 与 prompt_text
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dialog"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        btn = find_el(obs, role="button", name_has="打开确认弹窗")
+        dlg_accept = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "click",
+            "target": btn["handle"], "expect": {"text_contains": "DIALOG-ACCEPTED"}, "observe_after": True,
+        })
+        check("dialog_confirm_accept_verified", dlg_accept.get("status") == "verified",
+              f"status={dlg_accept.get('status')} err={dlg_accept.get('error')}")
+        dlg_state = c.post("/action", {"profile": profile, "action": "dialog"})
+        dlg_recs = dlg_state.get("dialogs") or []
+        check("dialog_accept_recorded",
+              any(d.get("type") == "confirm" and d.get("action") == "accepted" for d in dlg_recs), str(dlg_state)[:400])
+        c.post("/action", {"profile": profile, "action": "dialog", "mode": "dismiss", "clear": True})
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dialog"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        btn = find_el(obs, role="button", name_has="打开确认弹窗")
+        dlg_dismiss = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "click",
+            "target": btn["handle"], "expect": {"text_contains": "DIALOG-DISMISSED"}, "observe_after": True,
+        })
+        check("dialog_confirm_dismiss_verified", dlg_dismiss.get("status") == "verified",
+              f"status={dlg_dismiss.get('status')} err={dlg_dismiss.get('error')}")
+        dlg_state = c.post("/action", {"profile": profile, "action": "dialog"})
+        dlg_recs = dlg_state.get("dialogs") or []
+        check("dialog_dismiss_recorded",
+              any(d.get("type") == "confirm" and d.get("action") == "dismissed" for d in dlg_recs), str(dlg_state)[:400])
+        c.post("/action", {"profile": profile, "action": "dialog", "mode": "accept", "prompt_text": "hello-dialog", "clear": True})
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dialog"})
+        time.sleep(0.25)
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 120, "max_text": 3000})
+        btn = find_el(obs, role="button", name_has="打开输入弹窗")
+        dlg_prompt = c.post("/v1/act", {
+            "profile": profile, "snapshot_id": obs["snapshot_id"], "action": "click",
+            "target": btn["handle"], "expect": {"text_contains": "PROMPT:hello-dialog"}, "observe_after": True,
+        })
+        check("dialog_prompt_text_verified", dlg_prompt.get("status") == "verified",
+              f"status={dlg_prompt.get('status')} err={dlg_prompt.get('error')}")
+        dlg_state = c.post("/action", {"profile": profile, "action": "dialog"})
+        dlg_recs = dlg_state.get("dialogs") or []
+        check("dialog_prompt_recorded",
+              any(d.get("type") == "prompt" and d.get("action") == "accepted" and d.get("value") == "hello-dialog" for d in dlg_recs),
+              str(dlg_state)[:400])
+
+        # 13) v1.24 E2E：下载事件落盘（fixture 小文件）
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/download"})
+        time.sleep(0.25)
+        dl_click = c.post("/action", {"profile": profile, "action": "click", "target": "a[download]"})
+        check("download_click_ok", dl_click.get("ok") is True, str(dl_click)[:200])
+        dls = c.post("/action", {"profile": profile, "action": "downloads", "wait_seconds": 10})
+        recs = dls.get("downloads") or []
+        rec = next((r for r in recs if r.get("name") == "fixture-report.txt"), None)
+        dl_path = Path(rec.get("path")) if rec and rec.get("path") else None
+        check("download_completed_to_disk",
+              rec is not None and rec.get("status") == "done" and dl_path is not None and dl_path.exists()
+              and dl_path.stat().st_size == len(DOWNLOAD_BODY.encode("utf-8")),
+              str(dls)[:500])
+        try:
+            if dl_path and dl_path.exists():
+                dl_path.unlink()
+                if dl_path.parent.exists() and not any(dl_path.parent.iterdir()):
+                    dl_path.parent.rmdir()
+        except Exception:
+            pass
+
+        # 14) v1.24 E2E：不可逆动作确认刹车（拦截 → 批准 → 重试 → 一次性失效）
+        c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/form"})
+        time.sleep(0.3)
+        blocked = c.post("/action", {"profile": profile, "action": "click",
+                                     "target": "button[type=submit]", "risk": "irreversible"})
+        check("irreversible_first_blocked",
+              blocked.get("ok") is False and blocked.get("code") == "CONFIRMATION_REQUIRED"
+              and blocked.get("blocked") is True and bool(blocked.get("confirm_id")),
+              str(blocked)[:400])
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 80, "max_text": 2000})
+        check("irreversible_not_executed", "/form" in (obs.get("url") or ""), str(obs.get("url")))
+        approved = c.post("/action", {"profile": profile, "action": "confirm",
+                                      "confirm_id": blocked.get("confirm_id"), "yes": True})
+        check("confirm_approve_token", approved.get("ok") is True and bool(approved.get("confirm_token")),
+              str(approved)[:300])
+        retry = c.post("/action", {"profile": profile, "action": "click", "target": "button[type=submit]",
+                                   "risk": "irreversible", "confirm_token": approved.get("confirm_token")})
+        check("irreversible_retry_executes",
+              retry.get("ok") is True and retry.get("confirmed_irreversible") is True,
+              str(retry)[:400])
+        obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 80, "max_text": 2000})
+        check("irreversible_executed_url", "/done" in (obs.get("url") or ""), str(obs.get("url")))
+        replay = c.post("/action", {"profile": profile, "action": "click", "target": "button[type=submit]",
+                                    "risk": "irreversible", "confirm_token": approved.get("confirm_token")})
+        check("confirm_token_one_shot",
+              replay.get("ok") is False and replay.get("blocked") is True and replay.get("confirmation_required") is True,
+              str(replay)[:300])
+
+        # 15) 失败结构化提示：stale snapshot → next_action=observe + hint
         stale_res = c.post("/v1/act", {
             "profile": profile, "snapshot_id": "expired-snapshot", "action": "click", "target": "h_invalid",
         })
@@ -466,6 +718,13 @@ def main(argv=None) -> int:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         s.close()
+    root_dir = Path(__file__).resolve().parents[1]
+    if str(root_dir) not in sys.path:
+        sys.path.insert(0, str(root_dir))
+    from browserkit import config as bk_config  # noqa: E402
+    if args.profile not in bk_config.profile_names():
+        bk_config.create_profile(args.profile, engine="chromium", headless=True)
+        print(f"[setup] 已自动创建临时 profile '{args.profile}' (chromium/headless)")
     results = run_suite(args.profile, args.base, port)
     ok = all(r["ok"] for r in results)
     print(f"\nSUMMARY total={len(results)} passed={sum(1 for r in results if r['ok'])} ok={ok}")

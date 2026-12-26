@@ -194,6 +194,16 @@ def _check(key, level, expected, actual, hint=""):
             "expected": expected, "actual": actual, "hint": hint}
 
 
+def _summarize_checks(checks):
+    """给调用方/AI 的扁平问题摘要（保留 expected/actual 与可读 detail，避免只给分数）。"""
+    return [
+        {"key": c.get("key"), "level": c.get("level", "fail"),
+         "expected": c.get("expected"), "actual": c.get("actual"), "hint": c.get("hint"),
+         "detail": f"expected={c.get('expected')}; actual={c.get('actual')}"}
+        for c in checks
+    ]
+
+
 def _same_langs(a, b):
     return [_norm(x) for x in (a or [])] == [_norm(x) for x in (b or [])]
 
@@ -509,6 +519,8 @@ def analyze(signals, cfg, engine_kind="chromium", mode=None, proxy=None, profile
         "failed": len(fails),
         "warned": len(warns),
         "checks": checks,
+        "failed_checks": _summarize_checks(fails),
+        "warned_checks": _summarize_checks(warns),
         "hints": top_hints,
         "signals": {
             "ua": ua,

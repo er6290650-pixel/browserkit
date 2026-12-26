@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>browserkit smoke - login</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    .row { margin: 12px 0; }
+    .spacer { height: 2600px; }
+  </style>
+</head>
+<body>
+  <h1>登录测试页</h1>
+  <div class="row">
+    <label for="username">用户名</label>
+    <input id="username" name="username" type="text" placeholder="请输入用户名">
+  </div>
+  <div class="row">
+    <label for="password">密码</label>
+    <input id="password" name="password" type="password" placeholder="请输入密码">
+  </div>
+  <div class="row">
+    <button id="login" type="button">登录</button>
+  </div>
+  <div id="msg" class="row"></div>
+  <div class="spacer"></div>
+  <script src="app.js"></script>
+</body>
+</html>

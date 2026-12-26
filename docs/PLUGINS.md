@@ -227,3 +227,16 @@ bk manage show <id>               # type normalized to plugin/extension/userscri
 - MCP: `browser_manage` (unified) and `browser_ecosystem` (site rules / feeds / feedback / proposals).
 - Site rules are pure declarative JSON (wait selectors, workflow hints, pacing caps, read-only probes); validator recursively rejects `script/eval/inject/command` etc. They are **not** a plugin/execution channel and never bypass login, CAPTCHA, access controls, paywalls, risk-control systems or rate limits.
 - Full manual, schema, feedback loop, feed sync/rollback and complete bilingual disclaimer: [`ECOSYSTEM.md`](ECOSYSTEM.md). Architecture & convergence rationale: [`ARCHITECTURE.md`](ARCHITECTURE.md). Contribution rubric: [`site_rules/CONTRIBUTING.md`](../site_rules/CONTRIBUTING.md).
+
+## 10. v1.24 Plugin ecosystem as an optional dependency / 外部插件生态为可选依赖
+
+- **Optional by design**: `agent gjb/registry.json` auto-discovery is an optional adapter source, not a startup prerequisite. If no toolkit root or `registry.json` exists, `ecosystem_plugins()` returns an empty list and all core browser commands (`open/snap/click/fill/...`) still work; `bk doctor` / `bk plugin ecosystem` only show zero adapters rather than failing.
+- **No implicit install or execution**: adapters only wrap already-installed local CLIs (`status=active`); browserkit does not download or run third-party code on discovery. Missing adapter CLIs return `ADAPTER_TOOL_MISSING`; installing/uninstalling a plugin never affects core browser sessions.
+- **Isolation / configuration**: local plugins live in `data/plugins/` (override with `BK_PLUGIN_DIR`); user config via `BK_PLUGIN_CONFIG` where supported. A fresh clone with no `agent gjb` directory is fully functional as a standalone browser toolkit.
+- **最小上手路径 / quickstart**：`bk doctor` → `bk profile create demo --engine chromium --headless` → `bk open demo --url https://example.com`，先读懂回执里的 `next_action` / `hint` / `page_state`；不需要先安装插件或外部 toolkit。
+
+### 边界与完整中英免责声明 / Boundaries & full bilingual disclaimer
+
+中文：插件与外部生态适配为**可选能力**，是否安装/启用由用户决定；browserkit 不对外部注册表、第三方插件、扩展、用户脚本或 `agent gjb` 工具的正确性、安全性、许可证与持续可用性作保证，不自动联网拉取或执行第三方代码；启用插件/扩展/用户脚本可能扩大权限面，请仅使用可信来源并自行审查。不得用于绕过登录、验证码、访问控制、付费墙、风控或限流；仅用于合法授权的自动化与 QA。
+
+English: Plugins and external ecosystem adapters are optional. browserkit does not warrant the correctness, security, licensing or availability of external registries, third-party plugins, extensions, userscripts or `agent gjb` tools, and does not automatically fetch or execute third-party code during discovery. Enabling them can expand the permission surface; use trusted sources and review before use. Do not use them to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; for authorized automation and QA only.
