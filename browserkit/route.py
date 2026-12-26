@@ -24,10 +24,23 @@ import json
 import math
 import os
 import re
+import secrets
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
+
+try:  # Windows 文件锁
+    import msvcrt  # type: ignore
+except Exception:  # noqa: BLE001
+    msvcrt = None
+try:  # POSIX 文件锁
+    import fcntl  # type: ignore
+except Exception:  # noqa: BLE001
+    fcntl = None
 
 from . import batch, paths
 
@@ -60,6 +73,14 @@ PRIOR_WEIGHT = 2.0           # 先验伪样本数
 EMA_ALPHA = 0.25             # 近期奖励/耗时指数滑动平均
 LIFETIME_WEIGHT = 0.5        # 策略均值 = 0.5 * 长期均值 + 0.5 * EMA（适应站点漂移）
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,%d}$" % MAX_ID_LEN)
+_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TEMPLATE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+RESERVED_VARS = ("u", "url", "id", "index")
+TRACE_BUFFER_MAX = 40
+TRACE_ID_LEN = 40
+DISTILL_UNSUPPORTED_ACTIONS = ("upload",)
+_LOCK_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
 _MATCH_KEYS = ("host", "path_prefix", "url_regex")
 _VERIFY_KEYS = (
     "require_ok", "url_contains", "url_regex", "title_contains", "title_regex",
@@ -175,6 +196,71 @@ def save_store(doc: dict, path: str | None = None) -> str:
             except OSError:
                 pass
     return p
+
+
+def _thread_lock_for(path: str) -> threading.RLock:
+    key = os.path.normcase(os.path.abspath(path))
+    with _LOCK_GUARD:
+        lk = _PATH_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _PATH_LOCKS[key] = lk
+        return lk
+
+
+@contextmanager
+def store_lock(path: str | None = None, timeout: float = 10.0):
+    """路线库写锁：进程内 RLock + 跨进程文件锁（msvcrt / flock）。
+
+    只包住「读-改-写」临界区，绝不在浏览器执行期间持锁。锁文件为 ``<routes>.lock``，保留不删，
+    避免删锁文件与另一次打开之间产生竞态。
+    """
+    p = path or store_path()
+    parent = os.path.dirname(os.path.abspath(p))
+    os.makedirs(parent, exist_ok=True)
+    tlock = _thread_lock_for(p)
+    if not tlock.acquire(timeout=max(0.0, float(timeout))):
+        raise RouteError("ROUTE_STORE_BUSY", f"路线库被占用超过 {timeout:.1f}s", "稍后重试；或检查是否有卡住的写入进程。")
+    fd = None
+    locked = False
+    try:
+        lock_path = p + ".lock"
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            try:
+                if msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise RouteError("ROUTE_STORE_BUSY", f"路线库被占用超过 {timeout:.1f}s",
+                                     "稍后重试；或检查是否有卡住的写入进程。")
+                time.sleep(0.03)
+        yield p
+    finally:
+        try:
+            if fd is not None and locked:
+                if msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            tlock.release()
 
 
 def _clean_str(value: Any, limit: int) -> str:
@@ -699,3 +785,587 @@ def reset_stats(route: dict) -> dict:
     route["stats"] = _normalize_stats({})
     route["updated_at"] = _now_iso()
     return route["stats"]
+
+
+# ---------------------------------------------------------------------------
+# 统一执行引擎（CLI / daemon / MCP / pipeline 共用）
+# ---------------------------------------------------------------------------
+
+def normalize_vars(raw: Any) -> dict:
+    """校验本次运行时变量：合法变量名、不可覆盖保留变量、必须可 JSON 序列化。"""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RouteError("ROUTE_BAD_VAR", "vars 必须是 JSON 对象", "例：{\"sku\":\"A1\"}")
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not _VAR_NAME_RE.match(k) or len(k) > 64:
+            raise RouteError("ROUTE_BAD_VAR", "变量名只能含字母/数字/下划线，且不能以数字开头、≤64 字符")
+        if k in RESERVED_VARS:
+            raise RouteError("ROUTE_BAD_VAR", f"vars 不能覆盖保留变量 {k}（u/url/id/index）")
+        try:
+            json.dumps(v, ensure_ascii=False, allow_nan=False)
+        except Exception as e:  # noqa: BLE001
+            raise RouteError("ROUTE_BAD_VAR", f"变量 {k} 必须是 JSON 可序列化值") from e
+        out[k] = copy.deepcopy(v)
+    return out
+
+
+async def _run_route_batch(route_obj: dict, *, url: str, profile: str, extra_vars: dict,
+                           compact: bool, call_batch) -> tuple[dict, dict]:
+    spec = batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars, compact=compact)
+    v = validate_batch_spec(spec)
+    if not v.get("ok"):
+        return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or [],
+                "duration_ms": 0.0, "steps": [], "executed": 0}, spec
+    try:
+        res = await call_batch(v["spec"])
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "code": "ROUTE_DAEMON_ERROR",
+               "error": f"调用浏览器守护进程失败: {type(e).__name__}: {str(e)[:200]}",
+               "duration_ms": 0.0, "steps": [], "executed": 0}
+    if not isinstance(res, dict):
+        res = {"ok": False, "code": "ROUTE_BAD_RESPONSE", "error": "daemon 返回了非对象响应",
+               "duration_ms": 0.0, "steps": [], "executed": 0}
+    return res, v["spec"]
+
+
+def _validate_run_url(value: Any) -> str:
+    from .url_guard import validate_navigation_url
+    try:
+        return validate_navigation_url(str(value or "").strip(), allow_local_file=False)
+    except Exception as e:  # noqa: BLE001
+        raise RouteError("ROUTE_INVALID_URL", str(e)[:200], "route 只接受 http/https URL。") from e
+
+
+async def execute_request(req: dict, *, call_batch, path: str | None = None) -> dict:
+    """执行一次路线请求（纯逻辑，不依赖 CLI/HTTP）。
+
+    ``req.action``：list / show / explain / run / remove / reset。
+    ``run``：提供 ``steps`` 为探索（成功后固化/更新）；省略 ``steps`` 为复用（UCB 选择 + 统计回写）。
+    ``call_batch(normalized_spec) -> batch result dict`` 由调用方注入：daemon 直接调 ``handle_batch``，
+    CLI 走 ``client.api_batch``。写路线库的临界区统一用 ``store_lock`` 串行化。
+    """
+    if not isinstance(req, dict):
+        raise RouteError("ROUTE_INVALID", "请求必须是 JSON 对象")
+    action = str(req.get("action") or "list").strip().lower()
+    p = path or store_path()
+
+    if action == "list":
+        doc = load_store(p)
+        total_by_intent: dict[str, int] = {}
+        for r in doc["routes"].values():
+            key = str(r.get("intent") or "").casefold()
+            total_by_intent[key] = total_by_intent.get(key, 0) + _normalize_stats(r.get("stats"))["trials"]
+        want = req.get("intent")
+        routes_out = []
+        for r in sorted(doc["routes"].values(), key=lambda x: (str(x.get("intent") or ""), str(x.get("id") or ""))):
+            if want and str(r.get("intent") or "").casefold() != str(want).strip().casefold():
+                continue
+            total = total_by_intent.get(str(r.get("intent") or "").casefold(), 0)
+            routes_out.append(route_summary(r, total))
+        return {"ok": True, "mode": "route", "path": p, "count": len(routes_out), "routes": routes_out,
+                "hint": "首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；成功后自动固化，后续直接 bk route run。"}
+
+    if action == "show":
+        doc = load_store(p)
+        rid = normalize_id(req.get("route_id"))
+        r = doc["routes"].get(rid)
+        if not r:
+            raise RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
+        total = _domain_trials(doc, r.get("intent") or "")
+        out = route_summary(r, total, include_steps=True)
+        out.update({"ok": True, "mode": "route", "path": p})
+        return out
+
+    if action == "explain":
+        doc = load_store(p)
+        intent = normalize_intent(req.get("intent"))
+        url = req.get("url") or ""
+        sel = select_route(doc, intent, url, route_id=req.get("route_id"))
+        out = {"ok": True, "mode": "route", "intent": intent, "url": url,
+               "selected": sel["selected"], "candidates": sel["candidates"]}
+        if sel.get("policy"):
+            out["policy"] = sel["policy"]
+        if not sel["selected"]:
+            out["hint"] = "当前上下文没有匹配路线；用 bk route run --steps-file 探索一次即可固化。"
+        return out
+
+    if action == "remove":
+        if req.get("yes") is not True:
+            return {"ok": False, "code": "CONFIRM_REQUIRED",
+                    "error": "route remove 会删除路线及其统计；确认请加 yes=true / --yes"}
+        with store_lock(p):
+            doc = load_store(p)
+            removed = remove_route(doc, req.get("route_id"))
+            save_store(doc, p)
+        return {"ok": True, "mode": "route", "removed": route_summary(removed, 0), "path": p}
+
+    if action == "reset":
+        if req.get("yes") is not True:
+            return {"ok": False, "code": "CONFIRM_REQUIRED",
+                    "error": "route reset 会清零该路线的学习统计；确认请加 yes=true / --yes"}
+        with store_lock(p):
+            doc = load_store(p)
+            rid = normalize_id(req.get("route_id"))
+            r = doc["routes"].get(rid)
+            if not r:
+                raise RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
+            reset_stats(r)
+            save_store(doc, p)
+            total = _domain_trials(doc, r.get("intent") or "")
+            out = {"ok": True, "mode": "route", "route": route_summary(r, total), "path": p}
+        return out
+
+    if action != "run":
+        return {"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}",
+                "hint": "list/show/explain/run/distill/traces/remove/reset"}
+
+    intent = normalize_intent(req.get("intent"))
+    url = _validate_run_url(req.get("url"))
+    extra_vars = normalize_vars(req.get("vars"))
+    profile = str(req.get("profile") or "default")
+    compact = bool(req.get("compact", True))
+    dry_run = bool(req.get("dry_run", False))
+    steps_in = req.get("steps")
+    if isinstance(steps_in, dict) and isinstance(steps_in.get("steps"), list):
+        steps_in = steps_in.get("steps")
+
+    if steps_in is not None:
+        # 探索模式：执行显式步骤；独立校验通过且非 no_learn 时固化/更新路线。
+        try:
+            verify = normalize_verify(req.get("verify"))
+        except RouteError as e:
+            if e.code == "ROUTE_INVALID":
+                raise RouteError("ROUTE_BAD_VERIFY", e.message, '例：{"require_ok":true,"min_text_chars":50}') from e
+            raise
+        host_specified = "host" in req and req.get("host") is not None
+        host = (_clean_str(req.get("host"), 255).lower() if host_specified
+                else (urlsplit(url).hostname or "").lower())
+        path_prefix = req.get("path_prefix")
+        match_raw: dict[str, Any] = {}
+        if host:
+            match_raw["host"] = host
+        if path_prefix:
+            match_raw["path_prefix"] = path_prefix
+        match = normalize_match(match_raw)
+        rid = (normalize_id(req.get("route_id")) if req.get("route_id")
+               else make_route_id(intent, host, path_prefix or ""))
+        with store_lock(p, timeout=5.0):
+            pre_doc = load_store(p)
+            existing = pre_doc["routes"].get(rid)
+        cand = {
+            "id": rid, "intent": intent,
+            "name": req.get("name") or (existing or {}).get("name") or f"{intent} @ {host or 'any'}",
+            "match": match, "steps": steps_in, "verify": verify,
+            "max_seconds": (req.get("max_seconds") if req.get("max_seconds") is not None
+                            else (existing or {}).get("max_seconds") or DEFAULT_MAX_SECONDS),
+            "max_steps": (req.get("max_steps") if req.get("max_steps") is not None
+                          else (existing or {}).get("max_steps") or DEFAULT_MAX_STEPS),
+            "source": _clean_str(req.get("source"), 20) or "learned",
+        }
+        route_obj = normalize_route(cand, existing=existing)
+        spec = batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars, compact=compact)
+        if dry_run:
+            v = validate_batch_spec(spec)
+            if not v.get("ok"):
+                return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+            plan = dict(v["plan"])
+            plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True,
+                         "route": {"id": rid, "intent": intent, "match": route_obj["match"],
+                                   "verify": route_obj["verify"]},
+                         "would_create": existing is None})
+            return plan
+        res, _ = await _run_route_batch(route_obj, url=url, profile=profile, extra_vars=extra_vars,
+                                        compact=compact, call_batch=call_batch)
+        verification = verify_result(route_obj["verify"], res)
+        cost = compute_cost(res)
+        learned = bool(verification["ok"] and not bool(req.get("no_learn")))
+        saved_route = route_obj
+        if learned:
+            with store_lock(p):
+                doc2 = load_store(p)
+                existing2 = doc2["routes"].get(rid)
+                saved_route = normalize_route(cand, existing=existing2)
+                update_stats(saved_route, verified=True, cost=cost)
+                doc2["routes"][rid] = saved_route
+                save_store(doc2, p)
+            doc2 = load_store(p)
+        else:
+            doc2 = load_store(p)
+        total = _domain_trials(doc2, intent)
+        out = dict(res)
+        out["mode"] = "route"
+        out["route"] = {"id": rid, "intent": intent, "name": saved_route["name"], "source": saved_route.get("source"),
+                        "match": saved_route["match"], "verify": saved_route["verify"],
+                        "revision": saved_route["revision"],
+                        "policy": policy_explain(saved_route, total), "stats": _normalize_stats(saved_route.get("stats"))}
+        out["verification"] = verification
+        out["cost"] = cost
+        out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
+        out["learned"] = learned
+        out["stats_updated"] = learned
+        out["path"] = p
+        if not verification["ok"]:
+            out["ok"] = False
+            out["code"] = "ROUTE_LEARN_FAILED"
+            out["batch_ok"] = res.get("ok")
+            out["batch_code"] = res.get("code")
+            out["error"] = f"探索步骤未通过独立校验（{verification['reason']}）；未固化路线"
+            out["hint"] = ("查看 verification.checks 与 batch 步骤回执，修正步骤/verify 后重新 --steps-file 探索；"
+                           "失败样本未写入路线库。")
+        elif learned:
+            out["hint"] = (f"已学习并固化路线 {rid}；后续同上下文直接运行 bk route run --intent {intent} --url <url> 即可复用。")
+        else:
+            out["hint"] = "步骤已通过独立校验；no_learn=true：本次未写入路线库。"
+        return out
+
+    # 复用模式：从路线库按成本感知 UCB 选择
+    doc = load_store(p)
+    sel = select_route(doc, intent, url, route_id=req.get("route_id"))
+    if not sel.get("route"):
+        return {"ok": False, "code": "ROUTE_NOT_FOUND",
+                "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
+                "intent": intent, "url": url,
+                "hint": ("首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
+                         "或确认 --intent / --route-id / 目标 host。")}
+    route_obj = copy.deepcopy(sel["route"])
+    rid = route_obj["id"]
+    spec = batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars, compact=compact)
+    if dry_run:
+        v = validate_batch_spec(spec)
+        if not v.get("ok"):
+            return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+        plan = dict(v["plan"])
+        plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False,
+                     "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"),
+                               "verify": route_obj.get("verify")},
+                     "selection": {"selected": sel["selected"], "policy": sel["policy"],
+                                   "candidates": sel["candidates"]}})
+        return plan
+    res, _ = await _run_route_batch(route_obj, url=url, profile=profile, extra_vars=extra_vars,
+                                    compact=compact, call_batch=call_batch)
+    verification = verify_result(route_obj["verify"], res)
+    cost = compute_cost(res)
+    # 会话未打开属于调用前置条件缺失，不是路线本身失败：不计学习样本、不降权。
+    skip_stats = res.get("code") == "NOT_OPEN"
+    saved_route = route_obj
+    if not skip_stats:
+        with store_lock(p):
+            doc2 = load_store(p)
+            target = doc2["routes"].get(rid)
+            if target is None:
+                target = copy.deepcopy(route_obj)
+                target["stats"] = _normalize_stats(target.get("stats"))
+                doc2["routes"][rid] = target
+            update_stats(target, verified=bool(verification["ok"]), cost=cost,
+                         error=None if verification["ok"] else verification["reason"])
+            save_store(doc2, p)
+            saved_route = target
+        doc2 = load_store(p)
+    else:
+        doc2 = load_store(p)
+    total = _domain_trials(doc2, intent)
+    out = dict(res)
+    out["mode"] = "route"
+    out["route"] = {"id": rid, "intent": saved_route["intent"], "name": saved_route["name"],
+                    "source": saved_route.get("source"), "match": saved_route.get("match"),
+                    "verify": saved_route.get("verify"), "revision": saved_route.get("revision"),
+                    "policy_before": sel["policy"],
+                    "policy_after": policy_explain(saved_route, total),
+                    "stats": _normalize_stats(saved_route.get("stats"))}
+    out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"]}
+    out["verification"] = verification
+    out["cost"] = cost
+    out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
+    out["learned"] = False
+    out["stats_updated"] = not skip_stats
+    out["path"] = p
+    if not verification["ok"]:
+        out["ok"] = False
+        out["code"] = "ROUTE_VERIFY_FAILED" if res.get("ok") else (res.get("code") or "ROUTE_EXEC_FAILED")
+        out["batch_ok"] = res.get("ok")
+        out["batch_code"] = res.get("code")
+        if skip_stats:
+            out["error"] = "profile 未打开（NOT_OPEN）；未执行路线，也未计入学习统计"
+            out["hint"] = f"先打开 profile：bk open {profile} --headless --url about:blank，再重试 bk route run。"
+        else:
+            out["error"] = f"路线 {rid} 未通过独立校验（{verification['reason']}）；已记失败并降权"
+            out["hint"] = ("查看 verification.checks 与 batch 步骤回执；站点变更时用 "
+                           "bk route run --intent ... --url ... --steps-file 重新探索更新路线，或 bk route explain 查看候选。")
+    else:
+        out["hint"] = (f"路线 {rid} 执行成功并通过独立校验；已更新奖励统计"
+                       f"（cost_norm={cost['cost_norm']}, reward={out['reward']}）。")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 轨迹采集与确定性蒸馏：成功轨迹 → 参数化路线 → 独立重放校验 → 固化
+# ---------------------------------------------------------------------------
+
+def record_trace(ring, *, profile: str, norm: dict, res: dict) -> str | None:
+    """把一次成功的 batch/script 执行记入 daemon 内存环形缓冲（不落盘；不含页面正文）。
+
+    轨迹只用于同一 daemon 生命周期内的蒸馏；daemon 重启/缓存淘汰后自然消失。
+    """
+    if not isinstance(norm, dict) or not isinstance(res, dict) or not res.get("ok"):
+        return None
+    start_url = ""
+    for st in res.get("steps") or []:
+        if isinstance(st, dict) and st.get("action") == "goto" and st.get("url"):
+            start_url = str(st["url"])
+            break
+    if not start_url:
+        u = (norm.get("vars") or {}).get("u") or (norm.get("vars") or {}).get("url")
+        if isinstance(u, str) and u:
+            start_url = u
+    if not start_url:
+        for node in norm.get("steps") or []:
+            if isinstance(node, dict) and node.get("action") == "goto" and isinstance(node.get("url"), str):
+                if not _TEMPLATE_RE.search(node["url"]):
+                    start_url = node["url"]
+                    break
+    final_url, title, text = _result_url_title_text(res)
+    if not start_url:
+        start_url = final_url
+    trace = {
+        "trace_id": f"tr_{secrets.token_hex(6)}",
+        "created_at": _now_iso(),
+        "profile": str(profile or "default")[:64],
+        "name": _clean_str(norm.get("name"), MAX_NAME_LEN) or None,
+        "mode": norm.get("mode") or batch.MODE_BATCH,
+        "ok": True,
+        "code": res.get("code"),
+        "duration_ms": res.get("duration_ms"),
+        "executed": res.get("executed"),
+        "start_url": start_url,
+        "final_url": final_url,
+        "text_chars": len(text),
+        "spec": {
+            "steps": copy.deepcopy(norm.get("steps") or []),
+            "vars": copy.deepcopy(norm.get("vars") or {}),
+        },
+    }
+    try:
+        ring.append(trace)
+    except Exception:  # noqa: BLE001
+        return None
+    return trace["trace_id"]
+
+
+def trace_summary(trace: dict) -> dict:
+    """对外只暴露元数据：不返回步骤、变量值、URL 路径或页面正文。"""
+    return {
+        "trace_id": trace.get("trace_id"),
+        "created_at": trace.get("created_at"),
+        "profile": trace.get("profile"),
+        "name": trace.get("name"),
+        "mode": trace.get("mode"),
+        "duration_ms": trace.get("duration_ms"),
+        "executed": trace.get("executed"),
+        "text_chars": trace.get("text_chars"),
+    }
+
+
+def pick_trace(traces, trace_id: str | None = None, profile: str | None = None) -> dict | None:
+    items = [t for t in (traces or []) if isinstance(t, dict)]
+    tid = str(trace_id).strip() if trace_id else ""
+    if tid and tid.lower() not in ("last", "latest"):
+        for t in reversed(items):
+            if t.get("trace_id") == tid:
+                return t
+        return None
+    for t in reversed(items):
+        if profile and t.get("profile") != profile:
+            continue
+        return t
+    return None
+
+
+def _collect_defined_vars(nodes: list) -> set[str]:
+    defined: set[str] = set()
+    stack = [nodes]
+    while stack:
+        cur = stack.pop()
+        for n in cur or []:
+            if not isinstance(n, dict):
+                continue
+            if isinstance(n.get("as"), str):
+                defined.add(n["as"])
+            if isinstance(n.get("set"), dict):
+                defined.update(k for k in n["set"] if isinstance(k, str))
+            if "foreach" in n and isinstance(n.get("var"), str):
+                defined.add(n["var"])
+            if isinstance(n.get("then"), list):
+                stack.append(n["then"])
+            if isinstance(n.get("else"), list):
+                stack.append(n["else"])
+            if isinstance(n.get("steps"), list):
+                stack.append(n["steps"])
+    return defined
+
+
+def _collect_template_refs(obj: Any) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(obj, str):
+        for m in _TEMPLATE_RE.finditer(obj):
+            refs.add(m.group(1))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            refs.update(_collect_template_refs(v))
+    elif isinstance(obj, list):
+        for v in obj:
+            refs.update(_collect_template_refs(v))
+    return refs
+
+
+def distill_trace(trace: dict, req: dict | None = None) -> dict:
+    """把成功轨迹确定性蒸馏成参数化路线候选（不含任何字面量输入值）。
+
+    安全/泛化规则：
+    - 移除 open/close 生命周期；含 upload 的轨迹拒绝蒸馏（避免把本地文件路径落盘）。
+    - ``fill.value`` / ``type.text`` / ``set`` 字面量 / 非起始 ``goto`` URL 自动替换为 ``${inputN}`` /
+      ``${linkN}`` 占位符；原始值只放在返回的 ``runtime_vars`` 供本次重放校验使用，绝不写入路线库或回执。
+    - 轨迹原有 ``vars`` 不落盘；引用到但未由步骤定义的变量名汇总在 ``required_vars``。
+    - 未显式提供 verify 时生成弱校验（require_ok + min_text_chars），并在 warnings 标注。
+    """
+    req = req if isinstance(req, dict) else {}
+    if not isinstance(trace, dict):
+        raise RouteError("ROUTE_TRACE_NOT_FOUND", "没有可蒸馏的成功轨迹",
+                         "先用 bk batch run / browser_batch 成功执行一次，再调用 route distill。")
+    intent = normalize_intent(req.get("intent"))
+    start_url = str(trace.get("start_url") or "")
+    raw_url = req.get("url") if req.get("url") is not None else start_url
+    url = _validate_run_url(raw_url)
+    spec = trace.get("spec") if isinstance(trace.get("spec"), dict) else {}
+    raw_steps = spec.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise RouteError("ROUTE_DISTILL_EMPTY", "轨迹没有可蒸馏的步骤")
+
+    runtime_vars: dict[str, Any] = {}
+    for k, v in (spec.get("vars") or {}).items():
+        if isinstance(k, str) and _VAR_NAME_RE.match(k) and k not in RESERVED_VARS:
+            runtime_vars[k] = copy.deepcopy(v)
+    used_names = set(runtime_vars) | set(RESERVED_VARS)
+    counter = {"n": 0}
+    placeholders: list[dict] = []
+    warnings: list[str] = []
+
+    def new_var(prefix: str) -> str:
+        while True:
+            counter["n"] += 1
+            cand = f"{prefix}{counter['n']}"
+            if cand not in used_names:
+                used_names.add(cand)
+                return cand
+
+    def param_text(val: str, prefix: str) -> str:
+        var = new_var(prefix)
+        runtime_vars[var] = val
+        placeholders.append({"var": var, "kind": "text"})
+        return "${" + var + "}"
+
+    def walk(nodes: list, depth: int = 0) -> list:
+        if depth > 12:
+            raise RouteError("ROUTE_DISTILL_UNSAFE", "轨迹控制流嵌套过深，无法安全蒸馏")
+        out: list = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            n = copy.deepcopy(node)
+            if "action" in n:
+                action = str(n.get("action") or "").strip()
+                if action in ("open", "close"):
+                    continue
+                if action in DISTILL_UNSUPPORTED_ACTIONS:
+                    raise RouteError(
+                        "ROUTE_DISTILL_UNSAFE",
+                        f"成功轨迹含 {action} 步骤，自动蒸馏不会把本地文件路径等参数写入路线库",
+                        "去掉该步骤后重试，或改用 bk route run --steps-file 显式探索。")
+                if action == "goto" and isinstance(n.get("url"), str):
+                    uv = n["url"]
+                    if not _TEMPLATE_RE.search(uv):
+                        if start_url and uv == start_url:
+                            n["url"] = "${u}"
+                        else:
+                            var = new_var("link")
+                            runtime_vars[var] = uv
+                            placeholders.append({"var": var, "kind": "url"})
+                            n["url"] = "${" + var + "}"
+                elif action == "fill" and isinstance(n.get("value"), str):
+                    if not _TEMPLATE_RE.search(n["value"]):
+                        n["value"] = param_text(n["value"], "input")
+                elif action == "type" and isinstance(n.get("text"), str):
+                    if not _TEMPLATE_RE.search(n["text"]):
+                        n["text"] = param_text(n["text"], "input")
+                elif action == "eval":
+                    warnings.append("轨迹包含 eval 步骤；已保留脚本，请确认不含凭据并显式提供 verify")
+                out.append(n)
+            elif "if" in n:
+                n["then"] = walk(n.get("then") or [], depth + 1)
+                if "else" in n and isinstance(n.get("else"), list):
+                    n["else"] = walk(n.get("else") or [], depth + 1)
+                out.append(n)
+            elif "repeat" in n:
+                n["steps"] = walk(n.get("steps") or [], depth + 1)
+                out.append(n)
+            elif "foreach" in n:
+                n["steps"] = walk(n.get("steps") or [], depth + 1)
+                out.append(n)
+            elif "set" in n:
+                vals = n.get("set") if isinstance(n.get("set"), dict) else {}
+                new_vals: dict[str, Any] = {}
+                for k, v in vals.items():
+                    if isinstance(v, str) and not _TEMPLATE_RE.search(v):
+                        var = new_var("input")
+                        runtime_vars[var] = v
+                        placeholders.append({"var": var, "kind": "text"})
+                        new_vals[k] = "${" + var + "}"
+                    else:
+                        new_vals[k] = v
+                n["set"] = new_vals
+                out.append(n)
+            else:
+                out.append(n)
+        return out
+
+    steps = walk(raw_steps)
+    if not steps:
+        raise RouteError("ROUTE_DISTILL_EMPTY", "移除生命周期步骤后没有可蒸馏的动作")
+
+    verify_auto = req.get("verify") is None
+    if verify_auto:
+        vraw: dict[str, Any] = {"require_ok": True}
+        chars = int(trace.get("text_chars") or 0)
+        if chars > 0:
+            vraw["min_text_chars"] = min(20, chars)
+        warnings.append("未提供 verify：已生成弱校验（require_ok + min_text_chars）；"
+                        "建议显式提供 url/title/text 校验器以固化更强的成功判据。")
+    else:
+        vraw = req.get("verify")
+    try:
+        verify = normalize_verify(vraw)
+    except RouteError as e:
+        if e.code == "ROUTE_INVALID":
+            raise RouteError("ROUTE_BAD_VERIFY", e.message, '例：{"require_ok":true,"text_contains":["价格"]}') from e
+        raise
+
+    host_specified = "host" in req and req.get("host") is not None
+    host = (_clean_str(req.get("host"), 255).lower() if host_specified
+            else (urlsplit(url).hostname or "").lower())
+    path_prefix = req.get("path_prefix")
+    refs = _collect_template_refs(steps)
+    defined = _collect_defined_vars(steps)
+    required_vars = sorted(v for v in (refs - set(RESERVED_VARS) - defined)
+                           if isinstance(v, str))
+    info = {
+        "trace_id": trace.get("trace_id"),
+        "trace_profile": trace.get("profile"),
+        "verify_auto": verify_auto,
+        "placeholders": placeholders,
+        "required_vars": required_vars,
+        "warnings": warnings,
+        "steps_count": len(steps),
+    }
+    return {"intent": intent, "url": url, "host": host, "path_prefix": path_prefix,
+            "steps": steps, "verify": verify, "runtime_vars": runtime_vars, "info": info}

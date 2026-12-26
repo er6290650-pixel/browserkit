@@ -317,7 +317,7 @@ MCP 客户端配置（通用）：
 - `bk snap -p P --text-offset N`；`bk text -p P --offset N --max-chars K [--no-save]`。
 - `bk result get <result_id> [--offset N] [--max-chars K]`、`bk result list [-n N]`；MCP/batch 对应 `result_get/result_list`。
 - `bk guard scan -p P [--max-text N]` 默认跟随运行模式上限；回执 `prompt_guard` 为紧凑字段。
-- MCP `BK_MCP_TOOLS=core` 启动时固定 15 个核心工具（默认 full 61 个）。
+- MCP `BK_MCP_TOOLS=core` 启动时固定 15 个核心工具（默认 full 63 个）。
 - 完整中英免责声明见 `docs/CONTEXT.md`：只优化本机回执/分页/句柄/扫描上限，不控制也不保证模型 prompt cache 命中，不联网、不上传，结果文件可能含页面正文，仅用于合法授权的自动化与 QA。
 
 ## v1.24 新增 / 变更：跨平台隐私库、数据清理、确定性 E2E 与质量修复

@@ -24,7 +24,7 @@
 5. **长等待注意 TTL**：浏览器验证/下载/长表单可能超过默认缓存 TTL；支持长 TTL 的模型用 1 小时 retention，或用不改变前缀的轻量请求续期。
 6. **路由稳定**：同前缀尽量落到同一模型/部署/缓存 key；并发注意每 key 限流。
 7. **监控命中率**：记录 `cache_read_input_tokens` / `cached_tokens` / `cachedContentTokenCount`；命中率骤降先查工具列表、system、压缩事件、模型路由。
-8. **MCP 工具集在进程启动时选定**：`BK_MCP_TOOLS=core` 返回精简集（15 个工具，其余动作走 `browser_batch`）；`full`（默认）返回全部 61 个。**不要在会话中途切换**，否则 tools 前缀变化会触发缓存 miss。
+8. **MCP 工具集在进程启动时选定**：`BK_MCP_TOOLS=core` 返回精简集（15 个工具，其余动作走 `browser_batch`）；`full`（默认）返回全部 63 个。**不要在会话中途切换**，否则 tools 前缀变化会触发缓存 miss。
 
 ## 3. 本次性能与上下文改动
 

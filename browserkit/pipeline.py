@@ -35,6 +35,7 @@ from .url_guard import validate_navigation_url
 
 SCHEMA_VERSION = 1
 MODE_PIPELINE = "pipeline"
+MODE_ROUTE = "route"
 MAX_WORKERS = 8
 MAX_JOBS = 200
 MAX_SECONDS_LIMIT = 3600.0
@@ -129,7 +130,291 @@ def batch_spec_for_job(norm: dict, job: dict, profile: str) -> dict:
     }
 
 
+ROUTE_TOP_KEYS = {
+    "version", "mode", "name", "description", "intent", "workers", "workers_requested",
+    "jobs", "steps", "verify", "route_id", "path_prefix", "no_learn", "source",
+    "on_error", "compact", "max_seconds", "job_timeout_seconds", "max_steps",
+    "engine", "headless",
+}
+
+
+def _validate_route_spec(raw: dict, *, workers: int | None = None) -> dict:
+    """校验 pipeline 的 route 模式：同一 intent 下并行探索（带 steps）或并行复用已有路线（省略 steps）。"""
+    from . import route as route_mod
+
+    errors: list[str] = []
+    spec = raw
+    unknown = sorted(str(k)[:30] for k in spec if k not in ROUTE_TOP_KEYS)
+    if unknown:
+        _err(errors, f"route 模式顶层含未知字段: {', '.join(unknown)}")
+    if "version" in spec and spec["version"] is not None and spec["version"] not in (1, "1", "1.0"):
+        _err(errors, "version 目前仅支持 1")
+    name = None
+    if "name" in spec and spec["name"] is not None:
+        name = _clean_label(spec["name"], MAX_NAME_LEN)
+        if not name:
+            _err(errors, "name 必须是非空字符串（≤80 字符）")
+    if "description" in spec and spec["description"] is not None and not isinstance(spec["description"], str):
+        _err(errors, "description 必须是字符串")
+
+    workers_in = workers if workers is not None else spec.get("workers", DEFAULT_WORKERS)
+    if workers_in is None:
+        workers_in = DEFAULT_WORKERS
+    if not (isinstance(workers_in, int) and not isinstance(workers_in, bool) and 1 <= workers_in <= MAX_WORKERS):
+        _err(errors, f"workers 必须是 1–{MAX_WORKERS} 的整数")
+        workers_in = DEFAULT_WORKERS
+    if "workers_requested" in spec and spec["workers_requested"] is not None:
+        if not (isinstance(spec["workers_requested"], int) and not isinstance(spec["workers_requested"], bool)
+                and 1 <= spec["workers_requested"] <= MAX_WORKERS):
+            _err(errors, f"workers_requested 必须是 1–{MAX_WORKERS} 的整数")
+
+    on_error = spec.get("on_error") if spec.get("on_error") is not None else DEFAULT_ON_ERROR
+    if on_error not in ON_ERROR_MODES:
+        _err(errors, "on_error 只能是 continue 或 stop")
+        on_error = DEFAULT_ON_ERROR
+    compact = spec.get("compact", True)
+    if not isinstance(compact, bool):
+        _err(errors, "compact 必须是布尔值")
+        compact = True
+    max_seconds = spec.get("max_seconds", DEFAULT_MAX_SECONDS)
+    if max_seconds is None:
+        max_seconds = DEFAULT_MAX_SECONDS
+    if not _is_number(max_seconds) or float(max_seconds) <= 0 or float(max_seconds) > MAX_SECONDS_LIMIT:
+        _err(errors, f"max_seconds 必须为 (0, {int(MAX_SECONDS_LIMIT)}] 秒的数字")
+        max_seconds = DEFAULT_MAX_SECONDS
+    else:
+        max_seconds = float(max_seconds)
+    job_timeout = spec.get("job_timeout_seconds", route_mod.DEFAULT_MAX_SECONDS)
+    if job_timeout is None:
+        job_timeout = route_mod.DEFAULT_MAX_SECONDS
+    if (not _is_number(job_timeout) or float(job_timeout) <= 0
+            or float(job_timeout) > route_mod.MAX_SECONDS_LIMIT):
+        _err(errors, f"job_timeout_seconds 必须为 (0, {int(route_mod.MAX_SECONDS_LIMIT)}] 秒的数字")
+        job_timeout = route_mod.DEFAULT_MAX_SECONDS
+    else:
+        job_timeout = float(job_timeout)
+    max_steps = spec.get("max_steps", route_mod.DEFAULT_MAX_STEPS)
+    if max_steps is None:
+        max_steps = route_mod.DEFAULT_MAX_STEPS
+    if not (isinstance(max_steps, int) and not isinstance(max_steps, bool)
+            and 1 <= max_steps <= batch.MAX_STEPS):
+        _err(errors, f"max_steps 必须是 1–{batch.MAX_STEPS} 的整数")
+        max_steps = route_mod.DEFAULT_MAX_STEPS
+
+    engine = spec.get("engine")
+    if engine is not None:
+        if not isinstance(engine, str) or engine.strip().lower() not in ALLOWED_ENGINES:
+            _err(errors, f"engine 只能是 {' / '.join(ALLOWED_ENGINES)} 或省略")
+            engine = None
+        else:
+            engine = engine.strip().lower()
+    headless = spec.get("headless", True)
+    if headless is None:
+        headless = True
+    if not isinstance(headless, bool):
+        _err(errors, "headless 必须是布尔值")
+        headless = True
+
+    try:
+        intent = route_mod.normalize_intent(spec.get("intent"))
+    except route_mod.RouteError as e:
+        _err(errors, f"intent: {e.message}")
+        intent = ""
+    route_id = None
+    if spec.get("route_id") is not None:
+        try:
+            route_id = route_mod.normalize_id(spec.get("route_id"))
+        except route_mod.RouteError as e:
+            _err(errors, f"route_id: {e.message}")
+    path_prefix = None
+    if spec.get("path_prefix") is not None:
+        try:
+            path_prefix = route_mod.normalize_match({"path_prefix": spec.get("path_prefix")}).get("path_prefix")
+        except route_mod.RouteError as e:
+            _err(errors, f"path_prefix: {e.message}")
+    no_learn = spec.get("no_learn", False)
+    if not isinstance(no_learn, bool):
+        _err(errors, "no_learn 必须是布尔值")
+        no_learn = False
+    source = _clean_label(spec.get("source"), 20) or "learned"
+
+    steps_present = "steps" in spec and spec.get("steps") is not None
+    verify_explicit = spec.get("verify") is not None
+    steps_in: list = []
+    verify_out: dict = {}
+    actions: list[str] = []
+    static_actions = 0
+    explore = bool(steps_present)
+    if steps_present:
+        steps_in = spec.get("steps")
+        if not isinstance(steps_in, list) or not steps_in:
+            _err(errors, "steps 必须是非空数组（探索模式）；省略 steps 表示复用已有路线")
+            steps_in = []
+        else:
+            try:
+                sv = route_mod.validate_steps(steps_in, max_seconds=job_timeout, max_steps=max_steps)
+            except Exception as e:  # noqa: BLE001
+                _err(errors, f"steps: {str(e)[:200]}")
+                sv = {"ok": False, "errors": ["步骤校验异常"]}
+            if not sv.get("ok"):
+                for e in sv.get("errors") or []:
+                    _err(errors, f"steps: {e}")
+            else:
+                plan0 = sv.get("plan") or {}
+                actions = [str(a) for a in (plan0.get("actions") or []) if isinstance(a, str)]
+                static_actions = int(plan0.get("static_actions") or len(actions))
+        try:
+            verify_out = route_mod.normalize_verify(spec.get("verify") if spec.get("verify") is not None else {})
+        except route_mod.RouteError as e:
+            _err(errors, f"verify: {e.message}")
+    else:
+        if spec.get("verify") is not None:
+            _err(errors, "verify 仅配合 steps 探索使用；复用模式使用每条路线自带的 verify")
+        if spec.get("path_prefix") is not None:
+            _err(errors, "path_prefix 仅配合 steps 探索使用；复用模式按 URL 匹配路线")
+        if no_learn:
+            _err(errors, "no_learn 仅配合 steps 探索使用")
+
+    jobs_in = spec.get("jobs")
+    jobs_out: list[dict] = []
+    if not isinstance(jobs_in, list) or not jobs_in:
+        _err(errors, "jobs 必须是非空数组")
+        jobs_in = []
+    elif len(jobs_in) > MAX_JOBS:
+        _err(errors, f"jobs 数量 {len(jobs_in)} 超过上限 {MAX_JOBS}")
+        jobs_in = jobs_in[:MAX_JOBS]
+    seen_ids: set[str] = set()
+    for i, raw_job in enumerate(jobs_in):
+        if isinstance(raw_job, str):
+            raw_job = {"url": raw_job}
+        if not isinstance(raw_job, dict):
+            _err(errors, f"jobs[{i}] 必须是对象或 URL 字符串")
+            continue
+        unknown_job = sorted(str(k)[:30] for k in raw_job if k not in JOB_KEYS)
+        if unknown_job:
+            _err(errors, f"jobs[{i}] 含未知字段: {', '.join(unknown_job)}")
+        jid = raw_job.get("id")
+        if jid is None:
+            jid = f"job-{i + 1}"
+        elif not isinstance(jid, str) or not _clean_label(jid, MAX_ID_LEN):
+            _err(errors, f"jobs[{i}].id 必须是非空字符串（≤{MAX_ID_LEN} 字符）")
+            jid = f"job-{i + 1}"
+        else:
+            jid = _clean_label(jid, MAX_ID_LEN)
+        if jid in seen_ids:
+            _err(errors, f"jobs[{i}].id 重复: {jid[:MAX_ID_LEN]}")
+        seen_ids.add(jid)
+        url = raw_job.get("url")
+        if url is None or not isinstance(url, str) or not url.strip():
+            _err(errors, f"jobs[{i}].url 必填（route 模式每个 job 需要一个 http/https URL）")
+            url = None
+        else:
+            try:
+                url = validate_navigation_url(url.strip(), allow_local_file=False)
+            except Exception as e:  # noqa: BLE001
+                _err(errors, f"jobs[{i}].url 不合法: {str(e)[:160]}")
+                url = None
+        jvars_in = raw_job.get("vars")
+        jvars: dict = {}
+        if jvars_in is not None:
+            if not isinstance(jvars_in, dict):
+                _err(errors, f"jobs[{i}].vars 必须是对象")
+            else:
+                if len(jvars_in) > batch.MAX_VARS:
+                    _err(errors, f"jobs[{i}].vars 变量数超过 {batch.MAX_VARS}")
+                for k, v in jvars_in.items():
+                    if not _valid_var_name(k):
+                        _err(errors, f"jobs[{i}].vars 变量名不合法（仅字母/数字/下划线，首字符非数字）")
+                        continue
+                    if k in RESERVED_VARS:
+                        _err(errors, f"jobs[{i}].vars 不能覆盖保留变量 {k}（{', '.join(RESERVED_VARS)}）")
+                        continue
+                    try:
+                        json.dumps(v, ensure_ascii=False, allow_nan=False)
+                    except Exception:
+                        _err(errors, f"jobs[{i}].vars.{k} 必须是 JSON 可序列化值")
+                        continue
+                    jvars[k] = copy.deepcopy(v)
+        job_out: dict[str, Any] = {"index": i, "id": jid, "vars": jvars}
+        if url is not None:
+            job_out["url"] = url
+        jobs_out.append(job_out)
+
+    if route_id and len(jobs_out) != 1:
+        _err(errors, "route_id 仅适用于单 job；多 job 请省略 route_id，按各自 host 自动生成/匹配路线")
+
+    if errors:
+        return {"ok": False, "errors": errors[:MAX_ERRORS], "spec": None, "plan": None}
+
+    job_count = len(jobs_out)
+    effective_workers = min(workers_in, max(1, job_count))
+    norm: dict[str, Any] = {
+        "version": SCHEMA_VERSION,
+        "mode": MODE_ROUTE,
+        "name": name,
+        "intent": intent,
+        "workers": effective_workers,
+        "workers_requested": workers_in,
+        "jobs": jobs_out,
+        "on_error": on_error,
+        "compact": bool(compact),
+        "max_seconds": float(max_seconds),
+        "job_timeout_seconds": float(job_timeout),
+        "max_steps": int(max_steps),
+        "no_learn": bool(no_learn),
+        "source": source,
+        "engine": engine,
+        "headless": bool(headless),
+    }
+    if route_id:
+        norm["route_id"] = route_id
+    if path_prefix is not None:
+        norm["path_prefix"] = path_prefix
+    if explore:
+        norm["steps"] = copy.deepcopy(steps_in)
+        norm["verify"] = copy.deepcopy(verify_out)
+    plan = {
+        "ok": True,
+        "valid": True,
+        "dry_run": True,
+        "mode": MODE_ROUTE,
+        "name": name,
+        "intent": intent,
+        "explore": explore,
+        "workers": effective_workers,
+        "workers_requested": workers_in,
+        "jobs": job_count,
+        "max_seconds": float(max_seconds),
+        "job_timeout_seconds": float(job_timeout),
+        "max_steps": int(max_steps),
+        "on_error": on_error,
+        "compact": bool(compact),
+        "engine": engine,
+        "headless": bool(headless),
+        "static_actions": static_actions,
+        "actions": actions,
+        "batching": {
+            "worker_profiles": "ephemeral",
+            "jobs_per_worker_ceiling": int(math.ceil(job_count / effective_workers)) if effective_workers else 0,
+        },
+        "route": {
+            "route_id": route_id or ("auto" if explore else "selected_by_ucb"),
+            "verify_auto": bool(explore and not verify_explicit),
+        },
+        "note": ("route 模式 dry-run 只校验结构；未读取/写入路线库、未打开浏览器，也不包含 job URL、"
+                 "变量值或步骤参数值 / validation only."),
+    }
+    return {"ok": True, "errors": [], "spec": norm, "plan": plan}
+
+
 def validate_spec(raw: Any, *, workers: int | None = None) -> dict:
+    """校验并归一化 pipeline 规格；mode=route 时走路线并行校验分支。"""
+    if isinstance(raw, dict) and str(raw.get("mode") or "").strip().lower() == MODE_ROUTE:
+        return _validate_route_spec(raw, workers=workers)
+    return _validate_pipeline_spec(raw, workers=workers)
+
+
+def _validate_pipeline_spec(raw: Any, *, workers: int | None = None) -> dict:
     """校验并归一化 pipeline 规格。
 
     返回 ``{"ok": bool, "errors": [...], "spec": normalized|None, "plan": plan|None}``。
@@ -414,7 +699,9 @@ def _job_entry(job: dict, worker: int, res: Any, duration_ms: float) -> dict:
     if isinstance(steps, list):
         entry["steps"] = steps
     for k in ("error", "hint", "next_action", "confirmation", "stopped_at",
-              "diagnostics", "failure_class"):
+              "diagnostics", "failure_class",
+              # route 模式附加：路线选择/校验/统计回写（不改变普通 pipeline 的字段集合）
+              "route", "selection", "verification", "cost", "reward", "learned", "stats_updated"):
         if res.get(k) is not None:
             entry[k] = res[k]
     return entry
@@ -599,7 +886,7 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
         "ok": ok,
         "code": code,
         "status": status,
-        "mode": MODE_PIPELINE,
+        "mode": norm.get("mode") or MODE_PIPELINE,
         "dry_run": False,
         "name": norm.get("name"),
         "workers": n_workers,
@@ -629,6 +916,9 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
         "workers_detail": worker_reports,
         "results": final_results,
     }
+    if norm.get("mode") == MODE_ROUTE:
+        out["intent"] = norm.get("intent")
+        out["explore"] = norm.get("steps") is not None
     if norm.get("name"):
         out["name"] = norm["name"]
     if all_failed:

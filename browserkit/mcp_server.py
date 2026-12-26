@@ -221,6 +221,21 @@ TOOLS = [
          "max_seconds": {"type": "number"}, "max_steps": I,
          "final_snapshot": {"type": ["boolean", "object"], "description": "true 或 {max_refs,max_text,include_text,include_frames,ax,max_ax_nodes}；false=不附带"},
          "dry_run": B}, "required": ["steps"]}},
+    {"name": "browser_route",
+     "description": "Geodesic 路线记忆（磁盘路线库，不占 LLM 上下文）：action=list/show/explain/run/distill/traces/remove/reset。run：给 intent+url；不带 steps 时按成本感知 UCB 复用最佳路线并更新奖励统计（失败降权），带 steps 时按显式步骤探索、独立 verify 通过后自动固化。distill：把最近一次成功的 browser_batch/script 轨迹确定性参数化（fill/type/set 字面量与额外 URL 转 ${inputN}/${linkN} 占位符、不落盘字面量；upload 轨迹拒绝），再独立重放校验通过后固化；verify 省略会生成弱校验并在 distill.warnings 标注。traces 只列 daemon 内存中的轨迹元数据（不返回步骤/变量/URL/正文）。remove/reset 需 yes=true。仅用于自有或获授权站点，不绕过登录/验证码/访问控制。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["list", "show", "explain", "run", "distill", "traces", "remove", "reset"]},
+         "intent": S, "url": S, "profile": S, "route_id": S, "host": S, "path_prefix": S, "name": S,
+         "steps": {"type": "array", "items": {"type": "object"}, "description": "探索步骤（run 可选）；省略则复用已有路线"},
+         "verify": {"type": "object", "description": "独立成功校验器（require_ok/url_contains/title_contains/text_contains/*_regex/min_text_chars）"},
+         "vars": {"type": "object", "description": "运行时变量（不落盘；不可覆盖 u/url/id/index）"},
+         "trace_id": S, "limit": I, "max_seconds": {"type": "number"}, "max_steps": I,
+         "no_learn": B, "dry_run": B, "compact": B, "yes": B}}},
+    {"name": "browser_pipeline",
+     "description": "Geodesic 并行流水线（一次调用/一次 daemon 请求完成多 job，最多 8 个隔离临时 profile worker，结束强制回收）：spec 为 pipeline 规格（jobs + steps 模板）或路线并行规格（mode=route，必填 intent；带 steps+可选 verify 则对各 job URL 并行探索并固化路线，省略 steps 则并行复用已学路线并更新统计）。每 job 独立超时、结果保序、on_error=continue/stop；路线并行结果含 route/verification/reward。dry_run=true 只校验。仅用于自有或获授权站点，不绕过登录/验证码/访问控制/付费墙/风控/限流。",
+     "inputSchema": {"type": "object", "properties": {
+         "spec": {"type": "object", "description": "pipeline 规格；路线并行: {mode:\"route\", intent, jobs:[{id,url,vars?}], steps?, verify?, workers?, route_id?, path_prefix?, no_learn?}"},
+         "workers": I, "dry_run": B, "timeout": {"type": "number"}}, "required": ["spec"]}},
     {"name": "browser_mode",
      "description": "查看/切换运行模式：eco=边缘设备节能（Chromium 无头+禁图片/媒体/字体+小快照轻日志）；lite=绿色轻量（完全复用本机 Chrome/Edge，解压即用包默认）；heavy=重型武器（保留 profile 引擎，满配深快照/netlog/日志/媒体嗅探）。action=show(默认)/list/set；set 需给 mode，写入 config/runtime.json，新 open 生效（已开会话需 close 重开）。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["show", "list", "set"]},
@@ -519,6 +534,32 @@ def call_tool(name, args):
                                 compact=args.get("compact"), on_error=args.get("on_error"),
                                 max_seconds=args.get("max_seconds"), max_steps=args.get("max_steps"),
                                 dry_run=bool(args.get("dry_run")))
+    if name == "browser_route":
+        payload = {k: v for k, v in args.items() if v is not None}
+        payload["action"] = payload.get("action") or "list"
+        if "yes" in payload:
+            payload["yes"] = bool(payload["yes"])
+        if "dry_run" in payload:
+            payload["dry_run"] = bool(payload["dry_run"])
+        if "no_learn" in payload:
+            payload["no_learn"] = bool(payload["no_learn"])
+        if "compact" in payload:
+            payload["compact"] = bool(payload["compact"])
+        try:
+            return client.api_route(payload)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "ROUTE_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
+                    "hint": "检查 daemon 是否可用（bk doctor）；bk route list / bk route traces 排查。"}
+    if name == "browser_pipeline":
+        spec = args.get("spec")
+        try:
+            return client.api_pipeline(spec if isinstance(spec, dict) else {},
+                                       workers=args.get("workers"),
+                                       dry_run=bool(args.get("dry_run")),
+                                       timeout=args.get("timeout"))
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "PIPELINE_MCP_ERROR", "error": f"{type(e).__name__}: {e}",
+                    "hint": "检查 daemon 是否可用；或 dry_run=true 先校验 spec。"}
     if name == "browser_mode":
         act = args.get("action") or "show"
         if act == "list":

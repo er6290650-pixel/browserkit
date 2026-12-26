@@ -231,6 +231,22 @@ def api_pipeline(spec, workers=None, dry_run=False, timeout=None):
     return _http("POST", "/pipeline", payload, timeout=timeout)
 
 
+def api_route(payload, timeout=None):
+    """Geodesic 路线记忆：POST /route（list/show/explain/run/distill/traces/remove/reset）。"""
+    ensure_daemon()
+    if timeout is None:
+        from . import route as _route
+        ms = payload.get("max_seconds") if isinstance(payload, dict) else None
+        try:
+            msf = float(ms) if ms is not None else _route.DEFAULT_MAX_SECONDS
+            if msf <= 0 or msf > _route.MAX_SECONDS_LIMIT:
+                msf = _route.DEFAULT_MAX_SECONDS
+        except Exception:
+            msf = _route.DEFAULT_MAX_SECONDS
+        timeout = max(300.0, min(_route.MAX_SECONDS_LIMIT + 120.0, msf + 90.0))
+    return _http("POST", "/route", payload, timeout=timeout)
+
+
 def api_shutdown():
     return _http("POST", "/shutdown", {}, timeout=15)
 

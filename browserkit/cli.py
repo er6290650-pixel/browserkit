@@ -605,6 +605,50 @@ def _cmd_route(args):
     from .url_guard import validate_navigation_url
     sub = getattr(args, "route_cmd", None) or "list"
     try:
+        if sub == "traces":
+            payload = {"action": "traces"}
+            if getattr(args, "profile", None):
+                payload["profile"] = args.profile
+            if getattr(args, "limit", None) is not None:
+                payload["limit"] = args.limit
+            return client.api_route(payload)
+        if sub == "distill":
+            payload = {"action": "distill", "intent": route.normalize_intent(args.intent)}
+            for k in ("trace_id", "url", "route_id", "host", "path_prefix", "name", "profile"):
+                v = getattr(args, k, None)
+                if v is not None:
+                    payload[k] = v
+            verify_raw = None
+            if getattr(args, "verify_file", None):
+                vt, verr2 = _read_flow_text(args.verify_file)
+                if verr2:
+                    return {"ok": False, "code": "FILE_READ_FAILED", "error": verr2}
+                try:
+                    verify_raw = json.loads(vt)
+                except Exception as e:  # noqa: BLE001
+                    return {"ok": False, "code": "ROUTE_BAD_VERIFY", "error": f"verify 文件不是合法 JSON: {str(e)[:200]}",
+                            "hint": '例：{"require_ok":true,"text_contains":["价格"]}'}
+            elif getattr(args, "verify", None):
+                try:
+                    verify_raw = json.loads(args.verify)
+                except Exception as e:  # noqa: BLE001
+                    return {"ok": False, "code": "ROUTE_BAD_VERIFY", "error": f"verify 不是合法 JSON: {str(e)[:200]}",
+                            "hint": '例：{"require_ok":true,"text_contains":["价格"]}'}
+            if verify_raw is not None:
+                payload["verify"] = verify_raw
+            extra_vars, verr = _route_parse_vars(getattr(args, "var", []))
+            if verr:
+                return {"ok": False, "code": "ROUTE_BAD_VAR", "error": verr}
+            if extra_vars:
+                payload["vars"] = extra_vars
+            for k in ("max_seconds", "max_steps"):
+                v = getattr(args, k, None)
+                if v is not None:
+                    payload[k] = v
+            for k in ("no_learn", "dry_run", "compact"):
+                if getattr(args, k, False):
+                    payload[k] = True
+            return client.api_route(payload, timeout=None)
         if sub == "list":
             doc = route.load_store()
             total_by_intent: dict[str, int] = {}
@@ -646,22 +690,24 @@ def _cmd_route(args):
             if not getattr(args, "yes", False):
                 return {"ok": False, "code": "CONFIRM_REQUIRED",
                         "error": "route remove 会删除路线及其统计；确认请加 --yes"}
-            doc = route.load_store()
-            removed = route.remove_route(doc, args.route_id)
-            route.save_store(doc)
+            with route.store_lock():
+                doc = route.load_store()
+                removed = route.remove_route(doc, args.route_id)
+                route.save_store(doc)
             return {"ok": True, "mode": "route", "removed": route.route_summary(removed, 0),
                     "path": route.store_path()}
         if sub == "reset":
             if not getattr(args, "yes", False):
                 return {"ok": False, "code": "CONFIRM_REQUIRED",
                         "error": "route reset 会清零该路线的学习统计；确认请加 --yes"}
-            doc = route.load_store()
-            rid = route.normalize_id(args.route_id)
-            r = doc["routes"].get(rid)
-            if not r:
-                raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
-            route.reset_stats(r)
-            route.save_store(doc)
+            with route.store_lock():
+                doc = route.load_store()
+                rid = route.normalize_id(args.route_id)
+                r = doc["routes"].get(rid)
+                if not r:
+                    raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
+                route.reset_stats(r)
+                route.save_store(doc)
             return {"ok": True, "mode": "route", "route": route.route_summary(r, route._domain_trials(doc, r.get("intent") or "")),
                     "path": route.store_path()}
         if sub != "run":
@@ -746,9 +792,12 @@ def _cmd_route(args):
             cost = route.compute_cost(res)
             learned = bool(verification["ok"] and not bool(getattr(args, "no_learn", False)))
             if learned:
-                route.update_stats(route_obj, verified=True, cost=cost)
-                doc["routes"][rid] = route_obj
-                route.save_store(doc)
+                with route.store_lock():
+                    doc = route.load_store()
+                    route_obj = route.normalize_route(cand, existing=doc["routes"].get(rid))
+                    route.update_stats(route_obj, verified=True, cost=cost)
+                    doc["routes"][rid] = route_obj
+                    route.save_store(doc)
             out = dict(res)
             total = route._domain_trials(doc, intent)
             out["mode"] = "route"
@@ -801,10 +850,16 @@ def _cmd_route(args):
         # 会话未打开属于调用前置条件缺失，不是路线本身失败：不计学习样本、不降权。
         skip_stats = res.get("code") == "NOT_OPEN"
         if not skip_stats:
-            route.update_stats(route_obj, verified=bool(verification["ok"]), cost=cost,
-                               error=None if verification["ok"] else verification["reason"])
-            doc["routes"][rid] = route_obj
-            route.save_store(doc)
+            with route.store_lock():
+                doc = route.load_store()
+                target = doc["routes"].get(rid)
+                if target is None:
+                    target = route_obj
+                    doc["routes"][rid] = target
+                route.update_stats(target, verified=bool(verification["ok"]), cost=cost,
+                                   error=None if verification["ok"] else verification["reason"])
+                route.save_store(doc)
+                route_obj = target
         total = route._domain_trials(doc, intent)
         out = dict(res)
         out["mode"] = "route"
@@ -1684,6 +1739,26 @@ def build_parser():
     q = rps.add_parser("reset", help="清零一条路线的学习统计（需 --yes）")
     q.add_argument("route_id")
     q.add_argument("--yes", action="store_true")
+    q = rps.add_parser("traces", help="列出 daemon 内存中最近成功的 batch/script 轨迹（仅元数据；供 distill 使用）")
+    q.add_argument("-p", "--profile", default=None, help="只列该 profile 的轨迹")
+    q.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20）")
+    q = rps.add_parser("distill", help="把最近一次成功轨迹自动参数化并独立重放校验，通过后固化为路线")
+    q.add_argument("--intent", required=True, help="要固化的任务意图（如 pricecrawl）")
+    q.add_argument("--trace-id", default="last", help="轨迹 id（默认 last=该 profile 最近一次成功轨迹）")
+    q.add_argument("--url", default=None, help="目标 URL（省略时用轨迹起始 URL）")
+    q = _add_profile_opt(q)
+    q.add_argument("--route-id", default=None, help="指定固化后的路线 id（省略自动生成）")
+    q.add_argument("--path-prefix", default=None, help="路线匹配 path 前缀（省略由执行 URL 推导 host）")
+    q.add_argument("--host", default=None, help="路线匹配 host（省略=轨迹 URL 的 host；传空字符串=任意 host）")
+    q.add_argument("--name", default=None, help="路线展示名")
+    q.add_argument("--verify", default=None, help="显式独立校验器 JSON（省略则自动生成弱校验并在 distill.warnings 标注）")
+    q.add_argument("--verify-file", default=None, help="从 JSON 文件读取独立校验器")
+    q.add_argument("--var", action="append", default=[], metavar="K=V", help="覆盖/补齐轨迹运行时变量（不落盘）")
+    q.add_argument("--max-seconds", type=float, default=None, help="单次重放预算秒数（默认 60）")
+    q.add_argument("--max-steps", type=int, default=None, help="重放最多执行步数（默认 20）")
+    q.add_argument("--no-learn", action="store_true", help="只重放校验，不固化路线")
+    q.add_argument("--dry-run", action="store_true", help="不执行浏览器，只返回蒸馏候选的校验计划")
+    q.add_argument("--compact", action="store_true", help="使用精简 batch 回执（默认）")
 
     # --- 其他 ---
     p = sub.add_parser("doctor", help="环境自检（--clean 可预演/清理残留临时与孤儿 profile）")

@@ -7,7 +7,8 @@
   POST /close             关闭会话 {profile}
   POST /action            执行动作 {profile, action, ...params}
   POST /batch             批量/声明式脚本工作流 {profile?, mode?, spec|steps, ...}（v1.18）
-  POST /pipeline          Geodesic 并行流水线 {spec: {...}}（多隔离 worker，一次请求完成多 job）
+  POST /pipeline          Geodesic 并行流水线 {spec: {...}}（多隔离 worker；spec.mode=route 时并行执行/探索路线）
+  POST /route             Geodesic 路线记忆 {action: list|show|explain|run|distill|traces|remove|reset, ...}
   POST /shutdown          关闭守护进程（会先关闭所有浏览器）
 
 1.1.0：单实例保护（端口已有同服务则直接退出）、打开/关闭串行锁、会话存活检测（崩溃/被关返回 SESSION_DEAD）、
@@ -25,6 +26,7 @@ import time
 import traceback
 import urllib.request
 import warnings
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 warnings.filterwarnings("ignore")
@@ -34,7 +36,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, batch, diagnostics, engine_health, ephemeral, journal, modes, paths,  # noqa: E402
-                        pipeline, plugins, privacy, privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
+                        pipeline, plugins, privacy, privacy_vault, prompt_guard, result_store, route, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit import config as bk_config  # noqa: E402
@@ -53,6 +55,8 @@ DAEMON_TOKEN = ""
 TOKEN_FILENAME = "daemon.token"
 TOKEN_HEADER = "X-BK-Token"
 MAX_BODY_BYTES = 8 * 1024 * 1024
+# Geodesic Route Memory：仅存本进程内存的成功 batch/script 轨迹（不落盘、不含正文，进程退出即消失）
+ROUTE_TRACES = deque(maxlen=route.TRACE_BUFFER_MAX)
 
 
 def token_file():
@@ -1288,6 +1292,7 @@ async def handle_batch(payload):
     dry_run = bool(payload.get("dry_run"))
     action_name = "script_run" if mode == batch.MODE_SCRIPT else "batch_run"
     res = None
+    norm = None
     norm_compact = None
     try:
         if raw is None:
@@ -1338,6 +1343,13 @@ async def handle_batch(payload):
                 )
             except Exception:
                 pass
+            # 成功轨迹进入内存环形缓冲，供 route distill 自动参数化并重放校验（不落盘、不含正文）
+            if (isinstance(norm, dict) and isinstance(res, dict) and res.get("ok")
+                    and not payload.get("_no_trace")):
+                try:
+                    route.record_trace(ROUTE_TRACES, profile=safe_prof, norm=norm, res=res)
+                except Exception:
+                    pass
 
 
 def _batch_http_timeout(payload):
@@ -1366,8 +1378,57 @@ def _pipeline_profile_name(run_id, idx):
     return f"geo_{secrets.token_hex(7)}_{idx}"[:40]
 
 
+async def _route_call_batch(spec):
+    """路线引擎的 batch 回调：daemon 内部直调 handle_batch，不再走 HTTP；路线自身执行不重复记轨迹。"""
+    return await handle_batch({"spec": spec, "mode": spec.get("mode") or batch.MODE_SCRIPT, "_no_trace": True})
+
+
+def _route_http_timeout(payload):
+    ms = payload.get("max_seconds") if isinstance(payload, dict) else None
+    try:
+        msf = float(ms) if ms is not None else route.DEFAULT_MAX_SECONDS
+        if msf <= 0 or msf > route.MAX_SECONDS_LIMIT:
+            msf = route.DEFAULT_MAX_SECONDS
+    except Exception:
+        msf = route.DEFAULT_MAX_SECONDS
+    return max(300.0, min(route.MAX_SECONDS_LIMIT + 120.0, msf + 90.0))
+
+
 async def _run_pipeline_job(profile, job, norm):
-    """在指定 worker profile 上执行一个 job：复用 batch 校验/执行/精简回执管线。"""
+    """在指定 worker profile 上执行一个 job：普通 pipeline 走 batch；route 模式走路线引擎。"""
+    if norm.get("mode") == pipeline.MODE_ROUTE:
+        req = {
+            "action": "run",
+            "intent": norm.get("intent"),
+            "url": job.get("url") or "",
+            "profile": profile,
+            "vars": job.get("vars") or {},
+            "compact": bool(norm.get("compact", True)),
+        }
+        if norm.get("route_id"):
+            req["route_id"] = norm["route_id"]
+        if norm.get("steps") is not None:
+            req.update({
+                "steps": norm["steps"],
+                "verify": norm.get("verify") or {},
+                "no_learn": bool(norm.get("no_learn")),
+                "source": norm.get("source") or "learned",
+                "max_seconds": norm.get("job_timeout_seconds"),
+                "max_steps": norm.get("max_steps"),
+            })
+            if norm.get("path_prefix") is not None:
+                req["path_prefix"] = norm.get("path_prefix")
+        try:
+            return await route.execute_request(req, call_batch=_route_call_batch)
+        except route.RouteError as e:
+            out = {"ok": False, "code": e.code, "error": e.message, "status": "failed",
+                   "duration_ms": 0.0, "steps": [], "executed": 0}
+            if e.hint:
+                out["hint"] = e.hint
+            return out
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "ROUTE_JOB_FAILED", "error": f"{type(e).__name__}: {e}"[:300],
+                    "status": "failed", "duration_ms": 0.0, "steps": [], "executed": 0}
     spec = pipeline.batch_spec_for_job(norm, job, profile)
     v = batch.validate_spec(spec, profile=profile, mode=batch.MODE_SCRIPT,
                             compact=norm.get("compact"), on_error="stop",
@@ -1377,6 +1438,90 @@ async def _run_pipeline_job(profile, job, norm):
         return {"ok": False, "code": "BATCH_INVALID", "status": "failed",
                 "errors": v.get("errors") or []}
     return await batch.run(_execute_batch_step, v["spec"])
+
+
+async def handle_route(payload):
+    """Geodesic Route Memory 守护进程入口：路线库操作、运行/学习、成功轨迹蒸馏。"""
+    t0 = time.time()
+    payload = payload if isinstance(payload, dict) else {}
+    action = str(payload.get("action") or "list").strip().lower()
+    res = None
+    try:
+        if action == "traces":
+            try:
+                limit = max(1, min(route.TRACE_BUFFER_MAX, int(payload.get("limit") or 20)))
+            except Exception:
+                limit = 20
+            items = [route.trace_summary(t) for t in list(ROUTE_TRACES)[-limit:]]
+            items.reverse()  # 最新在前
+            return {"ok": True, "mode": "route", "action": "traces",
+                    "count": len(items), "max": route.TRACE_BUFFER_MAX, "traces": items,
+                    "hint": "只返回元数据，不返回步骤/变量/URL/正文；成功 batch/script 自动进入内存，daemon 重启后清空。"}
+
+        if action == "distill":
+            trace = route.pick_trace(ROUTE_TRACES, trace_id=payload.get("trace_id"),
+                                     profile=payload.get("profile"))
+            if trace is None:
+                raise route.RouteError(
+                    "ROUTE_TRACE_NOT_FOUND", "没有找到匹配的成功轨迹",
+                    "先成功执行一次 bk batch run / browser_batch；bk route traces 查看最近轨迹；或检查 trace_id/profile。")
+            cand = route.distill_trace(trace, payload)
+            caller_vars = route.normalize_vars(payload.get("vars"))
+            run_vars = dict(cand.get("runtime_vars") or {})
+            run_vars.update(caller_vars)
+            run_req = {
+                "action": "run",
+                "intent": cand["intent"],
+                "url": cand["url"],
+                "host": cand["host"],
+                "profile": payload.get("profile") or trace.get("profile") or "default",
+                "vars": run_vars,
+                "steps": cand["steps"],
+                "verify": cand["verify"],
+                "source": "distilled",
+                "compact": bool(payload.get("compact", True)),
+                "dry_run": bool(payload.get("dry_run")),
+                "no_learn": bool(payload.get("no_learn")),
+            }
+            for k in ("route_id", "name", "max_seconds", "max_steps"):
+                if payload.get(k) is not None:
+                    run_req[k] = payload[k]
+            if cand.get("path_prefix") is not None:
+                run_req["path_prefix"] = cand["path_prefix"]
+            res = await route.execute_request(run_req, call_batch=_route_call_batch)
+            res["distill"] = cand["info"]
+            if not res.get("ok") and res.get("code") == "ROUTE_LEARN_FAILED":
+                res["code"] = "ROUTE_DISTILL_FAILED"
+                res["error"] = f"蒸馏候选未通过独立重放校验（{res.get('verification', {}).get('reason', 'verify_failed')}）；未固化路线"
+                res["hint"] = ("查看 verification.checks 与 distill.warnings；轨迹里的 ref/时序/页面状态可能已变化，"
+                               "可补充 verify 或改用显式步骤重新探索。")
+            return res
+
+        req = dict(payload)
+        req["action"] = action
+        res = await route.execute_request(req, call_batch=_route_call_batch)
+        return res
+    except route.RouteError as e:
+        out = {"ok": False, "code": e.code, "error": e.message, "mode": "route"}
+        if e.hint:
+            out["hint"] = e.hint
+        return out
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "ROUTE_DAEMON_ERROR", "error": f"{type(e).__name__}: {e}"[:300],
+                "mode": "route", "hint": "bk route list / bk route traces 排查；详见 docs/ROUTE.md"}
+    finally:
+        if action in ("run", "distill") and isinstance(res, dict) and not res.get("dry_run"):
+            try:
+                journal.record_event(
+                    "route", action=f"route_{action}",
+                    profile=_safe_batch_profile(payload.get("profile") or "default"),
+                    ok=bool(res.get("ok")), code=res.get("code"),
+                    learned=bool(res.get("learned")), stats_updated=bool(res.get("stats_updated")),
+                    reward=res.get("reward"), route_id=(res.get("route") or {}).get("id"),
+                    duration_ms=round((time.time() - t0) * 1000, 1),
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
 
 async def handle_pipeline(payload):
@@ -1396,10 +1541,13 @@ async def handle_pipeline(payload):
     try:
         ev = pipeline.validate_spec(raw, workers=workers_override)
         if not ev.get("ok"):
+            bad_mode = (pipeline.MODE_ROUTE if isinstance(raw, dict)
+                        and str(raw.get("mode") or "").strip().lower() == pipeline.MODE_ROUTE
+                        else pipeline.MODE_PIPELINE)
             res = {
-                "ok": False, "code": "PIPELINE_INVALID", "mode": pipeline.MODE_PIPELINE,
+                "ok": False, "code": "PIPELINE_INVALID", "mode": bad_mode,
                 "errors": ev.get("errors") or [], "dry_run": dry_run,
-                "hint": "修正 jobs/steps/workers 后重试；bk pipeline validate <file> 只校验不打开浏览器。",
+                "hint": "修正 jobs/steps/workers（route 模式还需 intent/每个 job 的 url）后重试；bk pipeline validate <file> 只校验不打开浏览器。",
             }
             return res
         norm = ev["spec"]
@@ -1642,6 +1790,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = self._run(handle_batch(payload), timeout=_batch_http_timeout(payload))
             elif self.path.startswith("/pipeline"):
                 res = self._run(handle_pipeline(payload), timeout=_pipeline_http_timeout(payload))
+            elif self.path.startswith("/route"):
+                res = self._run(handle_route(payload), timeout=_route_http_timeout(payload))
             elif self.path.startswith("/v1/observe"):
                 res = self._run(handle_v1("observe", payload))
             elif self.path.startswith("/v1/candidates"):
@@ -1661,7 +1811,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND",
                                         "next_action": {"action": "health", "params": {}},
-                                        "hint": "检查请求路径：常用 /open /close /action /batch /pipeline /v1/observe /v1/act /v1/state"})
+                                        "hint": "检查请求路径：常用 /open /close /action /batch /pipeline /route /v1/observe /v1/act /v1/state"})
             res = enrich_failure(res, context=self.path.split("?", 1)[0])
             self._send(200, res)
         except Exception as e:  # noqa: BLE001

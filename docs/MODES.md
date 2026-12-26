@@ -184,7 +184,7 @@ The prompt-injection guard is a local, deterministic mitigation layer, not a mod
 - 自动上下文默认 `delta`（`bk context status` / `bk context mode delta|full|off`，优先级 `BK_CONTEXT_MODE` > runtime > delta）：只重发变化的上下文块，`page_state` 常驻；`full` 为旧行为，`off` 关闭自动附带。
 - 正文分页：`bk snap --text-offset N`、`bk text --offset N`；`text` 大文本落本机 `data/results/res-*.json` 返回 `result_id`，用 `bk result get/list` 或 MCP/batch `result_get/result_list` 读取。
 - 防护扫描默认跟随运行模式限长（eco 1500 / lite 3000 / heavy 12000 字符、iframe≤3），回执 `prompt_guard` 精简；batch compact 保留 `prompt_guard/content_trust` 与分页字段。
-- MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 61 个），会话中途固定不切换。
+- MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 63 个），会话中途固定不切换。
 - 责任划分：prompt/KV 缓存由 agent/harness 管理，browserkit 只提供稳定工具前缀与压小的回执；详见 [`docs/CONTEXT.md`](CONTEXT.md)。
 
 ### 完整中英免责声明 / Full bilingual disclaimer

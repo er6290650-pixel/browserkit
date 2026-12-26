@@ -115,11 +115,11 @@ bk data clean --dry-run
 }
 ```
 
-需要全部 61 个工具时再显式设 `BK_MCP_TOOLS=full`（启动时固定，中途不要切换）。
+需要全部 63 个工具时再显式设 `BK_MCP_TOOLS=full`（启动时固定，中途不要切换）。
 
 **DeepSeek Harness (DSH)**：DSH 可直接用内置 MCP 客户端接入 `bk mcp`，也可安装 [`adapters/dsh-browserkit`](adapters/dsh-browserkit)（TypeScript Cordis 插件，只注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon、不自动启停 daemon、每次请求重读 token）。反过来，[`adapters/dsh-host`](adapters/dsh-host) 是一个无界面 DSH 兼容宿主原型：直接复用官方 Cordis/DSH 运行时加载热门 DSH 插件工具（已实测 4 个工具型插件可加载并执行），适合做“半个 DSH”；第三方插件是可执行 Node 代码，默认不自动发现、不做沙箱，运行前请读安全边界。三条路径的配置、错误码、兼容矩阵与验证记录见 [`docs/DSH.md`](docs/DSH.md)。
 
-### Route memory & online shortest-path learning (MVP) / 路线记忆与在线最短路径学习
+### Route memory & online shortest-path learning / 路线记忆与在线最短路径学习
 
 把「每次真实交互」变成「下一次更短的路」：
 
@@ -131,16 +131,22 @@ bk route run --intent pricecrawl --url https://shop.example/p/1 \
 # 后续：同 intent + 匹配 host 的 URL 直接复用；按成本感知 UCB 自动选择，失败自动降权
 bk route run --intent pricecrawl --url https://shop.example/p/2 --var sku=A1
 
+# 成功 batch/script 轨迹自动蒸馏 → 独立重放校验 → 固化（字面量输入/URL 转占位符，不落盘）
+bk route traces --profile work --limit 10
+bk route distill --intent pricecrawl --profile work --verify '{"text_contains":["价格"]}'
+
 # 只解释选路与 UCB 分数，不启动浏览器
 bk route explain --intent pricecrawl --url https://shop.example/p/2
 bk route list
 bk route show pricecrawl@shop.example
 ```
 
-- **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘。
+- **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘；写临界区带进程内 + 跨进程文件锁。
 - **独立校验**：`verify` 支持 `require_ok / text_contains / text_regex / min_text_chars / url_contains / title_contains` 等；不盲信 `ok:true`。
 - **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版。
-- **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、边界、MVP 限制见 [`docs/ROUTE.md`](docs/ROUTE.md)。
+- **daemon / MCP**：`POST /route`、MCP `browser_route`（run/distill/traces/list/show/explain/remove/reset）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
+- **路线并行**：`/pipeline` 的 `mode:"route"` 用多个隔离临时 worker 并行探索（带 `steps+verify`）或复用已有路线（省略 `steps`）；回执含每 job `route/verification/reward`。
+- **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、蒸馏规则、边界见 [`docs/ROUTE.md`](docs/ROUTE.md)。
 
 **并行流水线（Geodesic Pipeline）**：`bk pipeline run pipeline.json`，或 `bk crawl <urls> --workers 2..8` 用多个隔离临时 profile worker 在一次 daemon 请求内并发抓取；`bk pipeline validate` 只校验不执行。`--workers 1` 保持原串行路径。
 
@@ -382,8 +388,8 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Local policy telemetry / 本地策略遥测 (v1.17)** `telemetry` (`status / on / off / report [--days N] / clear --yes`)；默认关闭、纯本地、不联网、不上传仓库
 - **Lightpanda external fetch / 外部只读抓取 (v1.19)** `bk fetch <url> --engine lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]`；MCP `browser_fetch`；默认 `--engine http` 保持不变；不打包/不自动下载；`external_engines` 见 `bk engine health`
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
-- **Geodesic Pipeline / 并行流水线 (MVP)** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）
-- **Geodesic Route Memory / 路线记忆 (MVP)** `route` (`run / list / show / explain / remove / reset`)；探索成功自动固化，成本感知 UCB 在线选最短路线；见 [`docs/ROUTE.md`](docs/ROUTE.md)
+- **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
+- **Geodesic Route Memory / 路线记忆** `route` (`run / list / show / explain / distill / traces / remove / reset`)；探索成功自动固化，成本感知 UCB 在线选最短路线，成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
@@ -399,7 +405,7 @@ Full command reference / 完整命令：[`docs/reference.md`](docs/reference.md)
   "mcpServers": {
     "browserkit": {
       "command": "browserkit-mcp",
-      // v1.24 recommended slim start (15 core tools; default full = 61 tools)
+      // v1.24 recommended slim start (15 core tools; default full = 63 tools)
       "env": { "BK_MCP_TOOLS": "core" }
     }
   }
@@ -441,7 +447,7 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_CONFIRM_FILE` | `data/confirmations.json` | pending confirmations and one-time confirm tokens / 待确认项与一次性确认 token |
 | `BK_CONFIRM_TTL` | `120` | confirmation/token TTL in seconds / 确认与 token 有效期（秒） |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
-| `BK_MCP_TOOLS` | `full` (61 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
+| `BK_MCP_TOOLS` | `full` (63 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构

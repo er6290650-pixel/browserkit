@@ -609,7 +609,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - `bk text -p P [--max-chars N] [--offset N] [--no-save]`：正文分页；完整正文 > `max_chars` 时本机落盘 `data/results/res-*.json` 并返回 `result_id`/`result_path`（offset=0 才落盘；最多保留 200 条、单条上限 2MB）。
 - `bk result get <result_id> [--offset N] [--max-chars N]`、`bk result list [-n N]`：本地读取/列出结果句柄；MCP/batch 同动作 `result_get/result_list`（batch 白名单含 `result_get/result_list`）。
 - `bk guard scan -p P [--max-text N]`：默认跟随运行模式扫描上限（eco 1500 / lite 3000 / heavy 12000 字符，iframe 最多 3 个）；回执 `prompt_guard` 精简为 mode/risk/tainted/max_risk/hidden_count/source/findings?/tldr?；batch compact 保留 `prompt_guard/content_trust`。
-- MCP：`BK_MCP_TOOLS=core` 在服务启动时只暴露 15 个核心工具（默认 full 61 个），启动后固定不变，避免会话中途换工具破坏 prompt-cache 前缀。
+- MCP：`BK_MCP_TOOLS=core` 在服务启动时只暴露 15 个核心工具（默认 full 63 个），启动后固定不变，避免会话中途换工具破坏 prompt-cache 前缀。
 - 边界与完整中英免责声明见 `references/CONTEXT.md`：以上只优化本地工具回执/分页/句柄/扫描上限，**不控制也不保证**任何模型服务商的 prompt/KV cache 命中；不上传、不自动联网；本机结果文件可能含网页正文，请按本地敏感数据处理；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力。
 
 ## v1.24 增补：跨平台隐私库、确定性 E2E 与质量修复
