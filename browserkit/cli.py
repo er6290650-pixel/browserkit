@@ -11,8 +11,8 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 from . import (__version__, batch, client, config, data_clean, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
-               output, paths, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
-               result_store, safety, session, spec, telemetry)
+               output, paths, pipeline, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
+               result_store, route, safety, session, spec, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 from .agent.contract import attach_next_command, enrich_failure  # noqa: E402
 
@@ -339,40 +339,107 @@ def _cmd_crawl(args):
         hyd = 3.5
     n = len(norm_urls)
     compact_opt = getattr(args, "compact", None)
-    spec = {
-        "mode": batch.MODE_SCRIPT,
-        "name": "crawl",
-        "profile": getattr(args, "profile", None),
-        "on_error": getattr(args, "on_error", None) or "continue",
-        "max_seconds": getattr(args, "max_seconds", None) or 600.0,
-        "max_steps": min(batch.MAX_STEPS, max(2, n * 2)),
-        "compact": True if compact_opt is None else bool(compact_opt),
-        "vars": {"urls": norm_urls},
-        "steps": [{
-            "foreach": "${urls}", "var": "u",
-            "steps": [
-                {"action": "goto", "url": "${u}", "hydration_wait": hyd, "as": "nav"},
-                {"action": "text", "max_chars": mc, "save": bool(getattr(args, "save", True)),
-                 "when": "${nav.ok}"},
-            ],
-        }],
-    }
-    v = batch.validate_spec(spec, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
-                            compact=getattr(args, "compact", None),
-                            on_error=getattr(args, "on_error", None),
-                            max_seconds=getattr(args, "max_seconds", None),
-                            max_steps=getattr(args, "max_steps", None))
-    if not v["ok"]:
-        return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "crawl",
-                "hint": "检查 URL 列表与选项；bk crawl --dry-run 可只校验计划。"}
-    if getattr(args, "dry_run", False):
-        plan = dict(v["plan"])
-        plan["mode"] = "crawl"
-        plan["urls_count"] = n
-        return plan
-    res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
-    if not isinstance(res, dict):
-        return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
+    workers_raw = getattr(args, "workers", 1)
+    if workers_raw is None:
+        workers_raw = 1
+    try:
+        workers = int(workers_raw)
+    except Exception:
+        workers = 1
+    if workers < 1 or workers > pipeline.MAX_WORKERS:
+        return {"ok": False, "code": "CRAWL_INVALID_WORKERS",
+                "error": f"workers 必须在 1–{pipeline.MAX_WORKERS} 之间",
+                "hint": "降低并发 worker 数后重试；单 worker 默认走串行 crawl，多 worker 走 Geodesic Pipeline。"}
+    use_pipeline = workers > 1
+    max_seconds = getattr(args, "max_seconds", None) or 600.0
+    crawl_steps = [
+        {"action": "goto", "url": "${u}", "hydration_wait": hyd, "as": "nav"},
+        {"action": "text", "max_chars": mc, "save": bool(getattr(args, "save", True)),
+         "when": "${nav.ok}"},
+    ]
+    if use_pipeline:
+        p_spec = {
+            "version": 1,
+            "name": "crawl",
+            "workers": workers,
+            "jobs": [{"id": f"site-{i + 1}", "url": u} for i, u in enumerate(norm_urls)],
+            "steps": crawl_steps,
+            "on_error": "continue",
+            "compact": True if compact_opt is None else bool(compact_opt),
+            "max_seconds": float(max_seconds),
+            "job_timeout_seconds": min(pipeline.DEFAULT_JOB_TIMEOUT, float(max_seconds)),
+            "max_steps": min(batch.MAX_STEPS, max(2, len(crawl_steps))),
+            "headless": True,
+        }
+        pname = getattr(args, "profile", None) or "default"
+        try:
+            pc = config.get_profile(pname)
+            if pc.get("engine"):
+                p_spec["engine"] = pc.get("engine")
+        except Exception:  # noqa: BLE001
+            pass
+        v = pipeline.validate_spec(p_spec, workers=workers)
+        if not v["ok"]:
+            return {"ok": False, "code": "PIPELINE_INVALID", "errors": v["errors"], "mode": "crawl",
+                    "hint": "检查 crawl 选项或降低 --workers；bk crawl --dry-run 可只校验计划。"}
+        if getattr(args, "dry_run", False):
+            plan = dict(v["plan"])
+            plan["mode"] = "crawl"
+            plan["urls_count"] = n
+            return plan
+        res = client.api_pipeline(v["spec"], timeout=pipeline.http_timeout(v["spec"]))
+        if not isinstance(res, dict):
+            return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
+        # 把每个 job 的步骤按输入顺序摊平，复用下方同一套站点摘要/落盘逻辑；
+        # 未运行或未产生 goto 的 job 补一条合成失败 goto，保证站点序号不串位。
+        flat_steps = []
+        results = res.get("results") if isinstance(res.get("results"), list) else []
+        for idx, job_res in enumerate(results):
+            steps_r = job_res.get("steps") if isinstance(job_res, dict) and isinstance(job_res.get("steps"), list) else []
+            if not any(isinstance(st, dict) and st.get("action") == "goto" for st in steps_r):
+                g = {"action": "goto", "ok": False,
+                     "url": norm_urls[idx] if idx < n else (job_res.get("url") if isinstance(job_res, dict) else "")}
+                if isinstance(job_res, dict):
+                    for k in ("code", "error", "hint", "retryable"):
+                        if job_res.get(k) is not None:
+                            g[k] = job_res[k]
+                flat_steps.append(g)
+            for st in steps_r:
+                if isinstance(st, dict):
+                    flat_steps.append(st)
+        res = dict(res)
+        res["steps"] = flat_steps
+    else:
+        spec = {
+            "mode": batch.MODE_SCRIPT,
+            "name": "crawl",
+            "profile": getattr(args, "profile", None),
+            "on_error": getattr(args, "on_error", None) or "continue",
+            "max_seconds": max_seconds,
+            "max_steps": min(batch.MAX_STEPS, max(2, n * 2)),
+            "compact": True if compact_opt is None else bool(compact_opt),
+            "vars": {"urls": norm_urls},
+            "steps": [{
+                "foreach": "${urls}", "var": "u",
+                "steps": crawl_steps,
+            }],
+        }
+        v = batch.validate_spec(spec, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
+                                compact=getattr(args, "compact", None),
+                                on_error=getattr(args, "on_error", None),
+                                max_seconds=getattr(args, "max_seconds", None),
+                                max_steps=getattr(args, "max_steps", None))
+        if not v["ok"]:
+            return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "crawl",
+                    "hint": "检查 URL 列表与选项；bk crawl --dry-run 可只校验计划。"}
+        if getattr(args, "dry_run", False):
+            plan = dict(v["plan"])
+            plan["mode"] = "crawl"
+            plan["urls_count"] = n
+            return plan
+        res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
+        if not isinstance(res, dict):
+            return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
     out_dir = getattr(args, "out_dir", None)
     out_path = Path(out_dir) if out_dir else None
     if out_path is not None:
@@ -444,12 +511,336 @@ def _cmd_crawl(args):
         "duration_ms": res.get("duration_ms"),
         "sites": sites,
     }
+    if use_pipeline:
+        for k in ("workers", "workers_opened", "roundtrips", "metrics", "mode"):
+            if res.get(k) is not None:
+                crawl_out[k] = res[k]
+        crawl_out["mode"] = "crawl"
+        crawl_out["parallel"] = True
     for k in ("hint", "error", "next_action", "confirmation", "stopped_at"):
         if res.get(k) is not None:
             crawl_out[k] = res.get(k)
     if processed < n and not crawl_out.get("hint"):
         crawl_out["hint"] = "流程提前停止（见 status/code 与 sites[]）；修复后对未处理 URL 重试。"
     return crawl_out
+
+
+def _cmd_pipeline(args):
+    """Geodesic Pipeline：一次请求内多 worker 并发执行多个 job。"""
+    sub = getattr(args, "pipeline_cmd", None)
+    if sub not in ("run", "validate"):
+        return {"ok": False, "code": "USAGE",
+                "error": "用法：bk pipeline run <file|-> [--workers N] [--dry-run] 或 bk pipeline validate <file|->",
+                "hint": "流水线规格见 docs/ARCHITECTURE.md；bk pipeline validate 只校验不执行。"}
+    text, err = _read_flow_text(args.file)
+    if err:
+        return {"ok": False, "code": "FILE_READ_FAILED", "error": err}
+    try:
+        raw = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "INVALID_JSON", "error": f"流水线规格不是合法 JSON: {str(e)[:200]}",
+                "hint": "pipeline 文件应为 JSON 对象（含 jobs 与 steps）；bk pipeline validate <file> 可预先校验。"}
+    if isinstance(raw, dict) and getattr(args, "workers", None) is not None:
+        raw = dict(raw)
+        raw["workers"] = args.workers
+    v = pipeline.validate_spec(raw)
+    if not v.get("ok"):
+        return {"ok": False, "code": "PIPELINE_INVALID", "errors": v.get("errors") or [],
+                "mode": pipeline.MODE_PIPELINE,
+                "hint": "修正 pipeline 规格后重试；bk pipeline validate <file> 只校验不执行。"}
+    if sub == "validate" or getattr(args, "dry_run", False):
+        plan = dict(v["plan"])
+        if sub == "validate":
+            plan["valid"] = True
+        return plan
+    return client.api_pipeline(v["spec"], timeout=pipeline.http_timeout(v["spec"]))
+
+
+def _route_error_dict(e):
+    out = {"ok": False, "code": e.code, "error": e.message}
+    if e.hint:
+        out["hint"] = e.hint
+    return out
+
+
+def _route_parse_vars(arg_list):
+    from . import script as script_mod
+    pairs, err = script_mod.parse_arg_pairs(list(arg_list or []))
+    if err:
+        return None, err
+    out = {}
+    for k, v in (pairs or {}).items():
+        if k in ("u", "url", "id", "index"):
+            return None, f"--var 不能覆盖保留变量 {k}（u/url/id/index）"
+        try:
+            out[k] = json.loads(v)
+        except Exception:
+            out[k] = v
+    return out, None
+
+
+def _route_run_once(route_obj, *, url, profile, extra_vars, compact=True):
+    """执行一条路线并返回 batch 结果（异常也归一化为失败结果，便于记一次失败样本）。"""
+    spec = route.batch_spec_for_route(route_obj, profile=profile, url=url,
+                                      extra_vars=extra_vars, compact=compact)
+    v = route.validate_batch_spec(spec)
+    if not v.get("ok"):
+        return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or [],
+                "duration_ms": 0.0, "steps": [], "executed": 0}, spec
+    try:
+        res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "code": "ROUTE_DAEMON_ERROR",
+               "error": f"调用浏览器守护进程失败: {type(e).__name__}: {str(e)[:200]}",
+               "duration_ms": 0.0, "steps": [], "executed": 0}
+    if not isinstance(res, dict):
+        res = {"ok": False, "code": "ROUTE_BAD_RESPONSE", "error": "daemon 返回了非对象响应",
+               "duration_ms": 0.0, "steps": [], "executed": 0}
+    return res, v["spec"]
+
+
+def _cmd_route(args):
+    """Geodesic Route Memory：探索 -> 独立校验 -> 奖励 -> 持久化 -> UCB 复用。"""
+    from urllib.parse import urlsplit
+    from .url_guard import validate_navigation_url
+    sub = getattr(args, "route_cmd", None) or "list"
+    try:
+        if sub == "list":
+            doc = route.load_store()
+            total_by_intent: dict[str, int] = {}
+            for r in doc["routes"].values():
+                key = str(r.get("intent") or "").casefold()
+                total_by_intent[key] = total_by_intent.get(key, 0) + route._normalize_stats(r.get("stats"))["trials"]
+            want = getattr(args, "intent", None)
+            routes_out = []
+            for r in sorted(doc["routes"].values(), key=lambda x: (str(x.get("intent") or ""), str(x.get("id") or ""))):
+                if want and str(r.get("intent") or "").casefold() != str(want).strip().casefold():
+                    continue
+                total = total_by_intent.get(str(r.get("intent") or "").casefold(), 0)
+                routes_out.append(route.route_summary(r, total))
+            return {"ok": True, "mode": "route", "path": route.store_path(), "count": len(routes_out),
+                    "routes": routes_out,
+                    "hint": "首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；成功后自动固化，后续直接 bk route run。"}
+        if sub == "show":
+            doc = route.load_store()
+            rid = route.normalize_id(args.route_id)
+            r = doc["routes"].get(rid)
+            if not r:
+                raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
+            total = route._domain_trials(doc, r.get("intent") or "")
+            out = route.route_summary(r, total, include_steps=True)
+            out.update({"ok": True, "mode": "route", "path": route.store_path()})
+            return out
+        if sub == "explain":
+            doc = route.load_store()
+            intent = route.normalize_intent(args.intent)
+            sel = route.select_route(doc, intent, args.url or "", route_id=getattr(args, "route_id", None))
+            out = {"ok": True, "mode": "route", "intent": intent, "url": args.url,
+                   "selected": sel["selected"], "candidates": sel["candidates"]}
+            if sel.get("policy"):
+                out["policy"] = sel["policy"]
+            if not sel["selected"]:
+                out["hint"] = "当前上下文没有匹配路线；用 bk route run --steps-file 探索一次即可固化。"
+            return out
+        if sub == "remove":
+            if not getattr(args, "yes", False):
+                return {"ok": False, "code": "CONFIRM_REQUIRED",
+                        "error": "route remove 会删除路线及其统计；确认请加 --yes"}
+            doc = route.load_store()
+            removed = route.remove_route(doc, args.route_id)
+            route.save_store(doc)
+            return {"ok": True, "mode": "route", "removed": route.route_summary(removed, 0),
+                    "path": route.store_path()}
+        if sub == "reset":
+            if not getattr(args, "yes", False):
+                return {"ok": False, "code": "CONFIRM_REQUIRED",
+                        "error": "route reset 会清零该路线的学习统计；确认请加 --yes"}
+            doc = route.load_store()
+            rid = route.normalize_id(args.route_id)
+            r = doc["routes"].get(rid)
+            if not r:
+                raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
+            route.reset_stats(r)
+            route.save_store(doc)
+            return {"ok": True, "mode": "route", "route": route.route_summary(r, route._domain_trials(doc, r.get("intent") or "")),
+                    "path": route.store_path()}
+        if sub != "run":
+            return {"ok": False, "code": "USAGE",
+                    "error": f"未知 route 子命令: {sub}",
+                    "hint": "bk route list/show/explain/run/remove/reset"}
+        intent = route.normalize_intent(args.intent)
+        try:
+            url = validate_navigation_url(str(args.url).strip(), allow_local_file=False)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "ROUTE_INVALID_URL", "error": str(e)[:200],
+                    "hint": "route run 只接受 http/https URL。"}
+        extra_vars, verr = _route_parse_vars(getattr(args, "var", []))
+        if verr:
+            return {"ok": False, "code": "ROUTE_BAD_VAR", "error": verr,
+                    "hint": "例：--var query=耳机 --var limit=20"}
+        profile = getattr(args, "profile", None) or "default"
+        dry_run = bool(getattr(args, "dry_run", False))
+        steps_file = getattr(args, "steps_file", None)
+        doc = route.load_store()
+
+        if steps_file:
+            # 探索模式：用本次显式步骤执行；独立校验通过且非 --no-learn 时固化/更新路线。
+            text, err = _read_flow_text(steps_file)
+            if err:
+                return {"ok": False, "code": "FILE_READ_FAILED", "error": err}
+            try:
+                raw = json.loads(text)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "code": "INVALID_JSON", "error": f"步骤文件不是合法 JSON: {str(e)[:200]}",
+                        "hint": "步骤文件可以是步骤数组，或含 steps 的对象。"}
+            steps = raw.get("steps") if isinstance(raw, dict) else raw
+            try:
+                verify_raw = None
+                if getattr(args, "verify_file", None):
+                    vt, verr2 = _read_flow_text(args.verify_file)
+                    if verr2:
+                        return {"ok": False, "code": "FILE_READ_FAILED", "error": verr2}
+                    verify_raw = json.loads(vt)
+                elif getattr(args, "verify", None):
+                    verify_raw = json.loads(args.verify)
+                elif isinstance(raw, dict) and raw.get("verify") is not None:
+                    verify_raw = raw.get("verify")
+                verify = route.normalize_verify(verify_raw or {})
+            except Exception as e:  # noqa: BLE001
+                if isinstance(e, route.RouteError):
+                    return _route_error_dict(e)
+                return {"ok": False, "code": "ROUTE_BAD_VERIFY", "error": f"verify 不是合法 JSON/对象: {str(e)[:200]}",
+                        "hint": '例：--verify \'{"require_ok":true,"min_text_chars":50}\''}
+            host = getattr(args, "host", None)
+            if host is None:
+                host = (urlsplit(url).hostname or "").lower()
+            else:
+                host = str(host).strip().lower()
+            path_prefix = getattr(args, "path_prefix", None)
+            match = route.normalize_match({"host": host} if host else {})
+            if path_prefix:
+                match = route.normalize_match({**match, "path_prefix": path_prefix})
+            rid = (route.normalize_id(args.route_id) if getattr(args, "route_id", None)
+                   else route.make_route_id(intent, host, path_prefix or ""))
+            existing = doc["routes"].get(rid)
+            cand = {
+                "id": rid, "intent": intent, "name": getattr(args, "name", None) or (existing or {}).get("name") or f"{intent} @ {host or 'any'}",
+                "match": match, "steps": steps, "verify": verify,
+                "max_seconds": getattr(args, "max_seconds", None) or (existing or {}).get("max_seconds") or route.DEFAULT_MAX_SECONDS,
+                "max_steps": getattr(args, "max_steps", None) or (existing or {}).get("max_steps") or route.DEFAULT_MAX_STEPS,
+                "source": "learned",
+            }
+            route_obj = route.normalize_route(cand, existing=existing)
+            spec = route.batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars)
+            if dry_run:
+                v = route.validate_batch_spec(spec)
+                if not v.get("ok"):
+                    return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+                plan = dict(v["plan"])
+                plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True,
+                             "route": {"id": rid, "intent": intent, "match": route_obj["match"], "verify": route_obj["verify"]},
+                             "would_create": existing is None})
+                return plan
+            res, _ = _route_run_once(route_obj, url=url, profile=profile, extra_vars=extra_vars)
+            verification = route.verify_result(route_obj["verify"], res)
+            cost = route.compute_cost(res)
+            learned = bool(verification["ok"] and not bool(getattr(args, "no_learn", False)))
+            if learned:
+                route.update_stats(route_obj, verified=True, cost=cost)
+                doc["routes"][rid] = route_obj
+                route.save_store(doc)
+            out = dict(res)
+            total = route._domain_trials(doc, intent)
+            out["mode"] = "route"
+            out["route"] = {"id": rid, "intent": intent, "name": route_obj["name"], "source": route_obj["source"],
+                            "match": route_obj["match"], "verify": route_obj["verify"], "revision": route_obj["revision"],
+                            "policy": route.policy_explain(route_obj, total), "stats": route._normalize_stats(route_obj["stats"])}
+            out["verification"] = verification
+            out["cost"] = cost
+            out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
+            out["learned"] = learned
+            out["stats_updated"] = learned
+            out["path"] = route.store_path()
+            if not verification["ok"]:
+                out["ok"] = False
+                out["code"] = "ROUTE_LEARN_FAILED"
+                out["batch_ok"] = res.get("ok")
+                out["batch_code"] = res.get("code")
+                out["error"] = f"探索步骤未通过独立校验（{verification['reason']}）；未固化路线"
+                out["hint"] = "查看 verification.checks 与 batch 步骤回执，修正步骤/verify 后重新 --steps-file 探索；失败样本未写入路线库。"
+            else:
+                out["hint"] = (f"已学习并固化路线 {rid}；后续同上下文直接运行 bk route run --intent {intent} --url <url> 即可复用。"
+                               + ("（--no-learn：本次未保存）" if getattr(args, "no_learn", False) else ""))
+            return out
+
+        # 复用模式：从路线库按成本感知 UCB 选择
+        sel = route.select_route(doc, intent, url, route_id=getattr(args, "route_id", None))
+        if not sel.get("route"):
+            return {"ok": False, "code": "ROUTE_NOT_FOUND",
+                    "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
+                    "intent": intent, "url": url,
+                    "hint": "首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
+                            "或确认 --intent / --route-id / 目标 host。"}
+        route_obj = sel["route"]
+        rid = route_obj["id"]
+        spec = route.batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars)
+        if dry_run:
+            v = route.validate_batch_spec(spec)
+            if not v.get("ok"):
+                return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+            plan = dict(v["plan"])
+            plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False,
+                         "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"),
+                                   "verify": route_obj.get("verify")},
+                         "selection": {"selected": sel["selected"], "policy": sel["policy"],
+                                       "candidates": sel["candidates"]}})
+            return plan
+        res, _ = _route_run_once(route_obj, url=url, profile=profile, extra_vars=extra_vars)
+        verification = route.verify_result(route_obj["verify"], res)
+        cost = route.compute_cost(res)
+        # 会话未打开属于调用前置条件缺失，不是路线本身失败：不计学习样本、不降权。
+        skip_stats = res.get("code") == "NOT_OPEN"
+        if not skip_stats:
+            route.update_stats(route_obj, verified=bool(verification["ok"]), cost=cost,
+                               error=None if verification["ok"] else verification["reason"])
+            doc["routes"][rid] = route_obj
+            route.save_store(doc)
+        total = route._domain_trials(doc, intent)
+        out = dict(res)
+        out["mode"] = "route"
+        out["route"] = {"id": rid, "intent": route_obj["intent"], "name": route_obj["name"],
+                        "source": route_obj.get("source"), "match": route_obj.get("match"),
+                        "verify": route_obj.get("verify"), "revision": route_obj.get("revision"),
+                        "policy_before": sel["policy"],
+                        "policy_after": route.policy_explain(route_obj, total),
+                        "stats": route._normalize_stats(route_obj["stats"])}
+        out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"]}
+        out["verification"] = verification
+        out["cost"] = cost
+        out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
+        out["learned"] = False
+        out["stats_updated"] = not skip_stats
+        out["path"] = route.store_path()
+        if not verification["ok"]:
+            out["ok"] = False
+            out["code"] = "ROUTE_VERIFY_FAILED" if res.get("ok") else (res.get("code") or "ROUTE_EXEC_FAILED")
+            out["batch_ok"] = res.get("ok")
+            out["batch_code"] = res.get("code")
+            if skip_stats:
+                out["error"] = "profile 未打开（NOT_OPEN）；未执行路线，也未计入学习统计"
+                out["hint"] = f"先打开 profile：bk open {profile} --headless --url about:blank，再重试 bk route run。"
+            else:
+                out["error"] = f"路线 {rid} 未通过独立校验（{verification['reason']}）；已记失败并降权"
+                out["hint"] = ("查看 verification.checks 与 batch 步骤回执；站点变更时用 "
+                               "bk route run --intent ... --url ... --steps-file 重新探索更新路线，或 bk route explain 查看候选。")
+        else:
+            out["hint"] = f"路线 {rid} 执行成功并通过独立校验；已更新奖励统计（cost_norm={cost['cost_norm']}, reward={out['reward']}）。"
+        return out
+    except route.RouteError as e:
+        return _route_error_dict(e)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "ROUTE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                "hint": "bk route list / bk route explain 排查；详见 docs/ROUTE.md"}
 
 
 def _doctor():
@@ -1247,7 +1638,52 @@ def build_parser():
     p.set_defaults(compact=None)
     p.add_argument("--on-error", choices=["stop", "continue"], default="continue", help="失败策略（默认 continue：单站失败不阻断后续 URL）")
     p.add_argument("--max-seconds", type=float, default=None, help="总预算秒数（默认 600，上限 600）")
+    p.add_argument("--workers", type=int, default=1, help="并行 worker 数（默认 1 串行；2–8 走 Geodesic Pipeline 并发，每 worker 独立临时 profile）")
     p.add_argument("--dry-run", action="store_true", help="只校验并返回计划，不执行")
+
+    # Geodesic Pipeline：一次请求内多隔离 worker 并发执行多个 job
+    pp = sub.add_parser("pipeline", help="Geodesic Pipeline：一次请求内多 worker 并发执行 jobs（复用 batch/script 步骤）")
+    pps = pp.add_subparsers(dest="pipeline_cmd")
+    q = pps.add_parser("run", help="读取 pipeline JSON 规格并执行")
+    q.add_argument("file", help="pipeline 规格 JSON 文件路径；- 表示从 stdin 读")
+    q.add_argument("--workers", type=int, default=None, help="覆盖规格中的 workers（1–8）")
+    q.add_argument("--dry-run", action="store_true", help="只校验并返回计划，不执行")
+    q = pps.add_parser("validate", help="只校验 pipeline JSON 规格，不调用浏览器")
+    q.add_argument("file", help="pipeline 规格 JSON 文件路径；- 表示从 stdin 读")
+
+    # Geodesic Route Memory：把成功交互炼成参数化最短路线，成本感知 UCB 在线选择
+    rp = sub.add_parser("route", help="Geodesic 路线记忆：探索一次→独立校验→固化路线；后续按成本感知 UCB 自动复用最短路径")
+    rps = rp.add_subparsers(dest="route_cmd")
+    q = rps.add_parser("list", help="列出路线库与学习统计（含 policy 分数）")
+    q.add_argument("--intent", default=None, help="只列该 intent 的路线")
+    q = rps.add_parser("show", help="查看单条路线的完整步骤、校验器与统计")
+    q.add_argument("route_id")
+    q = rps.add_parser("explain", help="只解释路线选择与 UCB 分数，不执行浏览器")
+    q.add_argument("--intent", required=True, help="任务意图（如 pricecrawl / read-text）")
+    q.add_argument("--url", required=True, help="目标 URL（用于 host/path 匹配与上下文）")
+    q.add_argument("--route-id", default=None, help="强制查看指定路线")
+    q = rps.add_parser("run", help="运行路线：不带 --steps-file 时复用学习到的最佳路线；带 --steps-file 时探索并在成功后固化")
+    q.add_argument("--intent", required=True, help="任务意图（如 pricecrawl / read-text）")
+    q.add_argument("--url", required=True, help="目标 http/https URL")
+    q = _add_profile_opt(q)
+    q.add_argument("--steps-file", default=None, help="探索步骤 JSON（数组或 {steps} 对象；- 从 stdin 读）；成功后自动固化路线")
+    q.add_argument("--route-id", default=None, help="指定路线 id（复用或更新）；省略时自动生成或由 UCB 选择")
+    q.add_argument("--host", default=None, help="路线匹配 host（省略=从 URL 推导；传空字符串=任意 host）")
+    q.add_argument("--path-prefix", default=None, help="路线匹配 path 前缀（如 /pricing）")
+    q.add_argument("--name", default=None, help="路线展示名（≤80 字符）")
+    q.add_argument("--verify", default=None, help="独立校验器 JSON，如 '{\"require_ok\":true,\"text_contains\":[\"价格\"]}'")
+    q.add_argument("--verify-file", default=None, help="从 JSON 文件读取独立校验器（- 从 stdin 读）")
+    q.add_argument("--var", action="append", default=[], metavar="K=V", help="运行时变量（可重复；不落盘；不可覆盖 u/url/id/index）")
+    q.add_argument("--max-seconds", type=float, default=None, help="单次路线执行预算秒数（默认 60，上限 600）")
+    q.add_argument("--max-steps", type=int, default=None, help="单条路线最多执行步数（默认 20，上限 100）")
+    q.add_argument("--no-learn", action="store_true", help="配合 --steps-file：只试跑，成功后也不固化路线")
+    q.add_argument("--dry-run", action="store_true", help="只校验并返回路线/执行计划，不调用浏览器")
+    q = rps.add_parser("remove", help="删除一条路线（需 --yes）")
+    q.add_argument("route_id")
+    q.add_argument("--yes", action="store_true")
+    q = rps.add_parser("reset", help="清零一条路线的学习统计（需 --yes）")
+    q.add_argument("route_id")
+    q.add_argument("--yes", action="store_true")
 
     # --- 其他 ---
     p = sub.add_parser("doctor", help="环境自检（--clean 可预演/清理残留临时与孤儿 profile）")
@@ -1391,7 +1827,8 @@ def main(argv=None):
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
     if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace",
-                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele", "batch", "script", "spec"):
+                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele", "batch", "script", "spec",
+                   "pipeline", "route"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -1670,6 +2107,20 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "CRAWL_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk crawl --dry-run 校验 URL 列表；先 bk open -p <profile>。"}, 1)
+        if cmd == "pipeline":
+            try:
+                res = _cmd_pipeline(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "PIPELINE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk pipeline validate <file> 校验规格；详见 docs/ARCHITECTURE.md"}, 1)
+        if cmd == "route":
+            try:
+                res = _cmd_route(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "ROUTE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk route list / bk route explain 查看；详见 docs/ROUTE.md"}, 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":

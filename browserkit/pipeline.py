@@ -1,0 +1,646 @@
+"""Geodesic Pipeline：最短路径的并行流水线执行内核。
+
+定位 / What this module is
+--------------------------
+- **一条规格，多隔离 worker 并发**：把同一组声明式步骤（完全复用 ``batch`` 的 script 规格）
+  应用到多个 job，每个 worker 使用独立临时 profile 与会话，跨 job 复用会话，避免重复启动浏览器。
+- **最短控制面路径**：整批任务只经一次 CLI/MCP/daemon 请求完成，worker 内部直接串行执行步骤；
+  输出里明确记录 ``roundtrips=1``、执行步数、观测步数与并发度指标，方便比较“绕了多少路”。
+- **稳定状态转移**：每个 job 独立超时；失败默认只影响当前 job（``on_error=continue``）；
+  ``on_error=stop`` 时停止派发新 job，但已派发的 job 会自然收尾；所有 worker 在结束时强制回收。
+
+边界 / Boundaries
+-----------------
+- 纯标准库调度层：不直接导入浏览器/Playwright，也不绕过任何安全护栏；真正的步骤执行由 daemon
+  注入的 ``run_job`` 调用既有 ``batch.run`` → ``handle_action`` 管线完成，因此隐私脱敏、
+  不可逆动作确认刹车、journal、遥测、prompt_guard 与插件 hooks 全部继续生效。
+- 步骤中禁止 ``open`` / ``close``（worker 生命周期由本模块管理）；禁止 ``confirm`` 等批内自批准动作
+  （沿用 batch 白名单）。
+- worker 是全新临时 profile（``eph_*`` 风格），不共享用户已有 profile 的登录态；只应在
+  自有或明确授权的站点/账号上使用，并遵守目标站点条款与适用法律。
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import math
+import re
+import time
+from collections import deque
+from typing import Any, Awaitable, Callable
+
+from . import batch
+from .url_guard import validate_navigation_url
+
+SCHEMA_VERSION = 1
+MODE_PIPELINE = "pipeline"
+MAX_WORKERS = 8
+MAX_JOBS = 200
+MAX_SECONDS_LIMIT = 3600.0
+MAX_JOB_TIMEOUT = 600.0
+DEFAULT_WORKERS = 2
+DEFAULT_MAX_SECONDS = 600.0
+DEFAULT_JOB_TIMEOUT = 120.0
+DEFAULT_ON_ERROR = "continue"
+ON_ERROR_MODES = ("continue", "stop")
+MAX_ID_LEN = 64
+MAX_NAME_LEN = 80
+MAX_ERRORS = 20
+MAX_JOBS_PER_WORKER_DEFAULT = 25
+
+TOP_KEYS = {
+    "version", "name", "description", "workers", "jobs", "steps", "on_error", "compact",
+    "max_seconds", "job_timeout_seconds", "max_steps", "engine", "headless",
+    # 归一化输出中携带、允许再次校验（幂等）的字段
+    "mode", "workers_requested",
+}
+JOB_KEYS = {"id", "url", "vars", "index"}
+RESERVED_VARS = ("u", "url", "id", "index")
+ALLOWED_ENGINES = ("chromium", "camoufox")
+VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+OBSERVATION_ACTIONS = {"snapshot", "text", "extract", "ax", "adapt", "netlog", "cookies",
+                       "downloads", "fingerprint", "fingerprint_audit", "engine_health",
+                       "engine_matrix", "engine_history", "result_get", "result_list"}
+
+DISCLAIMER_ZH = (
+    "免责声明：Geodesic Pipeline 仅用于把你已授权的浏览器动作按最短路径并发编排，并复用既有的"
+    "隐私脱敏、不可逆动作确认刹车、提示词防护与日志机制；它不是沙箱，也不是反渗透系统。"
+    "请仅在你拥有或明确获授权的站点与账号上使用，遵守目标站点条款与适用法律；不得用于规避登录、"
+    "验证码、访问控制、付费墙、风控或限流，不得用于批量注册、撞库、抢购、刷量、抓取个人隐私或"
+    "规避版权。所有 job 的真实影响与后果由你自行承担。"
+)
+DISCLAIMER_EN = (
+    "Disclaimer: Geodesic Pipeline only orchestrates browser actions you are already authorized to run "
+    "along a shorter control path, reusing existing privacy redaction, irreversible-action confirmation, "
+    "prompt-injection guard and journal mechanisms; it is not a sandbox or anti-exfiltration system. "
+    "Use it only on sites and accounts you own or are explicitly authorized to automate, and follow "
+    "target-site terms and applicable law; do not use it to bypass login, CAPTCHA, access controls, "
+    "paywalls, risk controls, or rate limits, or for bulk registration, credential stuffing, scalping, "
+    "engagement farming, harvesting personal data, or circumventing copyright. You are responsible for "
+    "all real effects and consequences of every job."
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _err(errors: list[str], message: str) -> None:
+    if len(errors) < MAX_ERRORS:
+        errors.append(str(message)[:300])
+
+
+def _clean_label(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    out = "".join(ch for ch in value.strip() if ch >= " " and ch != "\x7f")
+    return out[:limit] or None
+
+
+def _valid_var_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(VAR_NAME_RE.match(name)) and len(name) <= 64
+
+
+def job_vars(job: dict) -> dict:
+    """返回某个 job 的模板变量作用域（保留变量不可被用户覆盖）。"""
+    out = copy.deepcopy(job.get("vars") or {})
+    url = job.get("url") or ""
+    out["u"] = url
+    out["url"] = url
+    out["id"] = job.get("id") or ""
+    out["index"] = int(job.get("index") or 0)
+    return out
+
+
+def batch_spec_for_job(norm: dict, job: dict, profile: str) -> dict:
+    """把 pipeline 规格中的步骤模板实例化为该 worker profile 可执行的 batch/script 规格。"""
+    return {
+        "version": 1,
+        "mode": batch.MODE_SCRIPT,
+        "name": norm.get("name") or "pipeline",
+        "profile": profile,
+        "on_error": "stop",
+        "compact": bool(norm.get("compact", True)),
+        "max_seconds": float(norm.get("job_timeout_seconds") or DEFAULT_JOB_TIMEOUT),
+        "max_steps": int(norm.get("max_steps") or batch.MAX_STEPS),
+        "vars": job_vars(job),
+        "steps": copy.deepcopy(norm.get("steps") or []),
+    }
+
+
+def validate_spec(raw: Any, *, workers: int | None = None) -> dict:
+    """校验并归一化 pipeline 规格。
+
+    返回 ``{"ok": bool, "errors": [...], "spec": normalized|None, "plan": plan|None}``。
+    错误与计划均不回显 job URL、变量值或步骤参数值。
+    """
+    errors: list[str] = []
+    if not isinstance(raw, dict):
+        return {"ok": False, "errors": ["pipeline 规格必须是 JSON 对象"], "spec": None, "plan": None}
+    spec = raw
+    unknown_top = sorted(str(k)[:30] for k in spec if k not in TOP_KEYS)
+    if unknown_top:
+        _err(errors, f"顶层含未知字段: {', '.join(unknown_top)}")
+    if "version" in spec and spec["version"] is not None:
+        if spec["version"] not in (1, "1", "1.0"):
+            _err(errors, "version 目前仅支持 1")
+    if "mode" in spec and spec["mode"] is not None and str(spec["mode"]).strip().lower() != MODE_PIPELINE:
+        _err(errors, f"mode 只能是 {MODE_PIPELINE}（或省略）")
+    if "workers_requested" in spec and spec["workers_requested"] is not None:
+        if not (isinstance(spec["workers_requested"], int) and not isinstance(spec["workers_requested"], bool)
+                and 1 <= spec["workers_requested"] <= MAX_WORKERS):
+            _err(errors, f"workers_requested 必须是 1–{MAX_WORKERS} 的整数")
+    name = None
+    if "name" in spec and spec["name"] is not None:
+        name = _clean_label(spec["name"], MAX_NAME_LEN)
+        if not name:
+            _err(errors, "name 必须是非空字符串（≤80 字符）")
+    if "description" in spec and spec["description"] is not None and not isinstance(spec["description"], str):
+        _err(errors, "description 必须是字符串")
+
+    # workers（调用参数覆盖 spec.workers）
+    workers_in = workers if workers is not None else spec.get("workers", DEFAULT_WORKERS)
+    if workers_in is None:
+        workers_in = DEFAULT_WORKERS
+    if not (isinstance(workers_in, int) and not isinstance(workers_in, bool) and 1 <= workers_in <= MAX_WORKERS):
+        _err(errors, f"workers 必须是 1–{MAX_WORKERS} 的整数")
+        workers_in = DEFAULT_WORKERS
+
+    if "on_error" in spec and spec["on_error"] is not None:
+        on_error = spec["on_error"]
+    else:
+        on_error = DEFAULT_ON_ERROR
+    if on_error not in ON_ERROR_MODES:
+        _err(errors, "on_error 只能是 continue 或 stop")
+        on_error = DEFAULT_ON_ERROR
+
+    compact = spec.get("compact", True)
+    if not isinstance(compact, bool):
+        _err(errors, "compact 必须是布尔值")
+        compact = True
+
+    max_seconds = spec.get("max_seconds", DEFAULT_MAX_SECONDS)
+    if max_seconds is None:
+        max_seconds = DEFAULT_MAX_SECONDS
+    if not _is_number(max_seconds) or float(max_seconds) <= 0 or float(max_seconds) > MAX_SECONDS_LIMIT:
+        _err(errors, f"max_seconds 必须为 (0, {int(MAX_SECONDS_LIMIT)}] 秒的数字")
+        max_seconds = DEFAULT_MAX_SECONDS
+    else:
+        max_seconds = float(max_seconds)
+
+    job_timeout = spec.get("job_timeout_seconds", DEFAULT_JOB_TIMEOUT)
+    if job_timeout is None:
+        job_timeout = DEFAULT_JOB_TIMEOUT
+    if not _is_number(job_timeout) or float(job_timeout) <= 0 or float(job_timeout) > MAX_JOB_TIMEOUT:
+        _err(errors, f"job_timeout_seconds 必须为 (0, {int(MAX_JOB_TIMEOUT)}] 秒的数字")
+        job_timeout = DEFAULT_JOB_TIMEOUT
+    else:
+        job_timeout = float(job_timeout)
+
+    max_steps = spec.get("max_steps", batch.MAX_STEPS)
+    if max_steps is None:
+        max_steps = batch.MAX_STEPS
+    if not (isinstance(max_steps, int) and not isinstance(max_steps, bool)
+            and 1 <= max_steps <= batch.MAX_STEPS):
+        _err(errors, f"max_steps 必须是 1–{batch.MAX_STEPS} 的整数")
+        max_steps = batch.MAX_STEPS
+
+    engine = spec.get("engine")
+    if engine is not None:
+        if not isinstance(engine, str) or engine.strip().lower() not in ALLOWED_ENGINES:
+            _err(errors, f"engine 只能是 {' / '.join(ALLOWED_ENGINES)} 或省略")
+            engine = None
+        else:
+            engine = engine.strip().lower()
+
+    headless = spec.get("headless", True)
+    if headless is None:
+        headless = True
+    if not isinstance(headless, bool):
+        _err(errors, "headless 必须是布尔值")
+        headless = True
+
+    # jobs
+    jobs_in = spec.get("jobs")
+    jobs_out: list[dict] = []
+    if not isinstance(jobs_in, list) or not jobs_in:
+        _err(errors, "jobs 必须是非空数组")
+        jobs_in = []
+    elif len(jobs_in) > MAX_JOBS:
+        _err(errors, f"jobs 数量 {len(jobs_in)} 超过上限 {MAX_JOBS}")
+        jobs_in = jobs_in[:MAX_JOBS]
+    seen_ids: set[str] = set()
+    for i, raw_job in enumerate(jobs_in):
+        if isinstance(raw_job, str):
+            raw_job = {"url": raw_job}
+        if not isinstance(raw_job, dict):
+            _err(errors, f"jobs[{i}] 必须是对象或 URL 字符串")
+            continue
+        unknown = sorted(str(k)[:30] for k in raw_job if k not in JOB_KEYS)
+        if unknown:
+            _err(errors, f"jobs[{i}] 含未知字段: {', '.join(unknown)}")
+        jid = raw_job.get("id")
+        if jid is None:
+            jid = f"job-{i + 1}"
+        elif not isinstance(jid, str) or not _clean_label(jid, MAX_ID_LEN):
+            _err(errors, f"jobs[{i}].id 必须是非空字符串（≤{MAX_ID_LEN} 字符）")
+            jid = f"job-{i + 1}"
+        else:
+            jid = _clean_label(jid, MAX_ID_LEN)
+        if jid in seen_ids:
+            _err(errors, f"jobs[{i}].id 重复: {jid[:MAX_ID_LEN]}")
+        seen_ids.add(jid)
+
+        url = raw_job.get("url")
+        if url is not None:
+            if not isinstance(url, str) or not url.strip():
+                _err(errors, f"jobs[{i}].url 必须是非空字符串")
+                url = None
+            else:
+                try:
+                    url = validate_navigation_url(url.strip(), allow_local_file=False)
+                except Exception as e:  # noqa: BLE001
+                    _err(errors, f"jobs[{i}].url 不合法: {str(e)[:160]}")
+                    url = None
+
+        jvars_in = raw_job.get("vars")
+        jvars: dict = {}
+        if jvars_in is not None:
+            if not isinstance(jvars_in, dict):
+                _err(errors, f"jobs[{i}].vars 必须是对象")
+            else:
+                if len(jvars_in) > batch.MAX_VARS:
+                    _err(errors, f"jobs[{i}].vars 变量数超过 {batch.MAX_VARS}")
+                for k, v in jvars_in.items():
+                    if not _valid_var_name(k):
+                        _err(errors, f"jobs[{i}].vars 变量名不合法（仅字母/数字/下划线，首字符非数字）")
+                        continue
+                    if k in RESERVED_VARS:
+                        _err(errors, f"jobs[{i}].vars 不能覆盖保留变量 {k}（{', '.join(RESERVED_VARS)}）")
+                        continue
+                    try:
+                        json.dumps(v, ensure_ascii=False, allow_nan=False)
+                    except Exception:
+                        _err(errors, f"jobs[{i}].vars.{k} 必须是 JSON 可序列化值")
+                        continue
+                    jvars[k] = copy.deepcopy(v)
+
+        job_out: dict[str, Any] = {"index": i, "id": jid, "vars": jvars}
+        if url is not None:
+            job_out["url"] = url
+        jobs_out.append(job_out)
+
+    # steps：用 batch.validate_spec 做同一套白名单/结构校验
+    steps_in = spec.get("steps")
+    actions: list[str] = []
+    static_actions = 0
+    if not isinstance(steps_in, list) or not steps_in:
+        _err(errors, "steps 必须是非空数组")
+        steps_in = []
+    else:
+        sample_vars = job_vars(jobs_out[0]) if jobs_out else {}
+        template = {
+            "version": 1,
+            "mode": batch.MODE_SCRIPT,
+            "name": name or "pipeline-validate",
+            "profile": "pipeline-validate",
+            "on_error": "stop",
+            "compact": bool(compact),
+            "max_seconds": job_timeout,
+            "max_steps": max_steps,
+            "vars": sample_vars,
+            "steps": steps_in,
+        }
+        bv = batch.validate_spec(template, profile="pipeline-validate", mode=batch.MODE_SCRIPT,
+                                 compact=bool(compact), on_error="stop", max_seconds=job_timeout,
+                                 max_steps=max_steps)
+        if not bv.get("ok"):
+            for e in bv.get("errors") or []:
+                _err(errors, f"steps: {e}")
+        else:
+            plan0 = bv.get("plan") or {}
+            actions = [str(a) for a in (plan0.get("actions") or []) if isinstance(a, str)]
+            static_actions = int(plan0.get("static_actions") or len(actions))
+            bad_lifecycle = sorted({a for a in actions if a in ("open", "close")})
+            if bad_lifecycle:
+                _err(errors, f"steps 不能包含 {', '.join(bad_lifecycle)}（worker 生命周期由 pipeline 管理）")
+
+    if errors:
+        return {"ok": False, "errors": errors[:MAX_ERRORS], "spec": None, "plan": None}
+
+    job_count = len(jobs_out)
+    effective_workers = min(workers_in, max(1, job_count))
+    norm = {
+        "version": SCHEMA_VERSION,
+        "mode": MODE_PIPELINE,
+        "name": name,
+        "workers": effective_workers,
+        "workers_requested": workers_in,
+        "jobs": jobs_out,
+        "steps": copy.deepcopy(steps_in),
+        "on_error": on_error,
+        "compact": bool(compact),
+        "max_seconds": float(max_seconds),
+        "job_timeout_seconds": float(job_timeout),
+        "max_steps": int(max_steps),
+        "engine": engine,
+        "headless": bool(headless),
+    }
+    plan = {
+        "ok": True,
+        "valid": True,
+        "dry_run": True,
+        "mode": MODE_PIPELINE,
+        "name": name,
+        "workers": effective_workers,
+        "workers_requested": workers_in,
+        "jobs": job_count,
+        "max_seconds": float(max_seconds),
+        "job_timeout_seconds": float(job_timeout),
+        "max_steps": int(max_steps),
+        "on_error": on_error,
+        "compact": bool(compact),
+        "engine": engine,
+        "headless": bool(headless),
+        "static_actions": static_actions,
+        "actions": actions,
+        "batching": {
+            "worker_profiles": "ephemeral",
+            "jobs_per_worker_ceiling": int(math.ceil(job_count / effective_workers)) if effective_workers else 0,
+        },
+        "note": ("dry-run 只校验结构；未打开浏览器，也不包含 job URL、变量值或步骤参数值 / "
+                 "validation only, no browser opened, no job URLs/vars/params echoed."),
+    }
+    return {"ok": True, "errors": [], "spec": norm, "plan": plan}
+
+
+def http_timeout(spec: Any = None, max_seconds: Any = None) -> float:
+    """给 HTTP 客户端/daemon 路由计算等待整条流水线的超时（始终留有缓冲）。"""
+    ms = max_seconds
+    if ms is None and isinstance(spec, dict):
+        ms = spec.get("max_seconds")
+    if ms is None:
+        ms = DEFAULT_MAX_SECONDS
+    try:
+        ms_f = float(ms)
+        if ms_f <= 0 or ms_f > MAX_SECONDS_LIMIT:
+            ms_f = DEFAULT_MAX_SECONDS
+    except Exception:
+        ms_f = DEFAULT_MAX_SECONDS
+    return max(300.0, min(MAX_SECONDS_LIMIT + 120.0, ms_f + 90.0))
+
+
+def _job_entry(job: dict, worker: int, res: Any, duration_ms: float) -> dict:
+    if not isinstance(res, dict):
+        res = {"ok": bool(res)}
+    ok = bool(res.get("ok"))
+    entry: dict[str, Any] = {
+        "index": job["index"],
+        "id": job["id"],
+        "ok": ok,
+        "ran": True,
+        "code": res.get("code") or ("OK" if ok else "JOB_FAILED"),
+        "status": res.get("status") or ("completed" if ok else "failed"),
+        "worker": worker,
+        "duration_ms": round(float(duration_ms), 1),
+    }
+    if job.get("url") is not None:
+        entry["url"] = job["url"]
+    for k in ("executed", "succeeded", "failed", "skipped"):
+        if res.get(k) is not None:
+            entry[k] = res[k]
+    steps = res.get("steps")
+    if isinstance(steps, list):
+        entry["steps"] = steps
+    for k in ("error", "hint", "next_action", "confirmation", "stopped_at",
+              "diagnostics", "failure_class"):
+        if res.get(k) is not None:
+            entry[k] = res[k]
+    return entry
+
+
+def _not_run_entry(job: dict, code: str, reason: str) -> dict:
+    entry = {
+        "index": job["index"],
+        "id": job["id"],
+        "ok": False,
+        "ran": False,
+        "code": code,
+        "status": "skipped",
+        "reason": reason,
+        "duration_ms": 0.0,
+        "steps": [],
+    }
+    if job.get("url") is not None:
+        entry["url"] = job["url"]
+    return entry
+
+
+async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
+              run_job: Callable[[int, str, dict], Awaitable[dict]],
+              close_worker: Callable[[int, str], Awaitable[Any]],
+              clock: Callable[[], float] | None = None) -> dict:
+    """在隔离 worker 上并发执行归一化后的 pipeline 规格。
+
+    依赖注入（由 daemon 提供真实实现，单测提供假实现）：
+    - ``open_worker(worker_index) -> {"ok": bool, "profile": str, ...}``
+    - ``run_job(worker_index, profile, job) -> batch 结果对象``
+    - ``close_worker(worker_index, profile) -> Any``（必须可重复调用/失败不阻断回收）
+    """
+    clock = clock or time.monotonic
+    t0 = clock()
+    jobs: list[dict] = list(norm["jobs"])
+    n = len(jobs)
+    n_workers = min(int(norm["workers"]), max(1, n))
+    max_seconds = float(norm["max_seconds"])
+    job_timeout = float(norm["job_timeout_seconds"])
+    on_error = norm["on_error"]
+    deadline = t0 + max_seconds
+    queue: deque[int] = deque(range(n))
+    results: list[dict | None] = [None] * n
+    reports: dict[int, dict] = {}
+    stop_requested = False
+    timed_out = False
+
+    async def _worker(idx: int) -> None:
+        nonlocal stop_requested
+        report: dict[str, Any] = {"worker": idx, "ok": False, "jobs": 0}
+        reports[idx] = report
+        try:
+            opened = await open_worker(idx)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            opened = {"ok": False, "code": "WORKER_OPEN_FAILED", "error": f"{type(e).__name__}: {e}"}
+        if not isinstance(opened, dict):
+            opened = {"ok": bool(opened)}
+        if not opened.get("ok"):
+            report["code"] = opened.get("code") or "WORKER_OPEN_FAILED"
+            if opened.get("error"):
+                report["error"] = str(opened.get("error"))[:300]
+            return
+        profile = str(opened.get("profile") or "")
+        report["ok"] = True
+        report["closed"] = False
+        try:
+            while True:
+                if stop_requested or clock() >= deadline:
+                    break
+                if not queue:
+                    break
+                job_i = queue.popleft()
+                job = jobs[job_i]
+                jt0 = clock()
+                remaining = max(0.001, deadline - jt0)
+                timeout = min(job_timeout, remaining)
+                try:
+                    res = await asyncio.wait_for(run_job(idx, profile, job), timeout=timeout)
+                except asyncio.TimeoutError:
+                    res = {"ok": False, "code": "JOB_TIMEOUT", "status": "failed",
+                           "error": f"job 超出预算 {timeout:.1f}s"}
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "code": "JOB_FAILED", "status": "failed",
+                           "error": f"{type(e).__name__}: {e}"[:300]}
+                dur_ms = max(0.0, (clock() - jt0) * 1000.0)
+                entry = _job_entry(job, idx, res, dur_ms)
+                results[job_i] = entry
+                report["jobs"] = int(report.get("jobs") or 0) + 1
+                if not entry["ok"] and on_error == "stop":
+                    stop_requested = True
+                    break
+        finally:
+            try:
+                await close_worker(idx, profile)
+                report["closed"] = True
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                report["close_error"] = f"{type(e).__name__}: {e}"[:200]
+
+    if n and n_workers:
+        tasks = [asyncio.create_task(_worker(i)) for i in range(n_workers)]
+        # 正常路径由 worker 内部的 deadline 收口；外层超时是最后一道保险（防 open/close 卡死）。
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True),
+                                   timeout=max_seconds + 2.0)
+        except asyncio.TimeoutError:
+            timed_out = True
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    wall_ms = max(0.0, (clock() - t0) * 1000.0)
+    opened_workers = [r for r in reports.values() if r.get("ok")]
+    all_failed = len(opened_workers) == 0
+    overall_expired = timed_out or (clock() >= deadline)
+
+    # 为没有执行的 job 填充明确原因（保持输入顺序）
+    for i, job in enumerate(jobs):
+        if results[i] is not None:
+            continue
+        if all_failed:
+            results[i] = _not_run_entry(job, "PIPELINE_WORKER_OPEN_FAILED", "no_worker_opened")
+        elif overall_expired:
+            results[i] = _not_run_entry(job, "PIPELINE_TIMEOUT", "deadline_exceeded")
+        elif stop_requested:
+            results[i] = _not_run_entry(job, "PIPELINE_STOPPED_ON_ERROR", "stopped_on_error")
+        else:
+            results[i] = _not_run_entry(job, "PIPELINE_NOT_RUN", "not_scheduled")
+
+    final_results = [r for r in results if r is not None]
+    ran = [r for r in final_results if r.get("ran")]
+    succeeded = sum(1 for r in ran if r.get("ok"))
+    failed = sum(1 for r in ran if not r.get("ok"))
+    unprocessed = n - len(ran)
+
+    steps_all: list[dict] = []
+    for r in ran:
+        for st in r.get("steps") or []:
+            if isinstance(st, dict):
+                steps_all.append(st)
+    steps_executed = sum(1 for st in steps_all if not st.get("skipped"))
+    steps_skipped = sum(1 for st in steps_all if st.get("skipped"))
+    observations = sum(1 for st in steps_all if st.get("action") in OBSERVATION_ACTIONS
+                       and not st.get("skipped"))
+
+    if unprocessed:
+        if all_failed:
+            status, code, ok = "failed", "PIPELINE_WORKER_OPEN_FAILED", False
+        elif overall_expired:
+            status, code, ok = "timeout", "PIPELINE_TIMEOUT", False
+        elif stop_requested:
+            status, code, ok = "stopped", "PIPELINE_STOPPED_ON_ERROR", False
+        else:
+            status, code, ok = "failed", "PIPELINE_INCOMPLETE", False
+    elif failed == 0:
+        status, code, ok = "completed", "OK", True
+    elif succeeded:
+        status, code, ok = "partial", "PIPELINE_PARTIAL_FAILURE", False
+    else:
+        status, code, ok = "failed", "PIPELINE_FAILED", False
+
+    sum_job_ms = sum(float(r.get("duration_ms") or 0) for r in ran)
+    avg_concurrency = round(sum_job_ms / wall_ms, 2) if wall_ms > 0 and ran else 0.0
+    worker_reports = []
+    for idx in sorted(reports):
+        rep = reports[idx]
+        item = {"worker": idx, "ok": bool(rep.get("ok")), "jobs": int(rep.get("jobs") or 0),
+                "closed": bool(rep.get("closed"))}
+        for k in ("code", "error", "close_error"):
+            if rep.get(k) is not None:
+                item[k] = rep[k]
+        worker_reports.append(item)
+
+    out: dict[str, Any] = {
+        "ok": ok,
+        "code": code,
+        "status": status,
+        "mode": MODE_PIPELINE,
+        "dry_run": False,
+        "name": norm.get("name"),
+        "workers": n_workers,
+        "workers_requested": int(norm.get("workers_requested") or n_workers),
+        "workers_opened": len(opened_workers),
+        "jobs": n,
+        "processed": len(ran),
+        "succeeded": succeeded,
+        "failed": failed,
+        "unprocessed": unprocessed,
+        "max_seconds": max_seconds,
+        "job_timeout_seconds": job_timeout,
+        "on_error": on_error,
+        "roundtrips": 1,
+        "duration_ms": round(wall_ms, 1),
+        "steps_executed": steps_executed,
+        "observations": observations,
+        "metrics": {
+            "roundtrips": 1,
+            "wall_ms": round(wall_ms, 1),
+            "sum_job_ms": round(sum_job_ms, 1),
+            "avg_concurrency": avg_concurrency,
+            "steps_executed": steps_executed,
+            "steps_skipped": steps_skipped,
+            "observations": observations,
+        },
+        "workers_detail": worker_reports,
+        "results": final_results,
+    }
+    if norm.get("name"):
+        out["name"] = norm["name"]
+    if all_failed:
+        out["error"] = "所有 pipeline worker 打开失败"
+        out["hint"] = "先 bk doctor 检查引擎/浏览器；或降低 workers，必要时在规格中显式设置 engine 与 headless。"
+    elif status == "timeout":
+        out["error"] = f"pipeline 超出总预算 {max_seconds:.1f}s，未执行 job 已标记为未处理"
+        out["hint"] = "提高 max_seconds 或 workers，或缩小单 job 的步骤/等待时间后重试未处理 job。"
+    elif status == "stopped":
+        out["hint"] = "on_error=stop：首个 job 失败后已停止派发新 job；修复失败原因后重试未处理 job。"
+    elif status == "partial":
+        out["hint"] = "部分 job 失败（on_error=continue 已继续执行）；查看 results[] 中 failed job 的 code/hint。"
+    elif status == "failed":
+        out["hint"] = "所有已执行 job 均失败；查看 results[] 中首个错误与步骤回执。"
+    return out

@@ -27,8 +27,8 @@
 - **机器的内核，稳定的执行力** — 常驻本地 daemon 管理会话，CLI / MCP / 本地 REST 共用同一套浏览器能力；动作、结果、错误全部结构化，适合接入 Agent、脚本与流水线，而不是靠人盯着截图点鼠标。  
   *Machine-grade core: a persistent local daemon, structured JSON receipts and one execution surface across CLI, MCP and local REST.*
 
-- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用，少起进程、少绕路。  
-  *Shortest path: observe once, act on a stable ref, and collapse repeated steps into batch or crawl calls.*
+- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用；**`bk route` 把每一次成功交互炼成磁盘上的参数化路线，用成本感知 UCB 在线选出「成功且更短」的那条路**，重复任务不再把 Skill 塞满上下文；`bk crawl --workers 2..8` 复用隔离 worker 并行流水线。
+  *Shortest path: observe once, act on a stable ref, collapse repeated steps into batch/crawl calls, and learn reusable routes on disk with cost-aware UCB — no context-window stuffing; parallel workers for scale.*
 
 - **不绕路，也不假装成功** — 回执尊重事实：失效 ref 返回 `STALE_HANDLE`，加载失败页返回 `PAGE_LOAD_ERROR`，错误附 `code / hint / next_action` 和本机诊断包，让 Agent 立即修正，而不是在无效循环里打转。  
   *No detours, no false greens: explicit error codes, actionable next steps and local diagnostics instead of silent retries.*
@@ -118,6 +118,31 @@ bk data clean --dry-run
 需要全部 61 个工具时再显式设 `BK_MCP_TOOLS=full`（启动时固定，中途不要切换）。
 
 **DeepSeek Harness (DSH)**：DSH 可直接用内置 MCP 客户端接入 `bk mcp`，也可安装 [`adapters/dsh-browserkit`](adapters/dsh-browserkit)（TypeScript Cordis 插件，只注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon、不自动启停 daemon、每次请求重读 token）。反过来，[`adapters/dsh-host`](adapters/dsh-host) 是一个无界面 DSH 兼容宿主原型：直接复用官方 Cordis/DSH 运行时加载热门 DSH 插件工具（已实测 4 个工具型插件可加载并执行），适合做“半个 DSH”；第三方插件是可执行 Node 代码，默认不自动发现、不做沙箱，运行前请读安全边界。三条路径的配置、错误码、兼容矩阵与验证记录见 [`docs/DSH.md`](docs/DSH.md)。
+
+### Route memory & online shortest-path learning (MVP) / 路线记忆与在线最短路径学习
+
+把「每次真实交互」变成「下一次更短的路」：
+
+```bash
+# 首次：显式探索一次，独立校验通过后自动固化路线（不通过不写入路线库）
+bk route run --intent pricecrawl --url https://shop.example/p/1 \
+  --steps-file steps.json --verify '{"require_ok":true,"text_contains":["价格"],"min_text_chars":20}'
+
+# 后续：同 intent + 匹配 host 的 URL 直接复用；按成本感知 UCB 自动选择，失败自动降权
+bk route run --intent pricecrawl --url https://shop.example/p/2 --var sku=A1
+
+# 只解释选路与 UCB 分数，不启动浏览器
+bk route explain --intent pricecrawl --url https://shop.example/p/2
+bk route list
+bk route show pricecrawl@shop.example
+```
+
+- **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘。
+- **独立校验**：`verify` 支持 `require_ok / text_contains / text_regex / min_text_chars / url_contains / title_contains` 等；不盲信 `ok:true`。
+- **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版。
+- **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、边界、MVP 限制见 [`docs/ROUTE.md`](docs/ROUTE.md)。
+
+**并行流水线（Geodesic Pipeline）**：`bk pipeline run pipeline.json`，或 `bk crawl <urls> --workers 2..8` 用多个隔离临时 profile worker 在一次 daemon 请求内并发抓取；`bk pipeline validate` 只校验不执行。`--workers 1` 保持原串行路径。
 
 **常见报错速查**：
 
@@ -357,6 +382,8 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Local policy telemetry / 本地策略遥测 (v1.17)** `telemetry` (`status / on / off / report [--days N] / clear --yes`)；默认关闭、纯本地、不联网、不上传仓库
 - **Lightpanda external fetch / 外部只读抓取 (v1.19)** `bk fetch <url> --engine lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]`；MCP `browser_fetch`；默认 `--engine http` 保持不变；不打包/不自动下载；`external_engines` 见 `bk engine health`
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
+- **Geodesic Pipeline / 并行流水线 (MVP)** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）
+- **Geodesic Route Memory / 路线记忆 (MVP)** `route` (`run / list / show / explain / remove / reset`)；探索成功自动固化，成本感知 UCB 在线选最短路线；见 [`docs/ROUTE.md`](docs/ROUTE.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
@@ -426,7 +453,7 @@ plugins/         builtin plugin examples / 内置插件示例 (action-audit hook
 marketplace/     curated community index, schema, submission guide / 社区市场索引与投稿规范
 site_rules/      builtin declarative site adaptation pack, schema, README, CONTRIBUTING / 内置声明式站点规则包与投稿规范
 proxyd/          bundled proxy-pool daemon / 代理池服务 (sticky rotation, :8766)
-docs/            SKILL.md, REQUIREMENTS.md, RELEASE.md, ECOSYSTEM.md, ARCHITECTURE.md, HEALTH_SAFETY.md, PLUGINS.md, MODES.md, INJECTION.md, reference.md, resilience-playbook.md, media/
+docs/            SKILL.md, REQUIREMENTS.md, RELEASE.md, ECOSYSTEM.md, ARCHITECTURE.md, HEALTH_SAFETY.md, PLUGINS.md, MODES.md, INJECTION.md, ROUTE.md, reference.md, resilience-playbook.md, media/
 tests/           unit/ offline tests / 离线单测; smoke_test.py, agent_protocol_regression.py (browser needed / 需浏览器)
 tools/           bootstrap_fpgen.py, fix_fpgen_model.py
 scripts/         bk.cmd / bk.ps1 / bk.sh launchers, build_lite.py, release.py (v1.20), smoke_bundle.py (v1.20), install.sh

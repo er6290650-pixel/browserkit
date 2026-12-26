@@ -7,6 +7,7 @@
   POST /close             关闭会话 {profile}
   POST /action            执行动作 {profile, action, ...params}
   POST /batch             批量/声明式脚本工作流 {profile?, mode?, spec|steps, ...}（v1.18）
+  POST /pipeline          Geodesic 并行流水线 {spec: {...}}（多隔离 worker，一次请求完成多 job）
   POST /shutdown          关闭守护进程（会先关闭所有浏览器）
 
 1.1.0：单实例保护（端口已有同服务则直接退出）、打开/关闭串行锁、会话存活检测（崩溃/被关返回 SESSION_DEAD）、
@@ -33,7 +34,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, batch, diagnostics, engine_health, ephemeral, journal, modes, paths,  # noqa: E402
-                        plugins, privacy, privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
+                        pipeline, plugins, privacy, privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit import config as bk_config  # noqa: E402
@@ -1346,6 +1347,141 @@ def _batch_http_timeout(payload):
     return batch.http_timeout(max_seconds=ms)
 
 
+def _pipeline_http_timeout(payload):
+    ms = payload.get("max_seconds") if isinstance(payload, dict) else None
+    if ms is None and isinstance(payload, dict):
+        spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else payload
+        ms = spec.get("max_seconds") if isinstance(spec, dict) else None
+    return pipeline.http_timeout(max_seconds=ms)
+
+
+def _pipeline_profile_name(run_id, idx):
+    """为 pipeline worker 生成唯一的临时 profile 名（geo_<run>_<idx>，≤40 字符）。"""
+    existing = set(SESSIONS.keys()) | set(bk_config.profile_names()) | set(ephemeral.names())
+    for attempt in range(20):
+        token = run_id if attempt == 0 else secrets.token_hex(4)
+        cand = f"geo_{token}_{idx}"[:40]
+        if cand not in existing:
+            return cand
+    return f"geo_{secrets.token_hex(7)}_{idx}"[:40]
+
+
+async def _run_pipeline_job(profile, job, norm):
+    """在指定 worker profile 上执行一个 job：复用 batch 校验/执行/精简回执管线。"""
+    spec = pipeline.batch_spec_for_job(norm, job, profile)
+    v = batch.validate_spec(spec, profile=profile, mode=batch.MODE_SCRIPT,
+                            compact=norm.get("compact"), on_error="stop",
+                            max_seconds=norm.get("job_timeout_seconds"),
+                            max_steps=norm.get("max_steps"))
+    if not v.get("ok"):
+        return {"ok": False, "code": "BATCH_INVALID", "status": "failed",
+                "errors": v.get("errors") or []}
+    return await batch.run(_execute_batch_step, v["spec"])
+
+
+async def handle_pipeline(payload):
+    """Geodesic 并行流水线入口：校验 → 隔离 worker 并发执行多个 job → 结构化汇总。"""
+    t0 = time.time()
+    payload = payload if isinstance(payload, dict) else {}
+    raw = payload.get("spec")
+    if raw is None and isinstance(payload.get("jobs"), list):
+        raw = {k: v for k, v in payload.items() if k != "dry_run"}
+        workers_override = None
+    else:
+        workers_override = payload.get("workers")
+    dry_run = bool(payload.get("dry_run"))
+    res = None
+    norm = None
+    worker_profiles: list[str] = []
+    try:
+        ev = pipeline.validate_spec(raw, workers=workers_override)
+        if not ev.get("ok"):
+            res = {
+                "ok": False, "code": "PIPELINE_INVALID", "mode": pipeline.MODE_PIPELINE,
+                "errors": ev.get("errors") or [], "dry_run": dry_run,
+                "hint": "修正 jobs/steps/workers 后重试；bk pipeline validate <file> 只校验不打开浏览器。",
+            }
+            return res
+        norm = ev["spec"]
+        if dry_run:
+            res = dict(ev["plan"])
+            res["dry_run"] = True
+            res["ok"] = True
+            return res
+
+        run_id = secrets.token_hex(4)
+        worker_profiles = [_pipeline_profile_name(run_id, i) for i in range(norm["workers"])]
+
+        async def _open_worker(idx):
+            name = worker_profiles[idx]
+            open_payload = {"profile": name, "ephemeral": True,
+                            "headless": bool(norm.get("headless", True))}
+            if norm.get("engine"):
+                open_payload["engine"] = norm["engine"]
+            opened = await handle_open(open_payload)
+            if not isinstance(opened, dict):
+                return {"ok": bool(opened), "profile": name}
+            if opened.get("ok"):
+                return {"ok": True, "profile": opened.get("profile") or name}
+            return {"ok": False, "code": opened.get("code") or "WORKER_OPEN_FAILED",
+                    "error": opened.get("error") or ""}
+
+        async def _close_worker(idx, profile):
+            try:
+                await handle_close({"profile": profile, "force": True, "reason": "pipeline"})
+            except Exception:  # noqa: BLE001
+                pass
+
+        res = await pipeline.run(
+            norm,
+            open_worker=_open_worker,
+            run_job=lambda idx, profile, job: _run_pipeline_job(profile, job, norm),
+            close_worker=_close_worker,
+        )
+        res["engine"] = norm.get("engine")
+        res["headless"] = norm.get("headless")
+        return res
+    finally:
+        # 兜底回收：正常路径已在 worker 退出时关闭；这里处理取消/打开中断/异常等残留。
+        for name in worker_profiles:
+            try:
+                if name in SESSIONS:
+                    await handle_close({"profile": name, "force": True, "reason": "pipeline_cleanup"})
+                elif ephemeral.is_ephemeral(name):
+                    _cleanup_ephemeral(name)
+            except Exception:  # noqa: BLE001
+                pass
+        dur = (time.time() - t0) * 1000
+        if (isinstance(res, dict) and not dry_run and not res.get("dry_run")
+                and res.get("code") != "PIPELINE_INVALID"):
+            try:
+                journal.record_event(
+                    "pipeline", action="pipeline_run", profile="pipeline",
+                    ok=bool(res.get("ok")), code=res.get("code"), status=res.get("status"),
+                    workers=int(res.get("workers") or 0),
+                    workers_opened=int(res.get("workers_opened") or 0),
+                    jobs_total=int(res.get("jobs") or 0),
+                    processed=int(res.get("processed") or 0),
+                    succeeded=int(res.get("succeeded") or 0),
+                    failed=int(res.get("failed") or 0),
+                    unprocessed=int(res.get("unprocessed") or 0),
+                    steps_executed=int(res.get("steps_executed") or 0),
+                    roundtrips=1, duration_ms=round(dur, 1),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                telemetry.observe_action(
+                    "pipeline", "pipeline_run",
+                    {"workers": int(res.get("workers") or 0), "jobs": int(res.get("jobs") or 0)},
+                    res, dur, session=None, kind="action",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        elif isinstance(res, dict) and dry_run:
+            res["dry_run"] = True
+
+
 class _BodyTooLarge(Exception):
     pass
 
@@ -1504,6 +1640,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = self._run(handle_action(payload))
             elif self.path.startswith("/batch"):
                 res = self._run(handle_batch(payload), timeout=_batch_http_timeout(payload))
+            elif self.path.startswith("/pipeline"):
+                res = self._run(handle_pipeline(payload), timeout=_pipeline_http_timeout(payload))
             elif self.path.startswith("/v1/observe"):
                 res = self._run(handle_v1("observe", payload))
             elif self.path.startswith("/v1/candidates"):
@@ -1523,7 +1661,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND",
                                         "next_action": {"action": "health", "params": {}},
-                                        "hint": "检查请求路径：常用 /open /close /action /batch /v1/observe /v1/act /v1/state"})
+                                        "hint": "检查请求路径：常用 /open /close /action /batch /pipeline /v1/observe /v1/act /v1/state"})
             res = enrich_failure(res, context=self.path.split("?", 1)[0])
             self._send(200, res)
         except Exception as e:  # noqa: BLE001

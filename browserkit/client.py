@@ -192,12 +192,14 @@ def api_action(profile="default", action="snapshot", **params):
     return _http("POST", "/action", payload)
 
 
-def api_batch(spec, profile=None, mode="batch", compact=None, on_error=None,
+def api_batch(spec, profile=None, mode=None, compact=None, on_error=None,
               max_seconds=None, max_steps=None, dry_run=False, timeout=None):
     """v1.18 批量/声明式脚本工作流：一次 POST /batch 执行多个既有动作。"""
     from . import batch as _batch
     ensure_daemon()
-    payload = {"spec": spec, "mode": mode or "batch"}
+    # 关键：未显式指定 mode 时优先采用 spec.mode，避免 script 流程被误当成 batch 校验拒绝。
+    chosen_mode = mode or (spec.get("mode") if isinstance(spec, dict) else None) or "batch"
+    payload = {"spec": spec, "mode": chosen_mode}
     if profile is not None:
         payload["profile"] = profile
     if compact is not None:
@@ -213,6 +215,20 @@ def api_batch(spec, profile=None, mode="batch", compact=None, on_error=None,
     if timeout is None:
         timeout = _batch.http_timeout(spec if isinstance(spec, dict) else None, max_seconds=max_seconds)
     return _http("POST", "/batch", payload, timeout=timeout)
+
+
+def api_pipeline(spec, workers=None, dry_run=False, timeout=None):
+    """Geodesic 并行流水线：一次 POST /pipeline 在多个隔离 worker 上并发执行 jobs。"""
+    from . import pipeline as _pipeline
+    ensure_daemon()
+    payload = {"spec": spec}
+    if workers is not None:
+        payload["workers"] = workers
+    if dry_run:
+        payload["dry_run"] = True
+    if timeout is None:
+        timeout = _pipeline.http_timeout(spec if isinstance(spec, dict) else None)
+    return _http("POST", "/pipeline", payload, timeout=timeout)
 
 
 def api_shutdown():
