@@ -865,8 +865,17 @@ def _validate_index(idx) -> tuple[bool, list[str], list[dict]]:
                 errors.append(f"packs[{i}].version invalid")
             if not isinstance(p.get("path"), str) or not p.get("path"):
                 errors.append(f"packs[{i}].path missing")
-            elif ".." in Path(p["path"]).parts or str(p["path"]).startswith(("/", "\\")):
-                errors.append(f"packs[{i}].path must be relative without '..'")
+            else:
+                rel = str(p["path"])
+                bad_rel = (
+                    not rel.strip()
+                    or "\\" in rel
+                    or rel.startswith("/")
+                    or bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", rel))
+                    or any(part == ".." for part in rel.split("/"))
+                )
+                if bad_rel:
+                    errors.append(f"packs[{i}].path must be a relative path without '..', drive or scheme")
             if p.get("sha256") is not None and (not isinstance(p["sha256"], str) or not re.fullmatch(r"[0-9a-fA-F]{64}", p["sha256"])):
                 errors.append(f"packs[{i}].sha256 must be a 64-char hex digest")
             packs.append(p)
@@ -914,9 +923,11 @@ def validate_pack(pack, expected_id: str | None = None) -> dict:
 
 def _fetch_pack(feed_source: str, meta: dict, timeout: float) -> tuple[dict | None, str | None, list[str]]:
     warnings: list[str] = []
-    resolved = C.resolve_relative(feed_source, str(meta["path"]))
+    remote = C.is_remote_source(feed_source)
     try:
-        data, _ = C.fetch_bytes(resolved, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES)
+        resolved = C.resolve_relative(feed_source, str(meta["path"]), allow_local=not remote)
+        data, _ = C.fetch_bytes(resolved, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES,
+                                allow_local=not remote)
     except C.EcoFetchError as e:
         return None, f"fetch pack failed: {e}", warnings
     digest = C.sha256_bytes(data)
@@ -942,7 +953,7 @@ def _sync_one_feed(source: str, yes: bool, enable: bool, force: bool, timeout: f
                 "error": "拉取远程 feed 需要显式 --yes（先确认来源可信）",
                 "hint": "bk eco sync --yes 或 bk eco sync --feed <url> --yes"}
     try:
-        idx = C.fetch_json(source, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES)
+        idx = C.fetch_json(source, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES, allow_local=not remote)
     except C.EcoFetchError as e:
         res["errors"].append(f"index fetch failed: {e}")
         return res
@@ -1125,7 +1136,7 @@ def pack_import(source: str, yes: bool = False, enable: bool = False, force: boo
         return {"ok": False, "code": "CONFIRM_REQUIRED", "error": "导入远程 pack 需要显式 --yes",
                 "hint": f"bk eco import {src} --yes [--enable]"}
     try:
-        data, _ = C.fetch_bytes(src, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES)
+        data, _ = C.fetch_bytes(src, timeout=timeout, max_bytes=C.MAX_FETCH_BYTES, allow_local=not remote)
     except C.EcoFetchError as e:
         return {"ok": False, "code": "PACK_FETCH_FAILED", "error": str(e)}
     digest = C.sha256_bytes(data)

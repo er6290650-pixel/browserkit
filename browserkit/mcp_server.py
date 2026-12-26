@@ -135,14 +135,14 @@ TOOLS = [
      "description": "导出 Cookie：format=netscape 生成 cookies.txt（curl/yt-dlp 可用）；format=header 生成 Cookie 请求头字符串。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "path": S, "format": {"type": "string", "enum": ["netscape", "header"]}}}},
     {"name": "browser_download",
-     "description": "下载工具统一入口（包装 agent gjb 下载引擎：yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/aria2）。mode=auto 按 URL 路由；video/media 视频；info 只看元信息；gallery 图库；xhs 小红书；stream m3u8/mpd；record 直播录制（阻塞）；file 直链/磁力；probe 本地文件格式探测（libmagic+puremagic+ffprobe：format/mime/streams/duration，传 url 或 urls 为文件路径）；sniff 嗅探已打开页面加载的资源（netlog+DOM+performance），候选带 id/label/format（mp4/mp3…）/origin/source_label，配 pick=N / candidate=id / download=true 直接下载（自动带 Referer，回执带 media_origin 标注）。传 profile：默认只用该 profile 的代理/日志标记，登录态复用默认关闭，需 use_cookies=true 才从已打开会话导出 cookies（需先 browser_open）。proxy 支持 auto/direct/label:渠道/id:节点/URL。",
+     "description": "下载工具统一入口（包装 agent gjb 下载引擎：yt-dlp/BBDown/lux/gallery-dl/xhs-downloader/N_m3u8DL-RE/streamlink/aria2）。mode=auto 按 URL 路由；video/media 视频；info 只看元信息；gallery 图库；xhs 小红书；stream m3u8/mpd；record 直播录制（阻塞）；file 直链/磁力；probe 本地文件格式探测（libmagic+puremagic+ffprobe：format/mime/streams/duration，传 url 或 urls 为文件路径）；sniff 嗅探已打开页面加载的资源（netlog+DOM+performance），候选带 id/label/format（mp4/mp3…）/origin/source_label，配 pick=N / candidate=id / download=true 直接下载（自动带 Referer，回执带 media_origin 标注）。传 profile：默认只用该 profile 的代理/日志标记，登录态复用默认关闭，需 use_cookies=true 才从已打开会话导出 cookies（需先 browser_open）。proxy 支持 auto/direct/label:渠道/id:节点/URL。out 默认必须位于 data/downloads 内；确需外部目录须显式 allow_outside=true。",
      "inputSchema": {"type": "object", "properties": {
          "mode": S, "url": S, "urls": {"type": "array", "items": S}, "profile": S,
          "cookies": S, "cookie": S, "no_cookies": B, "use_cookies": B, "proxy": S, "out": S, "format": S,
          "name": S, "quality": S, "headers": {"type": "array", "items": S}, "insecure": B,
          "engine": S, "backend": {"type": "string", "enum": ["tbx", "native"]},
          "kind": S, "all": B, "limit": I, "download": B, "pick": I, "candidate": S,
-         "dry_run": B, "timeout": {"type": "number"}}}},
+         "dry_run": B, "allow_outside": B, "timeout": {"type": "number"}}}},
     {"name": "browser_fetch",
      "description": "只读抓取（无需 open；v1.7.1/v1.19）：默认 Scrapling Fetcher（纯 HTTP curl_cffi 指纹，不执行 JS）；engine=lightpanda 使用外部 Lightpanda（执行 JS 后返回 HTML/DOM，无图形渲染；不随包分发、不自动下载，需本机自行安装并设 BK_LIGHTPANDA_BIN 或加入 PATH；仅支持 GET 只读，不支持请求体/自定义请求头/Cookie 登录态/截图/点击/验证码/反指纹；AGPL-3.0 外部进程，非沙箱）。支持 privacy 引用 <bk:...> 自动展开、queries 选择器提取、out 落盘、show_html 预览。",
      "inputSchema": {"type": "object", "properties": {
@@ -396,7 +396,8 @@ def call_tool(name, args):
                     cookies=args.get("cookies"), cookie=args.get("cookie"), no_cookies=bool(args.get("no_cookies")),
                     proxy=args.get("proxy"), out=args.get("out"), format=args.get("format"), name=args.get("name"),
                     quality=args.get("quality"), headers=args.get("headers"), insecure=bool(args.get("insecure")),
-                    engine=args.get("engine"), dry_run=bool(args.get("dry_run")), timeout=args.get("timeout"),
+                    engine=args.get("engine"), dry_run=bool(args.get("dry_run")),
+                    allow_outside=bool(args.get("allow_outside")), timeout=args.get("timeout"),
                     backend=args.get("backend"), **sn_common)
             return downloader.sniff(sn_profile, **sn_common)
         return downloader.run(mode, urls, profile=args.get("profile"), cookies=args.get("cookies"),
@@ -404,6 +405,7 @@ def call_tool(name, args):
                               format=args.get("format"), name=args.get("name"), quality=args.get("quality"),
                               headers=args.get("headers"), insecure=bool(args.get("insecure")),
                               engine=args.get("engine"), dry_run=bool(args.get("dry_run")),
+                              allow_outside=bool(args.get("allow_outside")),
                               timeout=args.get("timeout"), no_cookies=bool(args.get("no_cookies")),
                               use_cookies=bool(args.get("use_cookies")), backend=args.get("backend"))
     if name == "profile_list":

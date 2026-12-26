@@ -40,6 +40,10 @@ from . import config, paths, privacy_vault
 VIDEO_EXT = {".mp4", ".mkv", ".flv", ".ts", ".webm", ".mov", ".m4v", ".avi", ".wmv", ".m3u8"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+
+# v1.27：目录扫描/产物收集上限，避免 --out 指向大目录时全量 rglob 卡死
+MAX_SCAN_FILES = 5000
+MAX_ARTIFACT_FILES = 500
 DOC_EXT = {".md", ".html", ".htm", ".txt", ".json", ".jsonl", ".csv", ".xml", ".srt", ".ass"}
 
 PROGRESS_RE = re.compile(r"^\[download\]\s+\d|ETA|KiB / |MiB / |\d+% of |\[[=>\- ]{10,}\]")
@@ -480,32 +484,62 @@ def _kind_of(path) -> str:
     return "other"
 
 
+def _path_within(path: Path, root: Path) -> bool:
+    try:
+        p = os.path.normcase(os.path.realpath(str(path)))
+        r = os.path.normcase(os.path.realpath(str(root)))
+        return os.path.commonpath([p, r]) == r
+    except (OSError, ValueError):
+        return False
+
+
+def _iter_files_limited(root: Path, limit: int | None = None):
+    """有界遍历目录（按目录/文件名排序，达到上限即停），避免大目录长时间 IO。"""
+    if limit is None:
+        limit = MAX_SCAN_FILES
+    count = 0
+    if not root or not root.exists():
+        return
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            for name in filenames:
+                if count >= limit:
+                    return
+                p = Path(dirpath) / name
+                try:
+                    if p.is_file():
+                        yield p
+                        count += 1
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
 def _snapshot_dir(d: Path | None) -> dict:
     snap = {}
     if not d or not d.exists():
         return snap
-    try:
-        for p in d.rglob("*"):
-            if p.is_file():
-                try:
-                    st = p.stat()
-                    snap[str(p)] = (st.st_size, st.st_mtime_ns)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+    for p in _iter_files_limited(d):
+        try:
+            st = p.stat()
+            snap[str(p)] = (st.st_size, st.st_mtime_ns)
+        except Exception:
+            continue
     return snap
 
 
 def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[dict]:
-    """收集 out_dir 下本次新增/更新的文件（含 sha256，≤512MB）。"""
+    """收集 out_dir 下本次新增/更新的文件（含 sha256，≤512MB；有界扫描）。"""
     items = []
     if not out_dir or not out_dir.exists():
         return items
     before = before or {}
-    for p in sorted(out_dir.rglob("*")):
-        if not p.is_file():
-            continue
+    for p in _iter_files_limited(out_dir):
+        if len(items) >= MAX_ARTIFACT_FILES:
+            break
         try:
             st = p.stat()
         except Exception:
@@ -1470,7 +1504,8 @@ def sniff_download(profile: str = "default", *, kind: str | None = None, pick: i
                    out: str | None = None, format: str | None = None, name: str | None = None,
                    quality: str | None = None, headers=None, insecure: bool = False,
                    engine: str | None = None, dry_run: bool = False, timeout: float | None = None,
-                   no_cookies: bool = False, backend: str | None = None) -> dict:
+                   no_cookies: bool = False, backend: str | None = None,
+                   allow_outside: bool = False) -> dict:
     """先嗅探页面资源，再按 --candidate <id> / --pick N 选候选交给 downloader.run 下载（自动带 Referer）。"""
     prof = str(profile or "default")
     sn = sniff(prof, kind=kind, include_all=include_all, limit=limit)
@@ -1517,7 +1552,8 @@ def sniff_download(profile: str = "default", *, kind: str | None = None, pick: i
     dl = run(cand["mode"], [cand["url"]], profile=profile, cookies=cookies, cookie=cookie,
              proxy=proxy, out=out, format=format, name=nm, quality=quality,
              headers=hdrs or None, insecure=insecure, engine=engine, dry_run=dry_run,
-             timeout=timeout, no_cookies=no_cookies, backend=backend, use_cookies=use_cookies)
+             timeout=timeout, no_cookies=no_cookies, backend=backend, use_cookies=use_cookies,
+             allow_outside=allow_outside)
     res = dict(dl)
     res["sniff"] = {**brief, "candidates": cands[:10]}
     res["picked"] = cand
@@ -1535,7 +1571,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
         format: str | None = None, name: str | None = None, quality: str | None = None,
         headers: list | None = None, insecure: bool = False, engine: str | None = None,
         dry_run: bool = False, timeout: float | None = None, no_cookies: bool = False,
-        use_cookies: bool = False, backend: str | None = None) -> dict:
+        use_cookies: bool = False, backend: str | None = None, allow_outside: bool = False) -> dict:
     t0 = time.time()
     if isinstance(urls, str):
         urls = [urls]
@@ -1640,6 +1676,11 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
     out_dir = None
     if has_out:
         out_dir = Path(out).expanduser().resolve() if out else (paths.DOWNLOADS_DIR / "tool" / run_id)
+        if out and not allow_outside and not _path_within(out_dir, paths.DOWNLOADS_DIR):
+            return fail("OUTSIDE_DOWNLOADS_DIR",
+                        f"--out 必须位于下载目录内（{paths.DOWNLOADS_DIR}），实际: {out_dir}",
+                        "改用默认目录，或显式加 --allow-outside 允许写到下载目录之外",
+                        {"action": "download", "params": {"mode": cap_id, "allow_outside": True}})
         if not dry_run:
             try:
                 out_dir.mkdir(parents=True, exist_ok=True)

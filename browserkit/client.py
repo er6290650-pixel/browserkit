@@ -11,12 +11,24 @@ from . import __version__, paths
 
 PORT = int(os.environ.get("BK_PORT", "8765"))
 BASE = f"http://127.0.0.1:{PORT}"
+TOKEN_FILENAME = "daemon.token"
+
+
+def _read_token() -> str:
+    """每次请求读取当前 daemon token（daemon 重启后会换新 token）。"""
+    try:
+        return (paths.DATA_DIR / TOKEN_FILENAME).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
 
 
 def _http(method, path, payload=None, timeout=240):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    token = _read_token()
+    if token:
+        headers["X-BK-Token"] = token
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8")
@@ -25,7 +37,12 @@ def _http(method, path, payload=None, timeout=240):
             except Exception:
                 return {"ok": False, "error": f"守护进程返回了非 JSON: {raw[:300]}"}
     except urllib.error.HTTPError as e:
-        raise ConnectionError(f"browserkit 守护进程 HTTP {e.code}: {e}") from e
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:500]
+        except Exception:
+            pass
+        raise ConnectionError(f"browserkit 守护进程 HTTP {e.code}: {detail or e}") from e
     except (urllib.error.URLError, ConnectionError, OSError) as e:
         raise ConnectionError(f"无法连接 browserkit 守护进程 ({BASE}): {e}") from e
 

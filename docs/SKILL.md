@@ -642,3 +642,13 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **临时 profile**：`bk open --ephemeral --engine chromium --url https://example.com` 自动生成 `eph_<随机>`；显式已有持久 profile 会报 `EPHEMERAL_PROFILE_EXISTS`（不覆盖）；`close`/空闲回收/daemon 重启自动删除配置与数据目录。MCP `browser_open` 支持 `ephemeral=true`。`bk doctor --clean [--orphan]` 默认预演，`--yes` 才真删；`bk doctor` 回执附带残留临时 profile 列表。
 - **机器能力目录**：`bk spec --json [--command open]` 输出 `schema_version=browserkit-spec/v1`，含 `commands/command_groups/errors/output_contract/next_action_contract/diagnostics_contract/ephemeral_profile_contract/mcp_tools`。
 - 边界与完整中英免责声明见 `references/MODES.md` 第 15 节：整形只裁剪回执不改变实际动作/日志，token 数是估算；诊断截图与 HTML 本地保存且可能含敏感内容，候选为启发式不保证准确；临时 profile 不是安全沙箱或取证级擦除，清理为尽力而为；`doctor --clean` 默认预演、`--yes` 删除不可恢复，daemon 不可达时不查活跃会话；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，不承诺 100% 防护。
+
+## v1.27 增补：本机 API 硬化、路径边界与构建供应链
+
+- **daemon token**：daemon 启动生成随机 token 存 `data/daemon.token`（尽力 0600），所有 POST 与 `GET /sessions` 需 `X-BK-Token`；CLI/MCP 客户端自动读取，普通调用无需手工传；手工 `curl` 调试需自带头，否则 401 `UNAUTHORIZED`。
+- **Host / Origin / 体积**：只接受回环 Host 与同端口 Origin，网页跨站 `Origin` 返回 403 `FORBIDDEN_ORIGIN`（非本机 Host 为 `FORBIDDEN_HOST`）；POST 请求体上限 8MB（413 `PAYLOAD_TOO_LARGE`），坏 JSON/Content-Length 返回 400 `BAD_REQUEST`；异常调用栈默认只写日志，`BK_DEBUG=1` 才随回执返回 `trace`。
+- **单例协商**：`/health` 返回 `version` + `root`；启动时若端口已有不同版本/不同源码目录的 daemon，会拒绝启动并提示先 `bk stop`；新客户端用它自动重启旧 daemon。
+- **生态路径边界**：远程 feed 条目只允许同源相对 URL，拒绝 `file://`、盘符、绝对路径、`..`、反斜杠；本地 feed 的相对路径限定在 feed 目录内；`fetch_bytes/fetch_json` 支持 `allow_local=False`/`allowed_root` 防护。
+- **下载边界**：`bk download ... --out DIR` 默认只能在 `data/downloads` 下，越界返回 `OUTSIDE_DOWNLOADS_DIR`，需要外部目录时显式加 `--allow-outside`（MCP `allow_outside=true`）；目录快照/产物收集最多扫描 5000 文件、取 500 个产物。
+- **构建供应链**：`scripts/build_lite.py` 对嵌入式 Python zip 做固定 SHA256 校验（`615861fb...b5865`），解包拒绝绝对路径/盘符/`..`/反斜杠逃逸/符号链接。
+- 边界与完整中英免责声明见 `references/MODES.md` 第 16 节：token/Origin/Host/体积上限降低本机 HTTP API 被网页滥用风险，但不是操作系统隔离，能读 `data/daemon.token` 的本机进程仍可调用；路径边界不是文件系统沙箱，显式 `--allow-outside`/本地 feed/用户提供的文件仍按意图读写，远程 feed 内容仍需人工审阅；SHA256/解包只覆盖嵌入式 Python 构建链路；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，不承诺 100% 防护。

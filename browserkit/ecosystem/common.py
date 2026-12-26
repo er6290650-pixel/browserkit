@@ -325,18 +325,50 @@ def is_remote_source(source: str) -> bool:
     return s.startswith("http://") or s.startswith("https://")
 
 
-def fetch_bytes(source: str, timeout: float = 20.0, max_bytes: int = MAX_FETCH_BYTES) -> tuple[bytes, str]:
+def _local_path_from_source(source: str) -> Path:
+    """把本地路径或 file:// 转成 Path；拒绝远程 file:// 主机与其他 URL scheme。"""
+    s = str(source or "").strip()
+    if s.lower().startswith("file://"):
+        parsed = urllib.parse.urlsplit(s)
+        if parsed.netloc and parsed.netloc.lower() not in ("", "localhost"):
+            raise EcoFetchError("file:// URL with remote host is not allowed")
+        raw = urllib.parse.unquote(parsed.path)
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:", raw):
+            raw = raw[1:]
+        if not raw:
+            raise EcoFetchError("empty file:// path")
+        s = raw
+    elif re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", s) and not re.match(r"^[A-Za-z]:[\\/]", s):
+        raise EcoFetchError("unsupported URL scheme (only http/https/local path)")
+    return Path(s).expanduser()
+
+
+def _path_within(path: Path, root: Path) -> bool:
+    try:
+        p = os.path.normcase(os.path.realpath(str(path)))
+        r = os.path.normcase(os.path.realpath(str(root)))
+        return os.path.commonpath([p, r]) == r
+    except (OSError, ValueError):
+        return False
+
+
+def fetch_bytes(source: str, timeout: float = 20.0, max_bytes: int = MAX_FETCH_BYTES,
+                allow_local: bool = True, allowed_root: Path | str | None = None) -> tuple[bytes, str]:
     """Fetch bytes from local path / file:// / http(s):// with size cap.
 
+    allow_local=False 时拒绝任何本地路径与 file://（用于远程 feed/index 的条目）。
+    allowed_root 非空时，本地文件必须位于该目录内（realpath 前缀校验）。
     Returns (bytes, final_source_hint). Raises EcoFetchError on any failure.
     """
     s = str(source or "").strip()
     if not s:
         raise EcoFetchError("empty source")
-    if s.startswith("file://"):
-        s = urllib.parse.unquote(urllib.parse.urlsplit(s).path)
     if not is_remote_source(s):
-        p = Path(s).expanduser()
+        if not allow_local:
+            raise EcoFetchError("local path / file:// source is not allowed for remote index entries")
+        p = _local_path_from_source(s)
+        if allowed_root is not None and not _path_within(p, Path(allowed_root)):
+            raise EcoFetchError(f"local file is outside allowed root: {p}")
         if not p.exists() or not p.is_file():
             raise EcoFetchError(f"local file not found: {p}")
         if p.stat().st_size > max_bytes:
@@ -362,27 +394,53 @@ def fetch_bytes(source: str, timeout: float = 20.0, max_bytes: int = MAX_FETCH_B
     return data, s
 
 
-def fetch_json(source: str, timeout: float = 20.0, max_bytes: int = MAX_FETCH_BYTES):
-    data, _ = fetch_bytes(source, timeout=timeout, max_bytes=max_bytes)
+def fetch_json(source: str, timeout: float = 20.0, max_bytes: int = MAX_FETCH_BYTES,
+               allow_local: bool = True, allowed_root: Path | str | None = None):
+    data, _ = fetch_bytes(source, timeout=timeout, max_bytes=max_bytes,
+                          allow_local=allow_local, allowed_root=allowed_root)
     try:
         return json.loads(data.decode("utf-8-sig"))
     except Exception as e:  # noqa: BLE001
         raise EcoFetchError(f"invalid JSON from {source}: {e}") from e
 
 
-def resolve_relative(source: str, rel: str) -> str:
-    """Resolve a pack/index relative path against a local or remote feed source."""
+def resolve_relative(source: str, rel: str, allow_local: bool = True,
+                     allowed_root: Path | str | None = None) -> str:
+    """Resolve a relative pack/index path against a local or remote feed source.
+
+    v1.27：条目路径必须是相对路径；拒绝 file://、Windows 盘符、绝对路径、反斜杠和 '..'。
+    远程 feed 解析后的 URL 必须保持同源；本地 feed 解析后必须仍在 feed 目录内。
+    """
     rel = str(rel or "").strip()
     if not rel:
         return source
-    if is_remote_source(rel) or rel.startswith("file://"):
+    if is_remote_source(rel):
         return rel
+    if "\\" in rel:
+        raise EcoFetchError(f"pack path must use forward slashes: {rel}")
+    if rel.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", rel):
+        raise EcoFetchError(f"pack path must be relative without scheme or drive: {rel}")
+    if any(part == ".." for part in rel.split("/")):
+        raise EcoFetchError(f"pack path must not contain '..': {rel}")
     if is_remote_source(source):
-        return urllib.parse.urljoin(source, rel)
-    base = Path(source).expanduser()
-    if base.exists() and base.is_file():
-        base = base.parent
-    return str((base / rel).resolve())
+        resolved = urllib.parse.urljoin(source, rel)
+        src_u = urllib.parse.urlsplit(source)
+        res_u = urllib.parse.urlsplit(resolved)
+        if res_u.scheme.lower() not in ("http", "https") or res_u.netloc.lower() != src_u.netloc.lower():
+            raise EcoFetchError("resolved pack URL escapes feed origin")
+        return resolved
+    if not allow_local:
+        raise EcoFetchError("local relative pack path is not allowed for remote index")
+    base_src = _local_path_from_source(source)
+    base = base_src.parent if base_src.exists() and base_src.is_file() else base_src
+    root = Path(allowed_root).expanduser().resolve() if allowed_root is not None else base.resolve()
+    base_r = base.resolve()
+    if not _path_within(base_r, root):
+        raise EcoFetchError("feed source is outside allowed root")
+    target = (base_r / rel).resolve()
+    if not _path_within(target, root):
+        raise EcoFetchError("resolved pack path escapes allowed root")
+    return str(target)
 
 
 # ---------------------------------------------------------------------------

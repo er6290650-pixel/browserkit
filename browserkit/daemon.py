@@ -14,8 +14,10 @@
 """
 import argparse
 import asyncio
+import hmac
 import json
 import os
+import secrets
 import sys
 import threading
 import time
@@ -45,6 +47,41 @@ STOP_EVENT = None
 CTRL_LOCK = None
 IDLE_TTL = 0
 START_TIME = time.time()
+# v1.27：本机 HTTP API 鉴权与请求体上限（所有 POST 必须带 X-BK-Token）
+DAEMON_TOKEN = ""
+TOKEN_FILENAME = "daemon.token"
+TOKEN_HEADER = "X-BK-Token"
+MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+def token_file():
+    return paths.DATA_DIR / TOKEN_FILENAME
+
+
+def write_token_file(token: str) -> None:
+    """原子写入 daemon token，并尽量收紧为本用户可读写（0600）。"""
+    p = token_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{TOKEN_FILENAME}.{os.getpid()}.tmp")
+    tmp.write_text(token, encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, p)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def _warn_swallow(context: str, exc: BaseException | None = None) -> None:
+    """把被容错吞掉的异常写到 daemon 日志（stdout/stderr 已重定向到 daemon.log）。"""
+    try:
+        detail = f"{type(exc).__name__}: {exc}" if exc is not None else ""
+        print(f"[warn] {context}{': ' + detail if detail else ''}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
 
 # v1.7：每回合都推进时钟/检测环境变更的动作集合；刹车期间只放行 ack / close / inject / info
 _CLOCK_ACTIONS = {
@@ -1307,8 +1344,16 @@ def _batch_http_timeout(payload):
     return batch.http_timeout(max_seconds=ms)
 
 
+class _BodyTooLarge(Exception):
+    pass
+
+
+class _BadBody(Exception):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "browserkit/1.1"
+    server_version = "browserkit/1.2"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静默访问日志
@@ -1324,41 +1369,130 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         try:
             self.wfile.write(body)
         except Exception:
-            pass
+            self.close_connection = True
+
+    def _reject(self, status: int, code: str, error: str, hint: str = "") -> None:
+        self.close_connection = True
+        obj = {"ok": False, "code": code, "error": error}
+        if hint:
+            obj["hint"] = hint
+        self._send(status, obj)
+
+    def _host_ok(self) -> bool:
+        raw = (self.headers.get("Host") or "").strip().lower()
+        if not raw:
+            return False
+        if raw.startswith("["):
+            host, _, rest = raw[1:].partition("]")
+            port = rest[1:] if rest.startswith(":") else ""
+        else:
+            host, _, port = raw.partition(":")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        if port:
+            try:
+                return int(port) == int(self.server.server_port)
+            except ValueError:
+                return False
+        return int(self.server.server_port) == 80
+
+    def _origin_ok(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        port = int(self.server.server_port)
+        allowed = {
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://[::1]:{port}",
+        }
+        return origin.rstrip("/").lower() in allowed
+
+    def _guard_request(self) -> bool:
+        if not self._host_ok():
+            self._reject(403, "FORBIDDEN_HOST", "仅允许通过 127.0.0.1 / localhost 访问 daemon",
+                         "请使用本机地址 http://127.0.0.1:<port>；远程 Host 或 DNS rebinding 一律拒绝")
+            return False
+        if not self._origin_ok():
+            self._reject(403, "FORBIDDEN_ORIGIN", "拒绝来自非本机页面的跨域请求",
+                         "daemon 仅允许 Origin 为 http://127.0.0.1:<port> / http://localhost:<port>")
+            return False
+        return True
+
+    def _authorized(self) -> bool:
+        token = str(self.headers.get(TOKEN_HEADER) or "")
+        return bool(DAEMON_TOKEN) and hmac.compare_digest(token, DAEMON_TOKEN)
+
+    def _require_auth(self) -> bool:
+        if self._authorized():
+            return True
+        self._reject(401, "UNAUTHORIZED", f"缺少或无效的 {TOKEN_HEADER}",
+                     f"从 data/{TOKEN_FILENAME} 读取本机 daemon token，并通过 {TOKEN_HEADER} 请求头发送")
+        return False
 
     def _body(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = 0
+        except ValueError as e:
+            raise _BadBody("invalid Content-Length") from e
+        if n < 0:
+            raise _BadBody("negative Content-Length")
+        if n > MAX_BODY_BYTES:
+            raise _BodyTooLarge()
         if not n:
             return {}
+        raw = self.rfile.read(n)
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except Exception:
-            return {}
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            raise _BadBody("invalid JSON body") from e
+        if not isinstance(payload, dict):
+            raise _BadBody("JSON body must be an object")
+        return payload
 
     def _run(self, coro, timeout=240):
         fut = asyncio.run_coroutine_threadsafe(coro, LOOP)
         return fut.result(timeout=timeout)
 
     def do_GET(self):
-        if self.path.startswith("/health"):
-            self._send(200, {"ok": True, "service": "browserkit-daemon", "version": __version__,
-                             "root": str(paths.ROOT),
-                             "pid": os.getpid(), "uptime_s": int(time.time() - START_TIME),
-                             "idle_ttl_s": IDLE_TTL, "sessions": list(SESSIONS.keys())})
-        elif self.path.startswith("/sessions"):
+        if not self._guard_request():
+            return
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/health"):
+            obj = {"ok": True, "service": "browserkit-daemon", "version": __version__,
+                   "root": str(paths.ROOT),
+                   "pid": os.getpid(), "uptime_s": int(time.time() - START_TIME),
+                   "idle_ttl_s": IDLE_TTL}
+            if self._authorized():
+                obj["sessions"] = list(SESSIONS.keys())
+            self._send(200, obj)
+        elif path.startswith("/sessions"):
+            if not self._require_auth():
+                return
             self._send(200, {"ok": True, "sessions": [s.info() for s in SESSIONS.values()]})
         else:
-            self._send(404, {"ok": False, "error": "not found"})
+            self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND"})
 
     def do_POST(self):
-        payload = self._body()
+        if not self._guard_request():
+            return
+        if not self._require_auth():
+            return
+        try:
+            payload = self._body()
+        except _BodyTooLarge:
+            return self._reject(413, "PAYLOAD_TOO_LARGE",
+                                f"请求体超过上限（{MAX_BODY_BYTES} bytes）",
+                                "精简请求体；daemon 已关闭该连接")
+        except _BadBody as e:
+            return self._reject(400, "BAD_REQUEST", f"请求体无效：{e}",
+                                "请求必须是 JSON 对象，且 Content-Length 合法")
         try:
             if self.path.startswith("/open"):
                 res = self._run(handle_open(payload))
@@ -1379,8 +1513,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path.startswith("/shutdown"):
                 try:
                     journal.record_event("daemon", "shutdown", ok=True, pid=os.getpid())
-                except Exception:
-                    pass
+                except Exception as e:
+                    _warn_swallow("record shutdown journal", e)
                 self._send(200, {"ok": True, "stopping": True})
                 threading.Thread(target=lambda: LOOP.call_soon_threadsafe(STOP_EVENT.set), daemon=True).start()
                 return
@@ -1392,13 +1526,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, res)
         except Exception as e:  # noqa: BLE001
             out = exception_guidance(e, context=self.path.split("?", 1)[0])
-            out["trace"] = traceback.format_exc(limit=4)
+            trace = traceback.format_exc(limit=4)
+            try:
+                print(f"[error] {self.path.split('?', 1)[0]}: {trace}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
+            debug = os.environ.get("BK_DEBUG") == "1"
+            if debug:
+                out["trace"] = trace
             try:
                 journal.record_event("error", action=self.path.split("?", 1)[0], ok=False,
                                      code=out.get("code"), error=str(out.get("error") or e)[:1000],
-                                     trace=str(out.get("trace") or "")[:2000])
-            except Exception:
-                pass
+                                     trace=trace[:2000] if debug else "")
+            except Exception as je:
+                _warn_swallow("record daemon error journal", je)
             self._send(200, out)
 
 
@@ -1412,13 +1553,30 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def _already_running(port):
+def _probe_health(port):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as r:
             data = json.loads(r.read().decode("utf-8"))
-            return bool(data.get("ok") and data.get("service") == "browserkit-daemon")
+            if data.get("ok") and data.get("service") == "browserkit-daemon":
+                return data
     except Exception:
+        return None
+    return None
+
+
+def _same_root(a, b) -> bool:
+    try:
+        return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+    except Exception:
+        return str(a or "") == str(b or "")
+
+
+def _already_running(port):
+    data = _probe_health(port)
+    if not data:
         return False
+    return bool(str(data.get("version") or "") == __version__
+                and _same_root(data.get("root"), paths.ROOT))
 
 
 async def _gc_loop(ttl):
@@ -1441,30 +1599,35 @@ async def _gc_loop(ttl):
                         _cleanup_ephemeral(name)
                     try:
                         journal.record_session_end(s, "idle_gc")
-                    except Exception:
-                        pass
+                    except Exception as je:
+                        _warn_swallow("record idle_gc session journal", je)
                     print(f"[gc] idle session closed: {name}", flush=True)
-            except Exception:
-                pass
+            except Exception as e:
+                _warn_swallow(f"idle_gc session {name}", e)
 
 
 def main(argv=None):
-    global LOOP, STOP_EVENT, CTRL_LOCK, IDLE_TTL
+    global LOOP, STOP_EVENT, CTRL_LOCK, IDLE_TTL, DAEMON_TOKEN
     ap = argparse.ArgumentParser(prog="browserkit.daemon")
     ap.add_argument("--port", type=int, default=int(os.environ.get("BK_PORT", "8765")))
     ap.add_argument("--idle-ttl", type=int, default=int(os.environ.get("BK_IDLE_TTL", "1800")),
                     help="空闲会话自动回收秒数（0=关闭；默认 1800，与 bk.cmd / 文档一致）")
     args = ap.parse_args(argv)
 
-    if _already_running(args.port):
-        print(f"browserkit daemon already running on port {args.port}; skip duplicate start", flush=True)
+    existing = _probe_health(args.port)
+    if existing:
+        if _already_running(args.port):
+            print(f"browserkit daemon already running on port {args.port}; skip duplicate start", flush=True)
+            return
+        print(f"browserkit daemon on port {args.port} is incompatible (version={existing.get('version')!r}, "
+              f"root={existing.get('root')!r}); refusing duplicate start. Run `bk stop` or restart via bk.", flush=True)
         return
 
     paths.ensure_dirs()
     try:
         ephemeral.cleanup_registered(active_names=[])
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_swallow("cleanup ephemeral profiles on startup", e)
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     LOOP = loop
@@ -1478,14 +1641,16 @@ def main(argv=None):
         print(f"browserkit daemon cannot bind 127.0.0.1:{args.port}: {e}", flush=True)
         return
     httpd.daemon_threads = True
+    DAEMON_TOKEN = secrets.token_urlsafe(32)
+    write_token_file(DAEMON_TOKEN)
     paths.PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"browserkit daemon listening on http://127.0.0.1:{args.port} (pid {os.getpid()}, idle_ttl={IDLE_TTL}s)", flush=True)
     try:
         journal.record_event("daemon_start", version=__version__, pid=os.getpid(), port=args.port,
                              idle_ttl=IDLE_TTL, journal_enabled=journal.enabled())
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_swallow("record daemon_start journal", e)
 
     async def _wait_stop():
         gc_task = asyncio.ensure_future(_gc_loop(IDLE_TTL)) if IDLE_TTL > 0 else None
@@ -1495,22 +1660,22 @@ def main(argv=None):
         for name in list(SESSIONS.keys()):
             try:
                 await handle_close({"profile": name, "reason": "shutdown"})
-            except Exception:
-                pass
+            except Exception as e:
+                _warn_swallow(f"close session {name} on shutdown", e)
 
     try:
         loop.run_until_complete(_wait_stop())
     finally:
         try:
             journal.record_event("daemon_stop", version=__version__, pid=os.getpid(), port=args.port)
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_swallow("record daemon_stop journal", e)
         httpd.shutdown()
         httpd.server_close()
         try:
             paths.PID_FILE.unlink()
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_swallow("remove daemon pid file", e)
 
 
 if __name__ == "__main__":

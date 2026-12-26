@@ -50,6 +50,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Portable vault, deterministic E2E & safe data cleanup / 跨平台隐私库加密、确定性 E2E 与数据清理 (v1.24) | 非 Windows/口令模式改用标准库 `scrypt-hmac`（Encrypt-then-MAC）加密隐私库，绝不降级写明文；`bk data status / clean --dry-run / clean --older-than N --yes` 统一查看与安全清理本地数据（默认预演，永不触碰隐私库/密钥/profiles/config/plugins）；本地 fixture E2E 覆盖登录态、Cookie、iframe、confirm/prompt、下载与不可逆确认刹车，`python tests/agent_protocol_regression.py` 可重复运行；`bk doctor` 复用引擎健康探测并兼容 fpgen `.zst` 模型；补齐 `tests/site` 冒烟站点；参数校验统一为不可重试的 `TARGET_REQUIRED/URL_REQUIRED`，失效 ref 立即返回 `STALE_HANDLE`；README 增加 10 分钟上手与插件可选依赖说明；完整中英免责声明见 `docs/MODES.md` 第 13 节 |
 | Fourth-round review P0 fixes / 第四轮评审修复 (v1.25) | **代理语义**：`profile.proxy=null` 现在严格直连（不再自动注入代理池），要轮换请显式 `auto` 或 `--proxy auto`；旧配置一次性迁移为 `auto` 保留既有出口；健康检查改为经代理访问 HTTPS 出口 IP + example.com 双目标，仅 `healthy=true` 才可选，免费源拉取默认 `disabled`（`--enable` 才启用）。**eval 隐私**：按结果值/Cookie 名值对脱敏（`document['coo'+'kie']` 等混淆不再漏明文，`localStorage.length`/slice 不再误伤）。**daemon 版本协商**：`/health` 返回 `version` + `root`，客户端发现旧版本/异目录 daemon 自动重启；默认 `idle_ttl_s=1800`，忽略客户端断连 traceback。**本地文件防护**：`open`/`goto` 仅允许 `http/https/about:blank`，`file://` 默认关闭，需显式 `--allow-local-file` 且禁止目录列举；`javascript:` 等返回不可重试 `URL_SCHEME_NOT_ALLOWED`。**ref 与 profile**：ref 编号全局递增、跨导航旧 ref 立即 `STALE_HANDLE`；`r999999` 按 ref 语法即时失败；空 profile 返回 `INVALID_PROFILE` 不再回退 default；拒绝 Windows 保留设备名；参数/错误统一结构化字段；代理 TCP 预检快速失败 `PROXY_UNREACHABLE`。完整中英免责声明见 `docs/MODES.md` 第 14 节 |
 | Agent output contract & diagnostics / Agent 输出契约与失败诊断 (v1.26) | CLI 全局输出整形 `--brief`（丢弃低频元数据、正文截 600 字符、refs 留 20）、`--fields a,b,page_state.url`（始终保留 `ok`，失败时保留 `code/error/hint/next_action/retryable/diagnostics`）、`--est-tokens`（`_meta.est_tokens/raw_est_tokens`）；统一 `next_action.command` 可直接复制执行；浏览器动作失败附本地诊断包 `diagnostics`（`failure_class`/`env_related`、视口/元素截图、outerHTML 摘要、Top3 候选，仅存本机 `data/diagnostics/`）；`bk open --ephemeral` 临时 profile（`eph_<随机>`，close/空闲回收/daemon 重启自动清理，不覆盖已有持久 profile）+ `bk doctor --clean [--orphan] [--yes]`（默认预演）；`bk spec --json` 机器可读能力目录（命令/选项/错误码/输出与诊断契约/MCP 工具）；完整中英免责声明见 `docs/MODES.md` 第 15 节 |
+| Daemon API hardening, path boundaries & build supply-chain / 本机 API 硬化、路径边界与构建供应链 (v1.27) | daemon 本机 HTTP API 要求 `X-BK-Token`（启动生成随机 token 写 `data/daemon.token`，尽力 0600；CLI/MCP 客户端自动携带），校验 `Host`/`Origin`（非本机返回 403），POST 请求体上限 8MB（`PAYLOAD_TOO_LARGE` 413），失败 `trace` 默认不回传（仅 `BK_DEBUG=1`）；生态远程 feed 条目拒绝 `file://`、盘符、绝对路径、`..`、反斜杠并保持同源，本地 feed 限本目录，`fetch_bytes` 支持 `allow_local`/`allowed_root`；`bk download --out` 默认必须位于 `data/downloads` 内（越界需显式 `--allow-outside`），目录快照/产物收集有界扫描；`build_lite.py` 内置嵌入式 Python SHA256 校验与 zip 安全解包；完整中英免责声明见 `docs/MODES.md` 第 16 节 |
 | Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
 
 ## Quick start / 快速开始
@@ -81,12 +82,15 @@ bk snap -p demo --fields url,page_state.url,refs_count --est-tokens
 bk spec --json --command open
 bk open --ephemeral --engine chromium --url https://example.com
 bk doctor --clean --orphan        # 预演；加 --yes 才真正清理
+
+# v1.27：本机 daemon token 自动处理；下载目录边界
+bk download video "<url>" --out D:\Downloads\bk-demo --allow-outside  # 越出 data\downloads 需显式允许
 ```
 
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.26.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.27.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### First 10 minutes / 首次使用 10 分钟教程 (v1.24)
 
@@ -141,6 +145,9 @@ bk data clean --dry-run
 | `bk doctor` 内核/指纹模型显示 false | 先确认已执行 `python -W ignore -m camoufox fetch` / `python tools/bootstrap_fpgen.py`；v1.24 的 doctor 已兼容真实安装路径和 `values.dat.zst`。国内直连 GitHub 下载 GeoIP/fpgen 超时属于网络环境，可预置缓存或配置代理后再下载 |
 | `URL_SCHEME_NOT_ALLOWED` / file:// 打不开 | v1.25 起默认只允许 `http/https/about:blank`；本地 HTML 需显式加 `--allow-local-file`，目录列举始终禁止；`javascript:` 等返回不可重试错误 |
 | 新建 profile 走代理 / `PROXY_UNREACHABLE` | v1.25 起 `profile.proxy=null` 就是直连；要用代理池请设 `--proxy auto` 或 `bk profile set <p> --proxy auto`。启动前对代理做短 TCP 预检，端口不通 2–3 秒返回 `PROXY_UNREACHABLE`，不再等内核超时 |
+| `UNAUTHORIZED` / `FORBIDDEN_ORIGIN` / `FORBIDDEN_HOST` | v1.27 起 daemon 所有 POST 需 `X-BK-Token`（CLI/MCP 自动读取 `data/daemon.token`）；浏览器页面/远程 Host 一律 403。手工调试请从该文件读取 token 并带 `X-BK-Token`，并只访问 `127.0.0.1`/`localhost` |
+| `PAYLOAD_TOO_LARGE` | daemon 单个请求体上限 8MB；拆小批量或精简请求体后重试 |
+| `OUTSIDE_DOWNLOADS_DIR` | `bk download --out` 默认只能写到 `data/downloads` 内；确实需要外部目录时显式加 `--allow-outside` |
 | Windows 控制台中文乱码 | 设置环境变量 `PYTHONIOENCODING=utf-8`（PowerShell: `$env:PYTHONIOENCODING='utf-8'`） |
 | 规则/插件相关行为缺失 | 插件与 `agent gjb/registry.json` 适配层均为**可选**；不装不影响核心浏览器能力 |
 

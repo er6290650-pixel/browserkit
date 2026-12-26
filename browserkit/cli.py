@@ -960,7 +960,8 @@ def build_parser():
     p.add_argument("--pick", type=int, default=None, help="sniff：选择第 N 个候选下载（rank 从 1 开始；隐含 --download）")
     p.add_argument("--candidate", default=None, help="sniff：按候选 id（8 位）或前缀下载（比 --pick 稳定；隐含 --download）")
     p.add_argument("--proxy", default=None, help="代理：direct / auto / label:渠道 / id:节点 / 显式 URL（默认：带 -p 且 profile 配了代理则按 profile，否则直连）")
-    p.add_argument("--out", default=None, help="输出目录（默认 data\\downloads\\tool\\<时间戳>）")
+    p.add_argument("--out", default=None, help="输出目录（默认 data\\downloads\\tool\\<时间戳>；默认禁止越出下载目录）")
+    p.add_argument("--allow-outside", action="store_true", help="显式允许 --out 写到 data\\downloads 之外（默认拒绝）")
     p.add_argument("--format", default=None, help="视频格式选择器（media/stream，默认 bv*+ba/b）")
     p.add_argument("--name", default=None, help="保存文件名（stream/record 不含扩展名；file 含扩展名）")
     p.add_argument("--quality", default=None, help="直播录制画质（record，默认 best）")
@@ -1241,7 +1242,8 @@ def main(argv=None):
                         cookie=args.cookie, no_cookies=args.no_cookies, proxy=args.proxy, out=args.out,
                         format=args.format, name=args.name, quality=args.quality,
                         headers=args.header or None, insecure=args.insecure, engine=args.engine,
-                        dry_run=args.dry_run, timeout=args.timeout, backend=args.backend)
+                        dry_run=args.dry_run, timeout=args.timeout, backend=args.backend,
+                        allow_outside=args.allow_outside)
                 else:
                     res = downloader.sniff(sn_profile, kind=args.kind, include_all=args.all,
                                            limit=args.limit or 30)
@@ -1254,7 +1256,8 @@ def main(argv=None):
                                  proxy=args.proxy, out=args.out, format=args.format, name=args.name,
                                  quality=args.quality, headers=args.header or None, insecure=args.insecure,
                                  engine=args.engine, dry_run=args.dry_run, timeout=args.timeout,
-                                 no_cookies=args.no_cookies, use_cookies=args.use_cookies, backend=args.backend)
+                                 no_cookies=args.no_cookies, use_cookies=args.use_cookies, backend=args.backend,
+                                 allow_outside=args.allow_outside)
             res = privacy.apply_action_result(res, action="download_" + str(mode),
                                               params={"mode": mode}, profile=args.profile)
             return out(res, 0 if res.get("ok") else 1)

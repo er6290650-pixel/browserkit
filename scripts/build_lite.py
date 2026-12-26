@@ -15,9 +15,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -31,6 +34,8 @@ from browserkit import __version__  # noqa: E402
 
 EMBED_PY_VERSION = "3.12.9"
 EMBED_PY_URL = f"https://www.python.org/ftp/python/{EMBED_PY_VERSION}/python-{EMBED_PY_VERSION}-embed-amd64.zip"
+# 官方 python-3.12.9-embed-amd64.zip 的 SHA256（v1.27 构建供应链校验）
+EMBED_PY_SHA256 = "615861fb801e8b04c847598db4e1e46e4b046295017caa37cb5486dde72b5865"
 # lite 包运行所需依赖（不引入 camoufox / scrapling / 浏览器内核）
 VENDOR_PKGS = [
     "patchright", "greenlet", "pyee", "requests", "urllib3", "certifi",
@@ -220,23 +225,70 @@ def _find_venv_site() -> Path:
     raise SystemExit("找不到含 patchright 的 site-packages；请用 browserkit 的 venv python 运行本脚本，或设置 BK_BUILD_SITE_PACKAGES")
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _download_embed(cache: Path) -> Path:
     if cache.exists() and cache.stat().st_size > 1_000_000:
-        return cache
+        actual = _sha256_file(cache)
+        if actual == EMBED_PY_SHA256:
+            return cache
+        raise SystemExit(
+            f"嵌入式 Python 缓存 SHA256 校验失败：{cache}\n  期望 {EMBED_PY_SHA256}\n  实际 {actual}\n"
+            "请删除该缓存文件后重新构建。"
+        )
     cache.parent.mkdir(parents=True, exist_ok=True)
     print(f"[lite] 下载嵌入式 Python: {EMBED_PY_URL}", flush=True)
     tmp = cache.with_suffix(".tmp")
     with urllib.request.urlopen(EMBED_PY_URL, timeout=120) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f)
+    actual = _sha256_file(tmp)
+    if actual != EMBED_PY_SHA256:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise SystemExit(
+            f"嵌入式 Python 下载 SHA256 校验失败：\n  期望 {EMBED_PY_SHA256}\n  实际 {actual}"
+        )
     os.replace(tmp, cache)
     return cache
+
+
+def _safe_extract_zip(z: zipfile.ZipFile, dest: Path) -> None:
+    """解包前拒绝绝对路径、盘符、..、反斜杠逃逸与符号链接条目。"""
+    root = dest.resolve()
+    for info in z.infolist():
+        raw = info.filename
+        if not raw:
+            continue
+        norm = raw.replace("\\", "/")
+        if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or any(part == ".." for part in norm.split("/")):
+            raise SystemExit(f"拒绝不安全 zip 条目: {raw!r}")
+        mode = (getattr(info, "external_attr", 0) >> 16) & 0xFFFF
+        if mode and stat.S_ISLNK(mode):
+            raise SystemExit(f"拒绝符号链接 zip 条目: {raw!r}")
+        target = (root / norm).resolve()
+        try:
+            p = os.path.normcase(str(target))
+            r = os.path.normcase(str(root))
+            if os.path.commonpath([p, r]) != r:
+                raise SystemExit(f"zip 条目越出目标目录: {raw!r}")
+        except ValueError:
+            raise SystemExit(f"zip 条目越出目标目录: {raw!r}")
+    z.extractall(root)
 
 
 def _prepare_runtime(stage: Path, embed_zip: Path, site: Path):
     rt = stage / "runtime"
     rt.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(embed_zip) as z:
-        z.extractall(rt)
+        _safe_extract_zip(z, rt)
     pths = list(rt.glob("*._pth"))
     for pth in pths:
         lines = ["python312.zip", ".", "..", r"Lib\site-packages"]

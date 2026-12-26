@@ -238,18 +238,33 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Client:
-    def __init__(self, base: str):
+    def __init__(self, base: str, token_file: str | None = None):
         self.base = base.rstrip("/")
+        self.token_file = Path(token_file) if token_file else (Path(__file__).resolve().parents[1] / "data" / "daemon.token")
+
+    def _token(self) -> str:
+        try:
+            return self.token_file.read_text(encoding="utf-8").strip()
+        except Exception:
+            return ""
+
+    def _headers(self) -> dict:
+        h = {"Content-Type": "application/json"}
+        tok = self._token()
+        if tok:
+            h["X-BK-Token"] = tok
+        return h
 
     def get(self, path: str, timeout: float = 20):
-        with urllib.request.urlopen(self.base + path, timeout=timeout) as r:
+        req = urllib.request.Request(self.base + path, headers=self._headers(), method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def post(self, path: str, payload: dict, timeout: float = 90):
         req = urllib.request.Request(
             self.base + path,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -274,12 +289,12 @@ def find_el(obs: dict, *, role: str | None = None, name_has: str | None = None,
                          f"affordance={affordance}; elements={json.dumps(obs.get('elements'), ensure_ascii=False)[:800]}")
 
 
-def run_suite(profile: str, base_url: str, port: int) -> list[dict]:
+def run_suite(profile: str, base_url: str, port: int, token_file: str | None = None) -> list[dict]:
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
     root = f"http://127.0.0.1:{port}"
-    c = Client(base_url)
+    c = Client(base_url, token_file=token_file)
     results: list[dict] = []
 
     def check(name: str, cond: bool, detail: str = ""):
@@ -713,6 +728,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", default="agent_regression")
     ap.add_argument("--base", default="http://127.0.0.1:8765")
+    ap.add_argument("--token-file", default=None, help="daemon token 文件（默认 <repo>/data/daemon.token）")
     ap.add_argument("--port", type=int, default=0)
     args = ap.parse_args(argv)
     port = args.port
@@ -736,7 +752,7 @@ def main(argv=None) -> int:
     prev_trust = copy.deepcopy(rt.get("trust")) if had_trust else None
     try:
         bk_privacy.set_trust(enabled=True, hide=[])
-        results = run_suite(args.profile, args.base, port)
+        results = run_suite(args.profile, args.base, port, token_file=args.token_file)
     finally:
         rt2 = bk_config.load_runtime()
         if had_trust:

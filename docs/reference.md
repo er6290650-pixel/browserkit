@@ -370,3 +370,23 @@ MCP 客户端配置（通用）：
 - `bk spec --json [--command <名>]`（默认即 JSON）；输出 `schema_version: browserkit-spec/v1`、`version`、`agent_protocol`、`commands`（反射 argparse：command/aliases/summary/args/subcommands）、`command_groups`、`output_contract`、`next_action_contract`、`diagnostics_contract`、`ephemeral_profile_contract`、`errors`（KNOWN_ERROR_CODES + hint/retryable/next_action.command/failure_class）、`mcp_tools/mcp_tool_count`。模块：`browserkit/spec.py`。
 - 测试：全量单测 216 passed（新增 `test_v126_quality.py` 9 项）；隔离 daemon 冒烟 88/0；协议回归 55/55；真机复核见 `docs/MODES.md` §15。
 - 完整中英免责声明见 `docs/MODES.md` 第 15 节。
+
+## v1.27 新增 / 变更：本机 API 硬化、路径边界与构建供应链
+
+### daemon 本机 API
+- token 文件 `data/daemon.token`（`secrets.token_urlsafe(32)`，启动 bind 成功后原子写入，尽力 0600；`BK_TOKEN_FILE` 未新增，路径来自 `paths.DATA_DIR`）。客户端 `client._http` 每次请求动态读取并附 `X-BK-Token`；`tests/agent_protocol_regression.py` 支持 `--token-file`（默认 `<repo>/data/daemon.token`）。
+- 所有 POST（含 `/shutdown`）先校验 Host/Origin 再校验 token：Host 仅允许回环地址且端口一致（否则 403 `FORBIDDEN_HOST`）；Origin 仅允许同端口 `http://127.0.0.1|localhost|[::1]`（否则 403 `FORBIDDEN_ORIGIN`）；token 错误/缺失 401 `UNAUTHORIZED`。`GET /health` 无 token 返回 `ok/service/version/root/pid/uptime/idle_ttl`（不含 `sessions`），带 token 才附 `sessions`；`GET /sessions` 必须带 token。
+- POST 请求体上限 `MAX_BODY_BYTES = 8 MiB` → 413 `PAYLOAD_TOO_LARGE` 并关闭连接；坏 JSON/非对象/负 Content-Length → 400 `BAD_REQUEST`；响应头加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；`server_version = browserkit/1.2`。未捕获异常返回结构化错误，`trace` 默认不回执（仅 `BK_DEBUG=1` 时附 `trace`/写 journal），traceback 仍写日志/stderr。
+- `daemon._probe_health`/`_same_root` 比对 `version` 与 `root`；同版本同目录才跳过重复启动，端口被旧版本/异目录 daemon 占用时拒绝启动并打印处理提示。`_warn_swallow` 记录空闲回收/关闭/journal 等吞掉的异常。
+
+### 生态路径边界
+- `ecosystem/common.py`：`fetch_bytes(source, ..., allow_local=True, allowed_root=None)`；`allow_local=False` 拒绝本地路径与 `file://`，`allowed_root` 用 `normcase(realpath)` + `commonpath` 校验；`fetch_json` 透传。`resolve_relative(source, rel, allow_local=True, allowed_root=None)` 拒绝反斜杠、开头 `/`、盘符/URL scheme、`..`；远程 feed 解析后必须同源，本地 feed 解析后必须在 feed 目录内。
+- `ecosystem/sites.py`：`_validate_index` 同步限制 pack.path；`_fetch_pack`/`_sync_one_feed` 远程 feed 传 `allow_local=False`；`pack_import` 对本地/远程源选择 `allow_local`。
+
+### 下载边界与有界扫描
+- `browserkit/downloader.py`：`MAX_SCAN_FILES = 5000`、`MAX_ARTIFACT_FILES = 500`；`_snapshot_dir`/`collect_artifacts` 改用有界 `os.walk`（替换整目录 `rglob`）；`run(..., allow_outside=False)` 检测 `--out` 是否位于 `paths.DOWNLOADS_DIR` 内，越界返回 `OUTSIDE_DOWNLOADS_DIR`（hint 建议留默认目录或加 `--allow-outside`）；`sniff_download` 透传 `allow_outside`。
+- CLI `bk download` 新增 `--allow-outside`；MCP `browser_download` 对应参数 `allow_outside`（以 spec/工具 schema 为准）。
+
+### 构建供应链
+- `scripts/build_lite.py`：`EMBED_PY_SHA256 = "615861fb801e8b04c847598db4e1e46e4b046295017caa37cb5486dde72b5865"`（`python-3.12.9-embed-amd64.zip`）；`_download_embed` 校验缓存与新下载临时文件，不匹配抛 `SystemExit` 并清理临时文件；`_safe_extract_zip` 拒绝绝对路径、盘符、`..`、反斜杠逃逸、符号链接及越出目标目录的成员。
+- 测试：全量单测 226 passed（`tests/unit/test_v127_security.py` 10 项）；隔离 daemon 冒烟 88/0；协议回归 55/55；完整中英免责声明见 `docs/MODES.md` 第 16 节。
