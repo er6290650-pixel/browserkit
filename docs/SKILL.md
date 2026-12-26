@@ -5,7 +5,7 @@ description: 操控带浏览器环境隔离（Browser Profile Isolation）的自
 
 # browserkit — Managed Browser Automation Skill / 受管浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.24.0，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.24.1，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
@@ -617,3 +617,10 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - `bk fp check`：除 `checks` 外新增扁平 `failed_checks` / `warned_checks`，每项含 `key/level/expected/actual/hint/detail`，便于 Agent 直接定位差异。
 - 回归：`tests/smoke_test.py` 使用 `tests/site` 本地 fixture，临时开启信任并在结束后恢复 `config/runtime.json`，本地会话强制 `proxy=direct`（双引擎 87/87）；`tests/agent_protocol_regression.py` 自动创建缺失 profile（登录态/Cookie/iframe/dialog/下载/确认刹车 55/55）。
 - 边界与完整中英免责声明见 `references/MODES.md` 第 13 节：隐私库加密仅为本机静态保护（不是 HSM/安全擦除，不抗同时可读密钥文件的同机攻击者）；`data clean` 默认预演、需显式 `--yes`；本地 fixture 只是确定性冒烟基线，不保证任何第三方站点反自动化结果；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，亦不承诺 100% 防护。
+
+## v1.24.1 增补：open 自动建 profile、CLI JSON 参数错误与回归脚本兼容
+
+- `bk open cf1 --engine chromium --url ...` 遇到缺失 profile 时自动按本次 `engine`/`headless` 创建，成功回执含 `profile_created: true` 与 `profile_created_note`；非法名称返回 `INVALID_PROFILE`（`retryable=false`）。
+- CLI 参数/子命令解析错误改为结构化 JSON：`code=INVALID_ARGS`、`error`、`retryable=false`、`next_action.action=observe`，退出码 2；不再输出 argparse 文本 usage。
+- `STALE_HANDLE` / `STALE_SNAPSHOT` / `SNAPSHOT_REQUIRED` 明确 `retryable=false`；旧接口 ref 语法为 `e1` 或 `ref=...`（`r999999` 会被当 CSS 选择器，不是 ref）。
+- `tests/agent_protocol_regression.py` 测试期间临时开启信任并恢复 `config/runtime.json`（兼容 cookies/`confirm_token` 默认打码 `***`），干净环境 55/55。

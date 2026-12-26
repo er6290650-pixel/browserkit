@@ -67,8 +67,8 @@ python tools/bootstrap_fpgen.py
 
 # 3) sanity check & first run / 自检与首次运行
 bk doctor
-bk profile create demo --engine chromium
-bk open demo --url https://example.com --headless
+# 缺失 profile 会自动创建；--engine 可选 chromium/camoufox
+bk open demo --engine chromium --headless --url https://example.com
 bk snap -p demo
 bk shot -p demo out.png --full
 bk close -p demo
@@ -77,7 +77,7 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.24.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.24.1.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### First 10 minutes / 首次使用 10 分钟教程 (v1.24)
 
@@ -87,22 +87,19 @@ Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 # 1) 自检（缺依赖会直接告诉你装什么）
 bk doctor
 
-# 2) 建一个任务专用 profile（本地 Chrome/Edge 即可，不需要下载内核）
-bk profile create demo --engine chromium --headless
+# 2) 可直接打开：缺失 profile 会按本次 engine/headless 自动创建
+bk open demo --engine chromium --headless --url https://example.com
 
-# 3) 打开页面：返回 page_state + 可交互 refs + 正文；首次可能等最多 12s 过盾
-bk open demo --url https://example.com
-
-# 4) 看一眼页面（大页面用分页，避免把整页塞进模型上下文）
+# 3) 看一眼页面（大页面用分页，避免把整页塞进模型上下文）
 bk snap -p demo --max-refs 80 --text-offset 0
 # 需要某段正文时：
 bk text -p demo --offset 0 --max-chars 2000
 
-# 5) 动作：用上一步拿到的 ref（如 e1）点击；页面变化后必须重新 snap
+# 4) 动作：用上一步拿到的 ref（如 e1）点击；页面变化后必须重新 snap
 bk click -p demo e1
 bk snap -p demo
 
-# 6) 收尾与数据检查
+# 5) 收尾与数据检查
 bk close -p demo
 bk data status
 bk data clean --dry-run
@@ -129,7 +126,7 @@ bk data clean --dry-run
 | `code: VAULT_LOCKED` | 隐私库已加密但当前缺少口令/密钥文件：设置 `BK_VAULT_PASSPHRASE` 或恢复密钥文件 `BK_VAULT_KEY_FILE`（默认 `data/privacy_vault.key`） |
 | `code: PROVIDER_MISSING` | `fetch/extract` 缺少可选 Scrapling；安装或改用浏览器 `open/snap`，不影响主流程 |
 | 打开页面卡住/连接失败 | 先 `bk status`，卡死用 `bk stop` 等 2 秒后重试；`bk doctor` 检查引擎与守护进程 |
-| `bk open demo` 提示 profile 不存在 | 首次先 `bk profile create demo --engine chromium --headless`（README 示例均已补这一步） |
+| `bk open demo` 提示 `INVALID_PROFILE` | profile 名称仅允许 1~40 位字母/数字/-/_；正常缺失的 profile 会自动创建并在回执带 `profile_created: true` |
 | 未知/失效 ref（`STALE_HANDLE`） | 页面已变化，重新 `bk snap` 获取新 ref；旧 ref 不再回退到 CSS 等待 |
 | 参数缺失（`TARGET_REQUIRED` / `URL_REQUIRED`） | 不会重试循环：先 `bk snap` 取 target，或给 `goto` 补 `url` |
 | `bk doctor` 内核/指纹模型显示 false | 先确认已执行 `python -W ignore -m camoufox fetch` / `python tools/bootstrap_fpgen.py`；v1.24 的 doctor 已兼容真实安装路径和 `values.dat.zst`。国内直连 GitHub 下载 GeoIP/fpgen 超时属于网络环境，可预置缓存或配置代理后再下载 |

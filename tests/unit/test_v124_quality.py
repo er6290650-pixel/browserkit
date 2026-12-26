@@ -1,5 +1,6 @@
 """v1.24 第二轮评审确定性缺陷回归（纯离线，不启动浏览器）。"""
 import asyncio
+import json
 import sys
 import types
 from pathlib import Path
@@ -28,6 +29,7 @@ def test_stale_ref_fails_immediately_without_css_fallback():
         g = contract.exception_guidance(e)
         assert g["ok"] is False and g["code"] == "STALE_HANDLE"
         assert g["next_action"]["action"] == "observe"
+        assert g["retryable"] is False
     else:
         raise AssertionError("未知 ref 应抛 StaleRefError")
 
@@ -61,6 +63,33 @@ def test_missing_target_and_url_return_non_retryable_invalid_params():
         assert out["ok"] is False
         assert out["retryable"] is False
         assert out["next_action"]["action"] == "observe"
+
+
+def test_open_auto_creates_missing_profile(monkeypatch):
+    created = {}
+    monkeypatch.setattr(daemon.bk_config, "profile_names", lambda: ["default"])
+
+    def _create(name, **kw):
+        created[name] = kw
+
+    monkeypatch.setattr(daemon.bk_config, "create_profile", _create)
+    assert daemon._ensure_open_profile("cf1", {"engine": "camoufox", "headless": True}) is True
+    assert created == {"cf1": {"engine": "camoufox", "headless": True}}
+    monkeypatch.setattr(daemon.bk_config, "profile_names", lambda: ["default", "cf1"])
+    assert daemon._ensure_open_profile("cf1", {}) is False
+
+
+def test_cli_argparse_error_is_structured_json(capsys):
+    parser = cli.build_parser()
+    try:
+        parser.parse_args(["click", "-p", "chrome"])
+    except SystemExit as e:
+        assert e.code == 2
+    else:
+        raise AssertionError("缺少 target 应触发参数错误")
+    out = json.loads(capsys.readouterr().err)
+    assert out["ok"] is False and out["code"] == "INVALID_ARGS"
+    assert out["retryable"] is False and out["next_action"]["action"] == "observe"
 
 
 def test_fingerprint_failed_checks_include_expected_actual_detail():

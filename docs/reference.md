@@ -328,3 +328,10 @@ MCP 客户端配置（通用）：
 - `bk fp check`：新增 `failed_checks` / `warned_checks`（`key/level/expected/actual/hint/detail`）。
 - 测试：`tests/unit/test_vault_crypto_data.py` 5 项、`tests/unit/test_v124_quality.py` 7 项；全量 189 passed；本地 fixture `tests/smoke_test.py` 87/87、`tests/agent_protocol_regression.py` 55/55。
 - 完整中英免责声明见 `docs/MODES.md` 第 13 节；插件可选依赖边界见 `docs/PLUGINS.md` 第 10 节。
+
+## v1.24.1 补丁：open 自动建 profile、CLI JSON 参数错误与回归脚本兼容
+
+- `POST /open` / `bk open`：profile 不存在时按传入 `engine`/`headless` 自动创建，成功回执附 `profile_created: true`；名称非法返回 `INVALID_PROFILE`（`retryable=false`）。
+- `bk` 参数解析错误：统一输出 JSON `{"ok":false,"code":"INVALID_ARGS","error":"...","retryable":false,"next_action":{"action":"observe"}}` 并以退出码 2 结束；不再输出 argparse 文本 usage。
+- 失败指引：`STALE_HANDLE` / `STALE_SNAPSHOT` / `SNAPSHOT_REQUIRED` 改为 `retryable=false`；旧接口 ref 语法是 `e1` 或 `ref=...`（`r999999` 非 ref 语法）。
+- `tests/agent_protocol_regression.py`：测试期间临时开启信任并恢复 `runtime.json`（兼容 cookies/`confirm_token` 默认打码），干净环境 55/55。

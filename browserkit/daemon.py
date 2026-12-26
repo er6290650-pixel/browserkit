@@ -34,6 +34,7 @@ from browserkit import (__version__, adaptive, batch, engine_health, journal, mo
                         privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
+from browserkit import config as bk_config  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
 from browserkit.agent.contract import enrich_failure, exception_guidance  # noqa: E402
 
@@ -190,9 +191,31 @@ def _decorate(s, res, ctx):
     return res
 
 
+def _ensure_open_profile(profile, payload):
+    """v1.24.1：open 遇到缺失 profile 时按传入 engine/headless 自动创建，返回是否新建。"""
+    if profile in bk_config.profile_names():
+        return False
+    init = {}
+    if payload.get("engine"):
+        init["engine"] = payload["engine"]
+    if payload.get("headless") is not None:
+        init["headless"] = bool(payload["headless"])
+    bk_config.create_profile(profile, **init)
+    return True
+
+
 async def _handle_open_inner(payload):
     profile = payload.get("profile") or "default"
     url = payload.get("url")
+    profile_created = False
+    try:
+        profile_created = _ensure_open_profile(profile, payload)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "INVALID_PROFILE", "profile": profile,
+                "error": f"{type(e).__name__}: {e}",
+                "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能与已有 profile 冲突。",
+                "retryable": False,
+                "next_action": {"action": "profile_create", "why": "先修正 profile 名称后重新 open"}}
     async with CTRL_LOCK:
         s = SESSIONS.get(profile)
         if s is not None and not _alive(s):
@@ -289,7 +312,12 @@ async def _handle_open_inner(payload):
             journal.session_start(s, profile)
         except Exception:
             pass
-        return {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
+        out = {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
+        if profile_created:
+            out["profile_created"] = True
+            out["profile_created_note"] = (f"profile '{profile}' 不存在，已按本次 open 的 engine/headless 自动创建；"
+                                           "之后可用 bk profile set 调整或 bk profile delete 删除。")
+        return out
 
 
 def _fire_plugin_hooks(res, event, profile, t0, action=None):

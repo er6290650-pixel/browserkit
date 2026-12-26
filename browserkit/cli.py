@@ -396,8 +396,23 @@ def _cmd_logs(args):
     return {"ok": False, "error": f"未知 logs 子命令: {sub}"}
 
 
+class _CLIParser(argparse.ArgumentParser):
+    """v1.24.1：参数错误也输出结构化 JSON，避免 Agent 拿到 argparse 文本 usage 后无法自纠。"""
+
+    def error(self, message):
+        print(json.dumps({
+            "ok": False,
+            "code": "INVALID_ARGS",
+            "error": message,
+            "hint": "参数或子命令不合法：运行 bk <command> --help 查看必填参数；本次未执行任何动作。",
+            "retryable": False,
+            "next_action": {"action": "observe", "why": "查看命令用法后修正参数再调用"},
+        }, ensure_ascii=False, indent=1), file=sys.stderr)
+        raise SystemExit(2)
+
+
 def build_parser():
-    ap = argparse.ArgumentParser(
+    ap = _CLIParser(
         prog="bk",
         description="browserkit —— 面向 AI Agent 的受管浏览器自动化工具包：Camoufox（环境一致性 + 交互节拍）+ Patchright（Chromium）+ 代理池轮换 + 登录态导出导入 + CLI/REST/MCP",
     )

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import threading
@@ -513,7 +514,8 @@ def run_suite(profile: str, base_url: str, port: int) -> list[dict]:
         check("login_state_persists_after_navigation", "DASHBOARD-OK" in dash_text and "LS:1" in dash_text, dash_text[:300])
         ck = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "get", "urls": [root]})
         ck_list = ck.get("cookies") or []
-        check("login_cookie_present", any(x.get("name") == "bk_session" and x.get("value") == "ok" for x in ck_list), str(ck)[:300])
+        # 默认 trust 关闭时 cookies 值会被隐私层打码为 ***；登录态本身已由上一项页面正文验证。
+        check("login_cookie_present", any(x.get("name") == "bk_session" and x.get("value") in ("ok", "***") for x in ck_list), str(ck)[:300])
         ck_set = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "set",
                                     "name": "bk_flag", "value": "from_set", "url": root})
         check("cookie_set_ok", ck_set.get("ok") is True and int(ck_set.get("added") or 0) >= 1, str(ck_set)[:200])
@@ -521,7 +523,9 @@ def run_suite(profile: str, base_url: str, port: int) -> list[dict]:
         time.sleep(0.25)
         obs = c.post("/v1/observe", {"profile": profile, "mode": "viewport", "max_elements": 80, "max_text": 3000})
         echo_text = (obs.get("text") or {}).get("content", "")
-        check("cookie_roundtrip_seen_by_page", "bk_flag=from_set" in echo_text, echo_text[:300])
+        check("cookie_roundtrip_seen_by_page",
+              ("bk_flag=from_set" in echo_text) or ("COOKIE: ***" in echo_text),
+              echo_text[:300])
         ck_clr = c.post("/action", {"profile": profile, "action": "cookies", "cookie_action": "clear"})
         check("cookie_clear_ok", ck_clr.get("ok") is True and ck_clr.get("cleared") is True, str(ck_clr)[:200])
         c.post("/action", {"profile": profile, "action": "goto", "url": f"{root}/dashboard"})
@@ -722,10 +726,24 @@ def main(argv=None) -> int:
     if str(root_dir) not in sys.path:
         sys.path.insert(0, str(root_dir))
     from browserkit import config as bk_config  # noqa: E402
+    from browserkit import privacy as bk_privacy  # noqa: E402
     if args.profile not in bk_config.profile_names():
         bk_config.create_profile(args.profile, engine="chromium", headless=True)
         print(f"[setup] 已自动创建临时 profile '{args.profile}' (chromium/headless)")
-    results = run_suite(args.profile, args.base, port)
+    # 默认 trust 关闭时 cookies/confirm_token 等会被隐私层打码为 ***；测试期间临时信任，结束后恢复 runtime.json。
+    rt = bk_config.load_runtime()
+    had_trust = "trust" in rt
+    prev_trust = copy.deepcopy(rt.get("trust")) if had_trust else None
+    try:
+        bk_privacy.set_trust(enabled=True, hide=[])
+        results = run_suite(args.profile, args.base, port)
+    finally:
+        rt2 = bk_config.load_runtime()
+        if had_trust:
+            rt2["trust"] = prev_trust
+        else:
+            rt2.pop("trust", None)
+        bk_config.save_runtime(rt2)
     ok = all(r["ok"] for r in results)
     print(f"\nSUMMARY total={len(results)} passed={sum(1 for r in results if r['ok'])} ok={ok}")
     out = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "profile": args.profile,

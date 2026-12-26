@@ -199,6 +199,13 @@ The context-efficiency and cache-friendly features only optimize local tool rece
 - **确定性 E2E**：`tests/agent_protocol_regression.py` 自动创建缺失 profile，使用本地 fixture 覆盖登录态、Cookie、同源 iframe、dialog、下载与不可逆确认刹车（55 项）；`tests/smoke_test.py` 补齐 `tests/site` 静态站点，并临时开启信任模式以验证真实导出/Cookie，结束恢复 `config/runtime.json`，本地 fixture 会话强制 `proxy=direct`（87 项）。
 - **第二轮评审修复**：`bk doctor` 复用 `engine_health` 探测并兼容 fpgen `values.dat.zst`；缺失 `target`/`url` 统一返回不可重试的 `TARGET_REQUIRED`/`URL_REQUIRED`；未知/已失效旧接口 ref 立即抛 `STALE_HANDLE`（不再回退 CSS 等待 15 秒）；`bk fp check` 增加 `failed_checks`/`warned_checks` 扁平摘要（含 expected/actual/detail）。
 
+### v1.24.1 补丁（第三轮实测反馈）
+
+- `open` 遇到缺失 profile 时自动按本次 `engine`/`headless` 创建（回执含 `profile_created: true` 与说明；名称非法返回不可重试的 `INVALID_PROFILE`），`bk open cf1 --engine chromium --url ...` 可一条命令跑通。
+- CLI 参数/子命令错误改为结构化 JSON（`code: INVALID_ARGS`、`retryable: false`、`next_action: observe`），与 daemon/MCP 的错误风格统一，不再输出 argparse 文本 usage。
+- `STALE_HANDLE` / `STALE_SNAPSHOT` / `SNAPSHOT_REQUIRED` 明确 `retryable: false`（必须先 `observe`/`snapshot`，不要原样重试）；旧接口 ref 仍使用 `e1` 或 `ref=...` 语法，`r999999` 不是 ref 语法，会被当作 CSS 选择器。
+- `tests/agent_protocol_regression.py` 在测试期间临时开启信任并在结束后恢复 `config/runtime.json`，解决默认 `trust` 关闭时 cookies/`confirm_token` 被打码为 `***` 的问题；同时保留对 masked 值的兼容断言，干净环境可完整跑通 55 项。
+
 ### 完整中英免责声明 / Full bilingual disclaimer
 
 - 中文：跨平台隐私库加密仅提供本机静态数据保护（依赖本机口令或密钥文件权限，不是 HSM、安全擦除或能对抗同时读取库与密钥文件的本机攻击者）；`bk data clean` 默认预演、需显式 `--yes`，清理范围仅所列数据类别；本地 fixture E2E 是确定性冒烟基线，不保证任何第三方站点的反自动化检测结果；网络下载（GitHub GeoIP/fpgen）失败、控制台编码差异属于运行环境问题；仅用于你自有或明确获授权的站点与合法自动化/QA，不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，也不承诺 100% 防护；软件按“现状”提供，不附带任何明示或暗示担保，使用者需自行遵守适用法律与站点条款。

@@ -112,7 +112,7 @@ def guidance_for(code: str, message: str = "", details=None, context: str | None
         return {
             "next_action": _next("observe", {}, "页面或快照已变化，重新获取观察结果和 handle"),
             "hint": "ref/handle/snapshot_id 已过期：重新 snapshot（旧接口）或 /v1/observe，再使用新 handle 操作。",
-            "retryable": True,
+            "retryable": False,
         }
     if c in ("TARGET_REQUIRED", "INVALID_HANDLE", "INVALID_ACTION", "ACTION_NOT_IMPLEMENTED", "FIELDS_REQUIRED",
              "INVALID_FIELD", "TOO_MANY_FIELDS", "SELECT_VALUE_REQUIRED", "URL_REQUIRED"):
