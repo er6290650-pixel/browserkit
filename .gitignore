@@ -25,3 +25,6 @@ release.local.json
 # build outputs
 dist/
 .pytest_cache/
+
+# Node adapter dependencies (build output adapters/dsh-browserkit/lib is committed)
+node_modules/

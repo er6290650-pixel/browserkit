@@ -295,6 +295,7 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - 本地策略遥测 / 隐私契约 / 完整免责声明（v1.17）：`docs/TELEMETRY.md`（真身 `skills\browserkit\references\TELEMETRY.md`）
 - 批量与脚本工作流 / 显式 opt-in 本地 Python / 完整免责声明（v1.18）：`docs/BATCH.md`（真身 `skills\browserkit\references\BATCH.md`）
 - Lightpanda 外部只读抓取后端 / AGPL-3.0 边界 / 完整中英免责声明（v1.19）：`docs/LIGHTPANDA.md`（真身 `skills\browserkit\references\LIGHTPANDA.md`）
+- DeepSeek Harness（DSH）集成（MCP 接入 + 原生 Cordis 适配器）：`docs/DSH.md`（适配器 `adapters/dsh-browserkit/README.md`）
 - 全量需求与实现状态（已实现/占位/后续）：`docs/REQUIREMENTS.md`
 - 通用韧性手册（遇盾/找接口/取密钥/止损的时间盒与判断树）：`references/resilience-playbook.md`
 - 代理源参考（apihz 付费接口 + 免登录免费源实测）：`references/proxy-sources.md`

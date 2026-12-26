@@ -1,0 +1,53 @@
+{
+  "name": "dsh-browserkit",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness (DSH) Cordis plugin that exposes three browserkit daemon tools: bk_open, bk_snap, bk_close.",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.5 <0.4.0",
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.2.1 <5",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.5 <0.4.0",
+    "@deepseek-ai/schemastery": ">=3.20.1 <4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "3.20.1",
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

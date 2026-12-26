@@ -1,0 +1,11 @@
+# DSH bundle layer: mounts the dsh-browserkit Cordis plugin.
+# Per-user values (especially tokenFile) belong in the profile's cordis.patch.yml:
+#   - id: dsh-browserkit
+#     config:
+#       baseUrl: http://127.0.0.1:8765
+#       tokenFile: D:/repos/browserkit/data/daemon.token
+#       profile: default
+#       timeoutMs: 120000
+- insert:
+    - id: dsh-browserkit
+      name: dsh-browserkit
