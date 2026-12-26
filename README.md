@@ -1,7 +1,7 @@
 # Geodesic
 
-**Managed browser automation for AI agents — reproducible profiles, self-explaining replies, local audit logs.**  
-**让 AI Agent 稳定操作真实浏览器 —— 持久 profile、自解释回执、本地可审计。**
+**像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
+**Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
 [![version](https://img.shields.io/badge/version-1.27.1-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
@@ -12,24 +12,32 @@
 
 ![Geodesic demo](docs/media/demo.gif)
 
-> One action per command, one JSON per reply, and every reply carries a compass (`ok / code / next_action / hint`) so an unfamiliar agent can drive a real browser without getting lost.  
-> 一次命令一个动作、一次一个 JSON；回执自带 `ok / code / next_action / hint`，陌生 Agent 也能按图索骥。
+> **测地线（Geodesic）是曲面上两点之间的最短路径。**  
+> Geodesic 把浏览器自动化也当作一道最短路径问题：不是让 Agent 在页面里反复试探、绕路和重试，而是用尽可能少的交互、尽可能稳的状态转移，把页面从「当前状态」直接送到「目标状态」。
+>
+> *A geodesic is the shortest path between two points on a curved surface. Geodesic applies that idea to browser automation: fewer interactions, fewer detours, stable state transitions — from here to done.*
 
-## Why Geodesic / 为什么选择 Geodesic
+## 初心 / First principles
 
-- **Agent 友好**：`open → snap → act(ref) → snap → close`，错误回执直接给 `code / hint / next_action.command`，失败还会附本机诊断包（截图、outerHTML 摘要、Top3 候选）。
-- **可复现的浏览器环境**：每个 profile 独立保存 cookies / localStorage、locale、timezone、UA、视口与代理；内置 Chromium（Patchright）与 Camoufox（Firefox）双引擎。
-- **本地优先与可审计**：隐私引用库、操作日志、策略遥测默认留在本机、不自动上传；不可逆动作有确认刹车。
-- **开箱即用**：Windows 绿色包解压即跑（内嵌 Python，复用本机 Chrome/Edge），支持 CLI、MCP（stdio）与本地 REST `/v1`。
-- **不止浏览器操作**：统一下载器、批量/脚本工作流、声明式站点规则、提示词注入防护、运行模式、插件与扩展生态按需启用。
+**拟人的外壳，机器的内核；流水线化、自动化、强鲁棒，永远优先走最短实现路径。**
 
-| 场景 | Geodesic 的做法 |
-|---|---|
-| 让 Claude / Cursor 等 Agent 真正操作浏览器 | MCP 工具 + JSON 回执；`next_action.command` 可直接复制执行 |
-| 多账号 / 登录态隔离 | 一账号一 profile，独立 cookies、代理、时区与指纹声明 |
-| 自动化脚本总是“找不到元素” | 快照 ref + 自适应定位 + 失败诊断包；失效 ref 立即 `STALE_HANDLE` |
-| 担心敏感值进入模型上下文 | 隐私引用 `<bk:...>` + 本机隐私库；Cookie/凭据默认脱敏 |
-| 内网 / 合规要求本地运行 | 本机 daemon（回环 + Token）、本地日志、策略遥测默认关闭不上传 |
+- **拟人的外壳，真实的环境** — 不用脱离页面的伪请求，而是真实浏览器、真实 profile 与真实登录态：独立 cookies / localStorage、locale、timezone、UA、视口与代理；Chromium（Patchright）与 Camoufox（Firefox）双引擎。  
+  *A human-shaped shell: real browser, isolated profiles, persistent login state and a consistent fingerprint baseline.*
+
+- **机器的内核，稳定的执行力** — 常驻本地 daemon 管理会话，CLI / MCP / 本地 REST 共用同一套浏览器能力；动作、结果、错误全部结构化，适合接入 Agent、脚本与流水线，而不是靠人盯着截图点鼠标。  
+  *Machine-grade core: a persistent local daemon, structured JSON receipts and one execution surface across CLI, MCP and local REST.*
+
+- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用，少起进程、少绕路。  
+  *Shortest path: observe once, act on a stable ref, and collapse repeated steps into batch or crawl calls.*
+
+- **不绕路，也不假装成功** — 回执尊重事实：失效 ref 返回 `STALE_HANDLE`，加载失败页返回 `PAGE_LOAD_ERROR`，错误附 `code / hint / next_action` 和本机诊断包，让 Agent 立即修正，而不是在无效循环里打转。  
+  *No detours, no false greens: explicit error codes, actionable next steps and local diagnostics instead of silent retries.*
+
+- **强鲁棒、可复现、可审计** — 不可逆动作有确认刹车，提示词注入有本地防护，敏感值走隐私引用库、不直接进入模型上下文；日志、操作记录与策略遥测默认留在本机、不自动上传。  
+  *Robust and auditable by default: confirmation brakes, prompt-injection guard, privacy references and local-first logs.*
+
+- **为自动化与规模化而生** — 隔离的多 profile、批量与脚本工作流、统一下载器、声明式站点规则和插件生态；保留单次操作的确定性，也为流水线编排、批量任务和大规模并发留足空间。  
+  *Built for automation at scale: isolated profiles, batch/script workflows, unified downloads, declarative site rules and a plugin ecosystem — deterministic in one step, orchestration-ready at scale.*
 
 > 完整能力矩阵（40+ 项，按版本演进）见 [`docs/FEATURES.md`](docs/FEATURES.md)。
 
