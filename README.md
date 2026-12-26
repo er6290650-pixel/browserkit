@@ -1,21 +1,21 @@
-# browserkit
+# Geodesic
 
 **Managed browser automation for AI agents — reproducible profiles, self-explaining replies, local audit logs.**  
 **让 AI Agent 稳定操作真实浏览器 —— 持久 profile、自解释回执、本地可审计。**
 
-[![version](https://img.shields.io/badge/version-1.27.1-blue.svg)](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1)
+[![version](https://img.shields.io/badge/version-1.27.1-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
 
-[⬇ Windows 绿色版 v1.27.1](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
+[⬇ Windows 绿色版 v1.27.1](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
 
-![browserkit demo](docs/media/demo.gif)
+![Geodesic demo](docs/media/demo.gif)
 
 > One action per command, one JSON per reply, and every reply carries a compass (`ok / code / next_action / hint`) so an unfamiliar agent can drive a real browser without getting lost.  
 > 一次命令一个动作、一次一个 JSON；回执自带 `ok / code / next_action / hint`，陌生 Agent 也能按图索骥。
 
-## Why browserkit / 为什么选择 browserkit
+## Why Geodesic / 为什么选择 Geodesic
 
 - **Agent 友好**：`open → snap → act(ref) → snap → close`，错误回执直接给 `code / hint / next_action.command`，失败还会附本机诊断包（截图、outerHTML 摘要、Top3 候选）。
 - **可复现的浏览器环境**：每个 profile 独立保存 cookies / localStorage、locale、timezone、UA、视口与代理；内置 Chromium（Patchright）与 Camoufox（Firefox）双引擎。
@@ -23,7 +23,7 @@
 - **开箱即用**：Windows 绿色包解压即跑（内嵌 Python，复用本机 Chrome/Edge），支持 CLI、MCP（stdio）与本地 REST `/v1`。
 - **不止浏览器操作**：统一下载器、批量/脚本工作流、声明式站点规则、提示词注入防护、运行模式、插件与扩展生态按需启用。
 
-| 场景 | browserkit 的做法 |
+| 场景 | Geodesic 的做法 |
 |---|---|
 | 让 Claude / Cursor 等 Agent 真正操作浏览器 | MCP 工具 + JSON 回执；`next_action.command` 可直接复制执行 |
 | 多账号 / 登录态隔离 | 一账号一 profile，独立 cookies、代理、时区与指纹声明 |
@@ -38,7 +38,7 @@
 
 ### 方式 A：Windows 绿色包（推荐，零安装）
 
-从 [Releases v1.27.1](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1) 下载 `browserkit-lite-1.27.1.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
+从 [Releases v1.27.1](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1) 下载 `browserkit-lite-1.27.1.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
 
 ```powershell
 .\bk.cmd --version
