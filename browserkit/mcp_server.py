@@ -22,11 +22,11 @@ RISK_OPTS = {"risk": {"type": "string", "enum": ["normal", "irreversible"],
 
 TOOLS = [
     {"name": "browser_open",
-     "description": "打开（或复用）一个受管浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/环境配置都保存在该 profile 下）。engine: camoufox(Firefox 引擎级环境参数 + 交互节拍，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填 direct / auto / 代理池 id / 代理 URL；不填则按 profile.proxy（v1.25 起 null=直连，auto=代理池自动选健康节点）。默认只允许 http/https/about:blank，file:// 本地 HTML 需显式 allow_local_file=true 且不能是目录。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
+     "description": "打开（或复用）一个受管浏览器会话并可选访问 URL。profile 是持久化身份（cookies/localStorage/环境配置都保存在该 profile 下）。engine: camoufox(Firefox 引擎级环境参数 + 交互节拍，默认) 或 chromium(Patchright+系统Chrome)。proxy 可填 direct / auto / 代理池 id / 代理 URL；不填则按 profile.proxy（v1.25 起 null=直连，auto=代理池自动选健康节点）。默认只允许 http/https/about:blank，file:// 本地 HTML 需显式 allow_local_file=true 且不能是目录。ephemeral=true 时临时 profile（自动命名 eph_<随机>，close/空闲回收后自动删除；显式传入已有持久 profile 会拒绝）。返回会话信息 + 首屏快照（带 ref 的元素列表与正文）。",
      "inputSchema": {"type": "object", "properties": {
          "profile": S, "url": S, "engine": {"type": "string", "enum": ["camoufox", "chromium"]},
          "headless": B, "proxy": S, "fallback": {"type": "string", "enum": ["off", "dallas"]},
-         "allow_local_file": B}}},
+         "allow_local_file": B, "ephemeral": B}}},
     {"name": "browser_close",
      "description": "关闭会话（浏览器进程退出，登录态与环境配置档案保留在 profile 目录中，下次 open 自动恢复）。默认带阶段保护：页面在访问验证/验证码/提交中/跳转中会拒绝静默关闭并返回 code=SESSION_PENDING、phase_state 与 next_action；确认要立即关闭时传 force=true。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "force": B}}},
@@ -286,9 +286,14 @@ def select_tools(mode=None):
 def call_tool(name, args):
     prof = args.get("profile") or "default"
     if name == "browser_open":
-        return client.api_open(profile=args.get("profile") or "default", url=args.get("url"),
+        eph = bool(args.get("ephemeral"))
+        prof_arg = args.get("profile")
+        if eph and not (isinstance(prof_arg, str) and prof_arg.strip()):
+            prof_arg = None
+        return client.api_open(profile=prof_arg if (prof_arg is not None or eph) else "default", url=args.get("url"),
                                engine=args.get("engine"), headless=args.get("headless"), proxy=args.get("proxy"),
-                               fallback=args.get("fallback"), allow_local_file=bool(args.get("allow_local_file")))
+                               fallback=args.get("fallback"), allow_local_file=bool(args.get("allow_local_file")),
+                               ephemeral=eph)
     if name == "browser_close":
         return client.api_close(prof, force=bool(args.get("force")))
     if name == "browser_sessions":

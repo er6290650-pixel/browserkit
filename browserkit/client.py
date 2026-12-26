@@ -136,9 +136,15 @@ def ensure_daemon(start_timeout=30):
 
 
 def api_open(profile="default", url=None, engine=None, headless=None, proxy=None, fallback=None,
-             allow_local_file=False):
+             allow_local_file=False, ephemeral=False):
     ensure_daemon()
-    payload = {"profile": profile}
+    payload = {}
+    if ephemeral:
+        payload["ephemeral"] = True
+        if profile is not None:
+            payload["profile"] = profile
+    else:
+        payload["profile"] = profile if profile is not None else "default"
     if url:
         payload["url"] = url
     if allow_local_file:

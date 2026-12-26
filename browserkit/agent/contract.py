@@ -17,6 +17,24 @@ STATUS_FAILED = "failed"
 STATUS_BLOCKED = "blocked"
 STATUS_STALE = "stale"
 
+# v1.26：机器可读错误码目录（bk spec --json 与文档共用）
+KNOWN_ERROR_CODES = [
+    "NOT_OPEN", "OPEN_FAILED", "BROWSER_OPEN_FAILED", "SESSION_DEAD", "SESSION_PENDING",
+    "STALE_HANDLE", "STALE_SNAPSHOT", "SNAPSHOT_REQUIRED",
+    "URL_SCHEME_NOT_ALLOWED", "LOCAL_FILE_HOST_NOT_ALLOWED", "LOCAL_DIRECTORY_NOT_ALLOWED", "INVALID_URL",
+    "INVALID_PROFILE", "PROFILE_NOT_FOUND", "INVALID_PROFILE_NAME",
+    "PROXY_UNAVAILABLE", "PROXY_UNREACHABLE", "PROXY_ERROR", "DAEMON_VERSION_MISMATCH",
+    "TARGET_REQUIRED", "INVALID_HANDLE", "INVALID_ACTION", "ACTION_NOT_IMPLEMENTED", "FIELDS_REQUIRED",
+    "INVALID_FIELD", "TOO_MANY_FIELDS", "SELECT_VALUE_REQUIRED", "URL_REQUIRED",
+    "ELEMENT_NOT_ACTIONABLE", "OCCLUDED", "OUT_OF_VIEWPORT", "HIT_TEST_FAILED", "NOT_VISIBLE",
+    "TARGET_NOT_FOUND", "AMBIGUOUS_TARGET", "TIMEOUT", "NAVIGATION_IN_PROGRESS",
+    "SELECT_OPTION_NOT_FOUND", "SELECT_NOT_CONFIRMED", "FILE_NOT_FOUND", "FILES_REQUIRED",
+    "CAPTCHA", "TWO_FACTOR", "LOGIN_REQUIRED", "RISK_CONFIRM", "CHALLENGE",
+    "EXPECTATION_FAILED", "VALUE_NOT_CONFIRMED", "NO_OBSERVED_CHANGE", "FILL_MANY_PARTIAL",
+    "UPLOAD_NOT_CONFIRMED", "NO_SCROLL_CHANGE", "CONFIRMATION_REQUIRED", "EPHEMERAL_PROFILE_EXISTS",
+    "ADAPTIVE_LOW_CONFIDENCE", "ACTION_FAILED",
+]
+
 
 def error_obj(code: str, message: str, details=None) -> dict:
     out = {"code": code, "message": str(message)}
@@ -126,6 +144,12 @@ def guidance_for(code: str, message: str = "", details=None, context: str | None
             "hint": "profile 名只能含字母/数字/-/_（1~40 字符），不能为空、不能含斜杠、不能使用 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9），不能静默回退 default。",
             "retryable": False,
         }
+    if c == "EPHEMERAL_PROFILE_EXISTS":
+        return {
+            "next_action": _next("open", {"ephemeral": True}, "已有同名持久 profile；省略名称并用 --ephemeral 自动生成 eph_<随机> 临时 profile"),
+            "hint": "open --ephemeral 不会覆盖已有持久 profile；请换一个未占用的 profile 名称，或直接省略名称自动生成 eph_<随机>。",
+            "retryable": False,
+        }
     if c in ("PROXY_UNAVAILABLE", "PROXY_UNREACHABLE", "PROXY_ERROR"):
         return {
             "next_action": _next("shell", {"command": "bk proxy test"}, "检查代理节点健康或改用 --proxy direct"),
@@ -217,7 +241,7 @@ def exception_guidance(exc: BaseException, context: str | None = None) -> dict:
     }
     if context:
         out["context"] = context
-    return out
+    return enrich_failure(out, context=context)
 
 
 def enrich_failure(res: dict, context: str | None = None) -> dict:
@@ -244,4 +268,134 @@ def enrich_failure(res: dict, context: str | None = None) -> dict:
     res.setdefault("next_action", g["next_action"])
     res.setdefault("hint", g["hint"])
     res.setdefault("retryable", g["retryable"])
+    try:
+        from .. import diagnostics as _diag
+        fc, env_rel = _diag.classify_failure(str(res.get("code") or code or ""), message or str(res.get("error") or ""))
+        res.setdefault("failure_class", fc)
+        res.setdefault("env_related", env_rel)
+    except Exception:
+        pass
+    return attach_next_command(res)
+
+# ---------- v1.26：可执行 next_action.command ----------
+import re as _re
+
+
+def _qarg(v) -> str:
+    s = "" if v is None else str(v)
+    if not s:
+        return '""'
+    if _re.search(r'[\s"&|<>^]', s):
+        return '"' + s.replace('"', r'\"') + '"'
+    return s
+
+
+def command_for_next_action(action: str, params: dict | None = None, profile: str | None = None) -> str | None:
+    """把结构化 next_action 转成一条可直接复制的 CLI 命令（无法安全推导时返回 None）。"""
+    a = str(action or "").strip()
+    p = params if isinstance(params, dict) else {}
+    if a == "shell":
+        cmd = p.get("command")
+        return str(cmd) if cmd else None
+    prof = str(p.get("profile") or profile or "default")
+    if not prof or prof == "None":
+        prof = "default"
+    if a == "open":
+        eph = bool(p.get("ephemeral"))
+        explicit = p.get("profile") or p.get("name")
+        if eph:
+            parts = ["bk", "open"]
+            if explicit:
+                parts.append(_qarg(explicit))
+            if p.get("url"):
+                parts += ["--url", _qarg(p["url"])]
+            if p.get("allow_local_file"):
+                parts.append("--allow-local-file")
+            parts.append("--ephemeral")
+            return " ".join(parts)
+        parts = ["bk", "open", _qarg(prof)]
+        if p.get("url"):
+            parts += ["--url", _qarg(p["url"])]
+        if p.get("allow_local_file"):
+            parts.append("--allow-local-file")
+        return " ".join(parts)
+    if a in ("observe", "snapshot"):
+        return f"bk snap -p {_qarg(prof)}"
+    if a == "close":
+        cmd = f"bk close -p {_qarg(prof)}"
+        if p.get("force") or p.get("force_if_intentional"):
+            cmd += " --force"
+        return cmd
+    if a == "wait_then_close":
+        return f"bk close -p {_qarg(prof)}"
+    if a == "ack":
+        return f"bk ack -p {_qarg(prof)}"
+    if a == "logs":
+        sub = str(p.get("logs_cmd") or "tail")
+        if sub not in ("tail", "path", "note", "stats", "clear"):
+            sub = "tail"
+        cmd = f"bk logs {sub} -p {_qarg(prof)}"
+        if sub == "clear" and p.get("all"):
+            cmd += " --all"
+        return cmd
+    if a == "profile_list":
+        return "bk profile list"
+    if a == "profile_create":
+        name = p.get("name") or p.get("profile_name")
+        return f"bk profile create {_qarg(name)}" if name and name != "<profile>" else "bk profile create my-profile"
+    if a == "inject":
+        sub = str(p.get("inject_action") or p.get("inject_cmd") or "stage")
+        if sub not in ("stage", "list", "drop", "clear"):
+            sub = "stage"
+        return f"bk inject -p {_qarg(prof)} {_qarg(sub)}"
+    if a == "adapt":
+        sub = str(p.get("adapt_action") or "list")
+        cmd = f"bk adapt -p {_qarg(prof)} {_qarg(sub)}"
+        if p.get("selector") and sub != "list":
+            cmd += f" {_qarg(p['selector'])}"
+        return cmd
+    if a == "fetch":
+        if p.get("url"):
+            cmd = f"bk fetch {_qarg(p['url'])}"
+            if p.get("engine"):
+                cmd += f" --engine {_qarg(p['engine'])}"
+            return cmd
+        return "bk fetch https://example.com"
+    if a == "confirm":
+        cid = p.get("confirm_id") or p.get("id") or "<confirm_id>"
+        return f"bk confirm {_qarg(cid)} --yes"
+    if a == "health":
+        return "bk status"
+    if a == "doctor":
+        return "bk doctor"
+    if a == "trust":
+        return "bk trust show"
+    if a == "wait_clear":
+        cmd = f"bk wait-clear -p {_qarg(prof)}"
+        if p.get("timeout") is not None:
+            cmd += f" --timeout {int(p['timeout'])}"
+        return cmd
+    if a == "wait_and_observe":
+        return f"bk snap -p {_qarg(prof)}"
+    if a == "scroll_and_observe":
+        return f"bk scroll -p {_qarg(prof)} --direction down; bk snap -p {_qarg(prof)}"
+    if a in ("watch", "text"):
+        return f"bk text -p {_qarg(prof)}"
+    if a in ("provide_file", "human_or_confirm"):
+        return None
+    # 未知 action：不臆造命令，保留结构化 action/params 给调用方
+    return None
+
+
+def attach_next_command(res: dict, profile: str | None = None) -> dict:
+    """为响应里的 next_action 补 command（已有则保留；不修改原始 params/why）。"""
+    if not isinstance(res, dict):
+        return res
+    na = res.get("next_action")
+    if isinstance(na, dict) and na.get("action"):
+        if not na.get("command"):
+            cmd = command_for_next_action(str(na.get("action")), na.get("params") if isinstance(na.get("params"), dict) else {},
+                                          res.get("profile") or res.get("session_profile") or profile)
+            if cmd:
+                na["command"] = cmd
     return res

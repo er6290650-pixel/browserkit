@@ -1,4 +1,4 @@
-# browserkit Architecture / 架构说明（v1.25.0）
+# browserkit Architecture / 架构说明（v1.26.0）
 
 > 目标：在功能持续增长（双引擎 + 多运行模式 + 隐私库 + 插件/扩展/用户脚本 + 站点规则 + 生态闭环）的情况下，保持**单一职责、单向依赖、单一事实来源**，避免散乱和屎山。
 >
@@ -305,3 +305,12 @@ CLI/MCP/daemon never import it.
 - `browserkit/url_guard.py` centralizes top-level navigation validation (`http/https/about:blank` only by default; `file://` requires `--allow-local-file` and never permits directory listing) and raises structured `UrlPolicyError` (`URL_SCHEME_NOT_ALLOWED`, `LOCAL_DIRECTORY_NOT_ALLOWED`, `INVALID_URL`).
 - `Session` keeps a monotonic `_ref_next` counter and `_snapshot_url`; navigation/reload/tab switch clears `_ref_map`, so stale refs fail immediately with `STALE_HANDLE` instead of CSS waiting. Daemon `/health` exposes `version` + `root`; client restarts mismatched daemons before use.
 - Proxy semantics v1.25: `profile.proxy=null` = direct; `auto` = proxyd healthy-only selection; legacy configs migrate once via `proxy_semantics: 2`. Eval privacy is content-based using current cookie/storage values gathered by `Session.privacy_context()`.
+
+### 4.9 v1.26 Output contract, diagnostics & ephemeral profiles
+
+- `browserkit/output.py`: CLI-level response shaping (`shape_output`, `select_fields`, `estimate_tokens`, `parse_fields`). CLI `main()` pre-scans global `--brief`/`--fields`/`--est-tokens` before argparse so command-local flags such as `logs --full` keep working; `out()` attaches `next_action.command` and shapes the JSON only (no change to daemon actions, page state or logs).
+- `browserkit/diagnostics.py`: `classify_failure(code, message)` maps errors to a stable `failure_class` + `env_related`; `capture(session, ...)` asynchronously gathers viewport/element screenshots, outerHTML/text/box/matches, page state and top-3 heuristic candidates into local `data/diagnostics/<profile>/`; always best-effort and local-only. Daemon `handle_action` attaches `diagnostics` on exception and `ok:false` browser-action failures while the session is alive.
+- `browserkit/ephemeral.py`: registry in `data/ephemeral_profiles.json`; `open --ephemeral` creates `eph_<hex>` (never overwriting a persistent profile; `EPHEMERAL_PROFILE_EXISTS`), cleanup runs on close, idle GC and daemon start; `bk doctor --clean [--orphan] [--yes]` defaults to dry-run and only deletes registered ephemeral profiles and orphan profile/download dirs under `data/`.
+- `browserkit/spec.py`: `bk spec --json [--command ...]` reflects the argparse tree and `contract.KNOWN_ERROR_CODES` into a machine-readable `browserkit-spec/v1` capability catalogue (commands, args, error contract, output/next-action/diagnostics/ephemeral contracts, MCP tool names). It is descriptive only, not a dynamic third-party provider registry.
+- `next_action.command` is derived by `contract.command_for_next_action` in all response paths (CLI `out()`, daemon `_decorate`, `handle_v1`, exception fallback and `Handler._send`), falling back to the session profile where a legacy response omits top-level `profile`.
+- These layers are convenience and observability mechanisms, not security sandboxes or forensic erase: diagnostics are local unencrypted evidence that may contain sensitive page content; ephemeral cleanup is best-effort.

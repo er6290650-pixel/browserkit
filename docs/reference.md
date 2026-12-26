@@ -346,4 +346,27 @@ MCP 客户端配置（通用）：
 - **测试**：全量单测 207 passed；`smoke_test.py` 双引擎 88/0；`agent_protocol_regression.py` 55/55；真机复核见 `docs/MODES.md` §14。
 - 完整中英免责声明见 `docs/MODES.md` 第 14 节。
 
+## v1.26 新增 / 变更：Agent 输出契约与失败诊断
 
+### 输出整形与 next_action.command
+- 全局 CLI 选项（可放在任意命令位置）：`--brief`、`--fields a,b,page_state.url`、`--est-tokens`。`--brief` 丢弃 `mode_name/mode_features/session_clock/media_sniff/auto_delta/auto_meta/fallback/fallback_active/trust/ax/warnings`，`text` 截 600 字符（`text_truncated/text_original_chars`），`refs` 留 20（`refs_truncated/refs_count`）；`--fields` 支持点路径、始终保留 `ok`，失败时自动补 `code/error/hint/next_action/retryable/diagnostics`；`--est-tokens` 增 `_meta: {view, est_tokens, raw_est_tokens[, fields]}`。两者同传时 `--fields` 优先。
+- 响应整形模块 `browserkit/output.py`；CLI 在 `main()` 前预扫描这三个选项（`--full` 等命令自有选项不受影响），`out()` 统一 `attach_next_command` 后再整形。
+- `next_action.command` 由 `browserkit/agent/contract.py:command_for_next_action` 生成，覆盖 open（含 `--ephemeral`）、observe/snapshot、close/wait_then_close、ack、logs、profile_list/profile_create、inject、adapt、fetch、confirm、health、doctor、trust、wait_clear、wait_and_observe、scroll_and_observe、watch/text、shell；`provide_file`/`human_or_confirm`/未知 action 无 command。daemon `_decorate`、`handle_v1`、异常兜底与 `Handler._send` 都会补齐/保留。
+- 失败回执新增 `failure_class` 与 `env_related`（`browserkit/diagnostics.py:classify_failure`）。
+
+### 失败诊断包
+- 浏览器动作失败（异常或 `ok:false`）且会话存活时，daemon 调用 `diagnostics.capture(s, action, params, error, code)`，把结果放入回执 `diagnostics`：
+  `class`、`env_related`、`action`、`target`（若有）、`saved_at`、`page:{url,title,ready_state}`、`screenshots:{viewport, element?}`、`element?:{outer_html,text,box,matches}`、`candidates: Top3`、`note`。
+- 截图与 HTML 摘要保存在本机 `data/diagnostics/<profile>/`（不自动上传、不加密）；候选由 `_CANDIDATE_JS` 按 CSS/ref/text 启发式筛选，优先 `[data-bk-ref]`/CSS 匹配，找不到时回退文本匹配/可操作元素。失败发生在浏览器创建前（如 URL 校验）或会话已退出时只返回分类字段，不采图。
+- 相关模块：`browserkit/diagnostics.py`（`classify_failure/capture/write_report`）。
+
+### 临时 profile 与清理
+- `bk open --ephemeral [name]` 或 MCP `browser_open{ephemeral:true, profile?}`；不传名称自动生成 `eph_<6位hex>`；显式已有持久 profile 返回 `EPHEMERAL_PROFILE_EXISTS`（next_action 为 `bk open --ephemeral`）；URL 校验失败不创建临时 profile；open/snapshot 失败会立即清理刚创建的临时 profile。
+- 登记在 `data/ephemeral_profiles.json`；关闭/空闲回收/daemon 启动时调用 `ephemeral.cleanup_profile/cleanup_registered` 删除配置与 `data/profiles/<name>`、`data/downloads/<name>`；回执带 `ephemeral/ephemeral_purged/purged`。
+- `bk doctor --clean [--orphan] [--yes]`：默认 `dry_run=true` 只列出残留；`--yes` 真删；`--orphan` 同时列出/清理 `data/profiles` 下不在 `profiles.json` 且不在活跃 sessions 的目录。CLI 会尝试从 daemon `/health` 取活跃 sessions 作为保护。
+- 模块：`browserkit/ephemeral.py`；client `api_open(..., ephemeral=False)` 在 `ephemeral=True` 且未传 profile 时省略 profile 字段。
+
+### 机器能力目录
+- `bk spec --json [--command <名>]`（默认即 JSON）；输出 `schema_version: browserkit-spec/v1`、`version`、`agent_protocol`、`commands`（反射 argparse：command/aliases/summary/args/subcommands）、`command_groups`、`output_contract`、`next_action_contract`、`diagnostics_contract`、`ephemeral_profile_contract`、`errors`（KNOWN_ERROR_CODES + hint/retryable/next_action.command/failure_class）、`mcp_tools/mcp_tool_count`。模块：`browserkit/spec.py`。
+- 测试：全量单测 216 passed（新增 `test_v126_quality.py` 9 项）；隔离 daemon 冒烟 88/0；协议回归 55/55；真机复核见 `docs/MODES.md` §15。
+- 完整中英免责声明见 `docs/MODES.md` 第 15 节。

@@ -633,3 +633,12 @@ open <profile> --url URL  →  snap（拿 refs / text / frames）  →  动作�
 - **URL 安全**：`open/goto` 默认只允许 `http/https/about:blank`；`file://` 需显式 `--allow-local-file`（MCP `allow_local_file=true`）且只允许具体文件，目录返回 `LOCAL_DIRECTORY_NOT_ALLOWED`；`javascript:`/`data:`/`chrome:` 等返回不可重试 `URL_SCHEME_NOT_ALLOWED`。
 - **ref/profile/错误契约**：ref 编号全局递增，跨导航旧 ref 立即 `STALE_HANDLE`（`retryable=false`）；`r999999` 按 ref 语法即时失败。`bk open ""` 返回 `INVALID_PROFILE` 不回退 default；拒绝 `CON/PRN/AUX/NUL/COM1-9/LPT1-9` 与含斜杠名；`profile create/set` 参数/不存在错误结构化；`TARGET_REQUIRED`/`URL_REQUIRED` 带完整 `hint/retryable/next_action`；`profile_created` 仅在自动建 profile 时出现。
 - 边界与完整中英免责声明见 `references/MODES.md` 第 14 节：代理池/预检不保证第三方免费代理质量；eval 脱敏是结果内容级最佳努力防护，不是完整 DLP，不抗高熵编码/页面脚本自身外传；daemon 重启可能关闭旧会话；URL 白名单只限主导航入口，不是网络沙箱，`--allow-local-file` 打开本地文件时页面仍可能读取该文件及引用资源；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，不承诺 100% 防护。
+
+## v1.26 增补：Agent 输出契约与失败诊断
+
+- **输出整形（CLI 全局选项）**：`bk snap -p demo --brief --est-tokens`（丢弃低频元数据、正文截 600 字符、refs 留 20，`_meta.est_tokens/raw_est_tokens` 给出粗略体积估算）；`bk snap -p demo --fields url,page_state.url,refs_count --est-tokens`（点路径，始终保留 `ok`，失败时补 `code/error/hint/next_action/retryable/diagnostics`）。同时传时 `--fields` 优先。
+- **可执行下一步**：所有 `next_action` 自动带 `command`（如 `bk snap -p demo`、`bk close -p demo --force`、`bk open --ephemeral`）；`provide_file`/`human_or_confirm` 等无法安全推导时没有 `command`，不要臆造。
+- **失败诊断包**：失败回执带 `failure_class`、`env_related`，浏览器动作失败且会话存活时另带 `diagnostics`（页面 URL/title/readyState、`data/diagnostics/<profile>/` 下视口与元素截图、outerHTML 摘要/box/matches、Top3 候选）。只在本机保存、不自动上传，截图/HTML 可能含敏感内容。
+- **临时 profile**：`bk open --ephemeral --engine chromium --url https://example.com` 自动生成 `eph_<随机>`；显式已有持久 profile 会报 `EPHEMERAL_PROFILE_EXISTS`（不覆盖）；`close`/空闲回收/daemon 重启自动删除配置与数据目录。MCP `browser_open` 支持 `ephemeral=true`。`bk doctor --clean [--orphan]` 默认预演，`--yes` 才真删；`bk doctor` 回执附带残留临时 profile 列表。
+- **机器能力目录**：`bk spec --json [--command open]` 输出 `schema_version=browserkit-spec/v1`，含 `commands/command_groups/errors/output_contract/next_action_contract/diagnostics_contract/ephemeral_profile_contract/mcp_tools`。
+- 边界与完整中英免责声明见 `references/MODES.md` 第 15 节：整形只裁剪回执不改变实际动作/日志，token 数是估算；诊断截图与 HTML 本地保存且可能含敏感内容，候选为启发式不保证准确；临时 profile 不是安全沙箱或取证级擦除，清理为尽力而为；`doctor --clean` 默认预演、`--yes` 删除不可恢复，daemon 不可达时不查活跃会话；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力，不承诺 100% 防护。

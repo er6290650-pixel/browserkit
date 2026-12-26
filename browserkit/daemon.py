@@ -30,13 +30,13 @@ if __package__ in (None, ""):
     # 支持 `python -m browserkit.daemon` 以及直接脚本运行
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from browserkit import (__version__, adaptive, batch, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
-                        privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
+from browserkit import (__version__, adaptive, batch, diagnostics, engine_health, ephemeral, journal, modes, paths,  # noqa: E402
+                        plugins, privacy, privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit import config as bk_config  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
-from browserkit.agent.contract import enrich_failure, exception_guidance  # noqa: E402
+from browserkit.agent.contract import attach_next_command, enrich_failure, exception_guidance  # noqa: E402
 from browserkit.url_guard import UrlPolicyError, validate_navigation_url  # noqa: E402
 
 SESSIONS = {}
@@ -189,6 +189,10 @@ def _decorate(s, res, ctx):
     rid = _run_id(s)
     if rid:
         res.setdefault("run_id", rid)
+    try:
+        res = attach_next_command(res, getattr(s, "profile", None))
+    except Exception:
+        pass
     return res
 
 
@@ -221,26 +225,75 @@ def _open_profile_name(payload):
     return raw.strip(), None
 
 
+def _cleanup_ephemeral(profile):
+    try:
+        return ephemeral.cleanup_profile(profile)
+    except Exception:
+        return None
+
+
 async def _handle_open_inner(payload):
-    profile, perr = _open_profile_name(payload)
-    if perr:
-        return perr
+    ephemeral_flag = bool(payload.get("ephemeral"))
+    profile = None
+    profile_created = False
+    ephemeral_created = False
+    if not ephemeral_flag:
+        profile, perr = _open_profile_name(payload)
+        if perr:
+            return perr
+    else:
+        raw = payload.get("profile")
+        if raw is not None:
+            try:
+                profile = bk_config.validate_profile_name(str(raw).strip())
+            except Exception as e:  # noqa: BLE001
+                return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": str(raw),
+                                       "error": f"{type(e).__name__}: {e}",
+                                       "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能使用保留设备名。"})
     url = payload.get("url")
     allow_local = bool(payload.get("allow_local_file"))
     if url:
         try:
             url = validate_navigation_url(url, allow_local_file=allow_local)
         except UrlPolicyError as e:
-            return enrich_failure({**e.to_dict(), "profile": profile})
-    profile_created = False
-    try:
-        profile_created = _ensure_open_profile(profile, payload)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "INVALID_PROFILE", "profile": profile,
-                "error": f"{type(e).__name__}: {e}",
-                "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能与已有 profile 冲突。",
-                "retryable": False,
-                "next_action": {"action": "profile_create", "why": "先修正 profile 名称后重新 open"}}
+            return enrich_failure({**e.to_dict(), "profile": profile or "default"})
+    if ephemeral_flag:
+        if profile is None:
+            profile = ephemeral.new_name()
+        if profile in bk_config.profile_names():
+            if ephemeral.is_ephemeral(profile) and profile in SESSIONS:
+                pass  # 复用当前已打开的临时会话，不重建
+            elif ephemeral.is_ephemeral(profile):
+                _cleanup_ephemeral(profile)
+                try:
+                    bk_config.create_profile(profile, **{k: payload[k] for k in ("engine", "headless") if payload.get(k) is not None})
+                    ephemeral.register(profile)
+                    profile_created = ephemeral_created = True
+                except Exception as e:  # noqa: BLE001
+                    return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": profile,
+                                           "error": f"{type(e).__name__}: {e}"})
+            else:
+                return enrich_failure({"ok": False, "code": "EPHEMERAL_PROFILE_EXISTS", "profile": profile,
+                                       "error": f"profile '{profile}' 已是持久 profile，--ephemeral 不会覆盖它",
+                                       "next_action": {"action": "open", "params": {"ephemeral": True},
+                                                       "why": "省略 profile 名并加 --ephemeral，自动生成 eph_<随机> 临时 profile（不会覆盖已有持久 profile）"}})
+        else:
+            try:
+                bk_config.create_profile(profile, **{k: payload[k] for k in ("engine", "headless") if payload.get(k) is not None})
+                ephemeral.register(profile)
+                profile_created = ephemeral_created = True
+            except Exception as e:  # noqa: BLE001
+                return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": profile,
+                                       "error": f"{type(e).__name__}: {e}"})
+    else:
+        try:
+            profile_created = _ensure_open_profile(profile, payload)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "INVALID_PROFILE", "profile": profile,
+                    "error": f"{type(e).__name__}: {e}",
+                    "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能与已有 profile 冲突。",
+                    "retryable": False,
+                    "next_action": {"action": "profile_create", "why": "先修正 profile 名称后重新 open"}}
     async with CTRL_LOCK:
         s = SESSIONS.get(profile)
         if s is not None and not _alive(s):
@@ -303,8 +356,12 @@ async def _handle_open_inner(payload):
                                    headless=payload.get("headless"), proxy_override=payload.get("proxy"),
                                    fallback_override=payload.get("fallback"), allow_local_file=allow_local)
         except UrlPolicyError as e:
+            if ephemeral_created:
+                _cleanup_ephemeral(profile)
             return enrich_failure({**e.to_dict(), "profile": profile})
         except Exception as e:  # noqa: BLE001
+            if ephemeral_created:
+                _cleanup_ephemeral(profile)
             code = getattr(e, "code", None)
             if code:
                 return enrich_failure({"ok": False, "code": str(code), "profile": profile,
@@ -322,6 +379,8 @@ async def _handle_open_inner(payload):
                 await s.close()
             except Exception:
                 pass
+            if ephemeral_created:
+                _cleanup_ephemeral(profile)
             return enrich_failure({"ok": False, "code": "OPEN_FAILED", "profile": profile,
                                    "error": f"{type(e).__name__}: {e}",
                                    "hint": "浏览器已启动但首屏 snapshot 失败：运行 bk doctor 并在 open 后重试 snapshot；若页面卡死可 force close 后重开。"})
@@ -349,8 +408,15 @@ async def _handle_open_inner(payload):
         out = {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
         if profile_created:
             out["profile_created"] = True
-            out["profile_created_note"] = (f"profile '{profile}' 不存在，已按本次 open 的 engine/headless 自动创建；"
-                                           "之后可用 bk profile set 调整或 bk profile delete 删除。")
+            if ephemeral.is_ephemeral(profile):
+                out["profile_created_note"] = (f"已创建临时 profile '{profile}'（--ephemeral）；"
+                                               "close / 空闲回收 / daemon 重启时自动删除配置与数据。")
+            else:
+                out["profile_created_note"] = (f"profile '{profile}' 不存在，已按本次 open 的 engine/headless 自动创建；"
+                                               "之后可用 bk profile set 调整或 bk profile delete 删除。")
+        if ephemeral.is_ephemeral(profile):
+            out["ephemeral"] = True
+            out["ephemeral_note"] = "临时 profile：close 或空闲回收时自动删除，不写入长期配置；若需保留请改用普通 profile。"
         return out
 
 
@@ -379,6 +445,8 @@ async def handle_open(payload):
     try:
         res = await _handle_open_inner(payload)
         if isinstance(res, dict):
+            if res.get("profile"):
+                profile = res.get("profile")
             res = privacy.apply_action_result(res, action="open", params=params, profile=profile)
             res = _fire_plugin_hooks(res, "on_open", profile, t0, action="open")
         return res
@@ -402,7 +470,12 @@ async def _handle_close_inner(payload):
     async with CTRL_LOCK:
         s = SESSIONS.get(profile)
         if s is None:
-            return {"ok": True, "profile": profile, "note": "该 profile 当前未打开"}
+            out = {"ok": True, "profile": profile, "note": "该 profile 当前未打开"}
+            if ephemeral.is_ephemeral(profile):
+                purged = _cleanup_ephemeral(profile)
+                out["ephemeral_purged"] = True
+                out["purged"] = purged
+            return out
         async with s.lock:
             if not force and _alive(s):
                 try:
@@ -424,7 +497,13 @@ async def _handle_close_inner(payload):
                     })
             SESSIONS.pop(profile, None)
             errs = await s.close()
-            return {"ok": True, "profile": profile, "closed": True, "warnings": errs or None}
+            out = {"ok": True, "profile": profile, "closed": True, "warnings": errs or None}
+            if ephemeral.is_ephemeral(profile):
+                purged = _cleanup_ephemeral(profile)
+                out["ephemeral"] = True
+                out["ephemeral_purged"] = True
+                out["purged"] = purged
+            return out
 
 
 async def handle_close(payload):
@@ -958,10 +1037,53 @@ async def handle_action(payload):
                     eval_ctx = None
             res = privacy.apply_action_result(res, action=action, params=params, profile=profile,
                                               eval_context=eval_ctx)
+            # v1.26：动作返回失败（非异常）时，若浏览器可达也附失败诊断包。
+            if (res.get("ok") is False and not res.get("diagnostics")
+                    and action in ("click", "fill", "type", "select", "hover", "hold", "press", "upload", "adapt")):
+                try:
+                    s = SESSIONS.get(profile)
+                    if s is not None:
+                        diag = await diagnostics.capture(s, action, params, None, code=str(res.get("code") or ""))
+                        if diag:
+                            res["diagnostics"] = diag
+                            res.setdefault("failure_class", diag.get("class"))
+                            res.setdefault("env_related", diag.get("env_related"))
+                    res = attach_next_command(res, profile)
+                except Exception:  # noqa: BLE001
+                    pass
             res = _fire_plugin_hooks(res, "after_action", profile, t0, action=action)
         return res
     except Exception as e:  # noqa: BLE001
         err = e
+        out = exception_guidance(e, context="/action")
+        if isinstance(out, dict):
+            out.setdefault("ok", False)
+            out["profile"] = profile
+            out["action"] = action
+            try:
+                s = SESSIONS.get(profile)
+                if s is not None and action not in ("close",):
+                    diag = await diagnostics.capture(s, action, params, e, code=str(out.get("code") or ""))
+                    if diag:
+                        out["diagnostics"] = diag
+                        out.setdefault("failure_class", diag.get("class"))
+                        out.setdefault("env_related", diag.get("env_related"))
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                # exception_guidance 在不知道 profile 时已补过一次 command，这里清掉按真实 profile 重算
+                na = out.get("next_action")
+                if isinstance(na, dict):
+                    na.pop("command", None)
+                out = enrich_failure(out, context="/action")
+            except Exception:
+                pass
+            try:
+                out = privacy.apply_action_result(out, action=action, params=params, profile=profile)
+            except Exception:
+                pass
+            res = out
+            return res
         raise
     finally:
         if action != "close":
@@ -1045,6 +1167,10 @@ async def handle_v1(kind, payload):
         res = await _handle_v1_inner(kind, dict(payload))
         if isinstance(res, dict):
             res = privacy.apply_action_result(res, action="v1_" + str(kind), params=params, profile=profile)
+            try:
+                res = attach_next_command(res, profile)
+            except Exception:
+                pass
         return res
     finally:
         dur = (time.time() - t0) * 1000
@@ -1189,6 +1315,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, obj):
+        if isinstance(obj, dict):
+            try:
+                obj = attach_next_command(obj)
+            except Exception:
+                pass
         body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1306,6 +1437,8 @@ async def _gc_loop(ttl):
                         continue
                     SESSIONS.pop(name, None)
                     await s.close()
+                    if ephemeral.is_ephemeral(name):
+                        _cleanup_ephemeral(name)
                     try:
                         journal.record_session_end(s, "idle_gc")
                     except Exception:
@@ -1328,6 +1461,10 @@ def main(argv=None):
         return
 
     paths.ensure_dirs()
+    try:
+        ephemeral.cleanup_registered(active_names=[])
+    except Exception:
+        pass
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     LOOP = loop

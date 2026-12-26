@@ -10,14 +10,46 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, batch, client, config, data_clean, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
-               preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, safety,
-               session, telemetry)
+from . import (__version__, batch, client, config, data_clean, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
+               output, paths, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
+               result_store, safety, session, spec, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
-from .agent.contract import enrich_failure  # noqa: E402
+from .agent.contract import attach_next_command, enrich_failure  # noqa: E402
 
 _CLI_LOG_CTX = None
 _CLI_LOGGED = False
+_OUT_OPTS = {"brief": False, "fields": None, "est_tokens": False}
+
+
+def _extract_output_opts(argv):
+    """v1.26：预扫描全局输出整形选项（--brief / --fields / --est-tokens），从 argv 移除后再交给 argparse。"""
+    brief = False
+    est = False
+    fields = None
+    rest = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        a = str(argv[i])
+        if a == "--brief":
+            brief = True
+        elif a == "--est-tokens":
+            est = True
+        elif a == "--fields":
+            if i + 1 < n:
+                fields = argv[i + 1]
+                i += 1
+            else:
+                fields = ""
+        elif a.startswith("--fields="):
+            fields = a.split("=", 1)[1]
+        else:
+            rest.append(argv[i])
+        i += 1
+    _OUT_OPTS["brief"] = brief
+    _OUT_OPTS["fields"] = fields
+    _OUT_OPTS["est_tokens"] = est
+    return rest
 
 
 def _log_cli_result(obj):
@@ -54,6 +86,15 @@ def _redact_argv(argv):
 
 
 def out(obj, code=0):
+    try:
+        if isinstance(obj, dict):
+            obj = attach_next_command(obj)
+            if _OUT_OPTS.get("brief") or _OUT_OPTS.get("fields") or _OUT_OPTS.get("est_tokens"):
+                obj = output.shape_output(obj, brief=bool(_OUT_OPTS.get("brief")),
+                                          fields=_OUT_OPTS.get("fields"),
+                                          est_tokens=bool(_OUT_OPTS.get("est_tokens")))
+    except Exception:
+        pass
     _log_cli_result(obj)
     print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
     if code:
@@ -431,6 +472,7 @@ def build_parser():
     p.add_argument("--proxy", help="代理：direct / auto / 代理池 id / 代理 URL；默认按 profile.proxy（null=直连）")
     p.add_argument("--fallback", choices=["off", "dallas"], help="已全局自动关闭 IP 回退；兼容保留该参数，传入 dallas 也会被规范化成 off")
     p.add_argument("--allow-local-file", dest="allow_local_file", action="store_true", help="显式允许打开本机 HTML 文件（file://；默认禁止，目录列举始终禁止）")
+    p.add_argument("--ephemeral", action="store_true", help="临时 profile：不传名称时自动生成 eph_<随机>，close/空闲回收/daemon 重启时自动删除；显式已有持久 profile 会报 EPHEMERAL_PROFILE_EXISTS")
     p.add_argument("--no-snapshot", action="store_true", help="不返回首屏快照，只返回会话信息")
     p.add_argument("-p", "--profile", default=None, help=argparse.SUPPRESS)
 
@@ -1026,7 +1068,13 @@ def build_parser():
     q.add_argument("--allow-code", action="store_true", help="对 .py 仅做语法编译检查（不执行任何代码）")
 
     # --- 其他 ---
-    sub.add_parser("doctor", help="环境自检")
+    p = sub.add_parser("doctor", help="环境自检（--clean 可预演/清理残留临时与孤儿 profile）")
+    p.add_argument("--clean", action="store_true", help="清理残留的临时 profile（eph_*）与孤儿 profile 目录；默认预演，加 --yes 才删除")
+    p.add_argument("--orphan", action="store_true", help="配合 --clean：同时清理 profiles.json 中不存在且不活跃的 data/profiles 目录")
+    p.add_argument("--yes", action="store_true", help="配合 --clean：确认真正删除（不加时仅 dry-run 预演）")
+    p = sub.add_parser("spec", help="输出机器可读能力目录（命令/选项/错误码/输出与诊断契约；v1.26）")
+    p.add_argument("--json", action="store_true", help="JSON 输出（默认即 JSON）")
+    p.add_argument("--command", default=None, help="只保留匹配的命令/别名（模糊匹配）")
     sub.add_parser("mcp", help="以 MCP stdio 服务器运行（给 Agent 客户端接入）")
     return ap
 
@@ -1144,8 +1192,15 @@ def main(argv=None):
         except Exception:
             pass
 
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    clean_argv = _extract_output_opts(raw_argv)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(clean_argv)
     cmd = args.cmd
     p = _profile(args) if hasattr(args, "profile") else "default"
 
@@ -1154,7 +1209,7 @@ def main(argv=None):
     _CLI_LOGGED = False
     _CLI_LOG_CTX = None
     if cmd not in ("serve", "mcp", "logs", "pref", "prefs", "plugin", "plugins", "market", "marketplace",
-                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele", "batch", "script"):
+                   "manage", "hub", "eco", "ecosystem", "site", "telemetry", "tele", "batch", "script", "spec"):
         if cmd in ("download", "dl"):
             cli_profile = getattr(args, "profile", None)
             if args.mode in ("sniff", "sniffer") and not cli_profile:
@@ -1432,8 +1487,29 @@ def main(argv=None):
             from .mcp_server import serve
             serve()
             return
+        if cmd == "spec":
+            return out(spec.build_spec(parser, command_filter=getattr(args, "command", None)))
         if cmd == "doctor":
-            return out(_doctor())
+            if getattr(args, "clean", False):
+                active = set()
+                try:
+                    h = client.health()
+                    if isinstance(h, dict):
+                        active = set(h.get("sessions") or [])
+                except Exception:
+                    pass
+                clean_res = ephemeral.clean(dry_run=not bool(getattr(args, "yes", False)),
+                                            orphan=bool(getattr(args, "orphan", False)),
+                                            active_names=active)
+                clean_res["active_sessions"] = sorted(active)
+                return out(clean_res)
+            res = _doctor()
+            try:
+                res["ephemeral_profiles"] = ephemeral.names()
+                res["ephemeral_note"] = "bk doctor --clean 可预演清理残留临时 profile；--yes 才真正删除"
+            except Exception:
+                pass
+            return out(res)
         if cmd == "status":
             h = client.health()
             return out(h or {"ok": False, "running": False, "hint": "守护进程未运行；执行任意动作命令会自动拉起"})
@@ -1448,7 +1524,15 @@ def main(argv=None):
 
         # --- 会话 ---
         if cmd == "open":
-            if args.profile_pos is not None:
+            ephemeral_flag = bool(getattr(args, "ephemeral", False))
+            if ephemeral_flag:
+                if args.profile_pos is not None:
+                    prof = args.profile_pos
+                elif args.profile is not None:
+                    prof = args.profile
+                else:
+                    prof = None
+            elif args.profile_pos is not None:
                 prof = args.profile_pos
             elif args.profile is not None:
                 prof = args.profile
@@ -1456,7 +1540,7 @@ def main(argv=None):
                 prof = "default"
             res = client.api_open(profile=prof, url=args.url, engine=args.engine, headless=args.headless,
                                   proxy=args.proxy, fallback=args.fallback,
-                                  allow_local_file=bool(args.allow_local_file))
+                                  allow_local_file=bool(args.allow_local_file), ephemeral=ephemeral_flag)
             if args.no_snapshot:
                 res.pop("refs", None)
                 res.pop("text", None)
