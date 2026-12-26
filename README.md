@@ -1,98 +1,77 @@
 # browserkit
 
-**Managed browser automation for AI agents — reliable observations, self-explaining actions, reproducible browser profiles.**  
-**面向 AI Agent 的受管浏览器自动化工具包 —— 可复现的浏览器环境、自解释的动作回执、可审计的本地日志。**
+**Managed browser automation for AI agents — reproducible profiles, self-explaining replies, local audit logs.**  
+**让 AI Agent 稳定操作真实浏览器 —— 持久 profile、自解释回执、本地可审计。**
 
-One command per action, one JSON per command, and every reply carries a compass (`ok / code / next_action / hint / captcha_alert`) so a *stranger* agent can drive a real browser without getting lost.  
-一次命令一个动作、一次一个 JSON；返回体自带「指南针」（下一步建议、错误码、验证码提示），陌生 Agent 也能按图索骥。
+[![version](https://img.shields.io/badge/version-1.27.0-blue.svg)](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0)
+[![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
+[![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
 
-> 中文简介：browserkit 驱动 Camoufox（Firefox）与 Patchright（Chromium），提供会话管理、页面观测、交互动作、下载、代理轮换、运行模式、信任模式、隐私引用库、本地偏好画像、插件生态/插件市场、v1.15 统一生态管理与声明式站点适配规则闭环、v1.16 引擎健康度/指纹趋势与不可逆动作确认刹车、v1.17 **默认关闭、纯本地、不上传仓库**的策略遥测与自我优化报告，v1.18 **批量模式 / 声明式脚本工作流 / 显式 opt-in 本地 Python 脚本**，以及 v1.19 **Lightpanda 可选外部只读抓取后端**（`bk fetch --engine lightpanda`；不打包二进制、不自动下载、AGPL-3.0 仅外部进程边界）。完整中文手册见 [`docs/SKILL.md`](docs/SKILL.md)。  
-> **Version 版本：v1.19.0** · **Requirements & status 需求与状态：**[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)
+[⬇ Windows 绿色版 v1.27.0](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
 
-![browserkit map](docs/media/2026-12-24-browserkit-%E5%85%A8%E6%99%AF%E5%9C%B0%E5%9B%BE.png)
+![browserkit demo](docs/media/demo.gif)
+
+> One action per command, one JSON per reply, and every reply carries a compass (`ok / code / next_action / hint`) so an unfamiliar agent can drive a real browser without getting lost.  
+> 一次命令一个动作、一次一个 JSON；回执自带 `ok / code / next_action / hint`，陌生 Agent 也能按图索骥。
 
 ## Why browserkit / 为什么选择 browserkit
 
-| Capability / 能力 | Summary / 说明 |
-|---|---|
-| Observation / 页面观测 | `snap` → accessible & interactive `refs` (`e1…eN`) + text + frames + `captcha_alert`；ref 支持跨 iframe 与多种选择器 |
-| Action loop / 主循环 | `open → snap → act(ref) → snap → close`；one CLI call per step（一步一调用） |
-| Self-explaining / 自解释 | 每个回执带 `ok / code / next_action / hint / phase_state`；`code` ∈ `NOT_OPEN · SESSION_DEAD · SESSION_PENDING` |
-| Managed profiles / 受管浏览器环境 | 每个 profile 独立持久化 cookies/storage，并保持 locale、timezone、UA、视口与代理出口一致；sticky proxy pool (`proxyd`, `:8766`) |
-| Interaction pacing / 交互节拍 | 平滑鼠标轨迹、逐字节奏输入、长按与惯性滚动，适用于可访问性测试与 QA 场景 |
-| CAPTCHA assistance / 验证码辅助 | 回执自动挂 `captcha_alert`；图片验证码可接可选服务适配器（需自行配置并遵守目标站条款） |
-| Interfaces / 接口 | CLI · MCP (stdio) · REST (`127.0.0.1:8765`) · `/v1` Agent Protocol |
-| Accessibility tree / 无障碍树 (v1.7) | `bk ax` / `bk snap --ax`：Chromium CDP `Accessibility.getFullAXTree`，其他引擎 DOM/ARIA 回退 |
-| Adaptive relocation / 自适应定位 (v1.7.1) | `bk adapt save/relocate`（Scrapling 评分门控）、`bk extract`、`bk fetch` |
-| Operation journal / 操作日志 (v1.7.2) | 本地 JSONL 全量日志 + `bk logs tail/stats/export/note`，复盘优化且永久脱敏 |
-| Unified downloader / 统一下载器 (v1.8) | `bk download` 包装 tbx 引擎，支持路由、登录态默认关闭、资源嗅探与格式探测 |
-| Media sniff / 媒体嗅探 (v1.8.2) | `media_sniff.top[].place` 标注位置；`download sniff --candidate <id>` 直下 |
-| Runtime modes / 运行模式 (v1.9) | `eco` 边缘节能 · `lite` 绿色复用本机 Chrome/Edge · `heavy` 满配；`bk mode set eco\|lite\|heavy` |
-| Environment check / 环境一致性自检 (v1.9, v1.20.1) | `bk fp check -p <profile>`：检查 webdriver、UA/platform、locale、时区、Client Hints、WebGL 与 profile 声明是否一致；v1.20.1 增加宿主真机屏幕基线、UA-CH 高熵字段、Worker/iframe 一致性、窗口外框检查 |
-| Portable bundle / 绿色免安装包 (v1.9) | `python scripts/build_lite.py` → 约 50MB 解压即用包（内嵌 Python，不含浏览器内核，默认复用本机 Chrome/Edge） |
-| Trust mode / 信任模式 (v1.10) | `bk trust show\|on [--hide a,b]\|off`；默认关闭信任 = 隐藏全部 7 类隐私；MCP `browser_trust` |
-| Auto-injection / 自动注入 (v1.10) | 每回合自动带 `page_state/trust/blockers/media_sniff.place/net_digest/errors_digest/downloads_digest` |
-| Privacy vault / 隐私引用库 (v1.11) | `bk privacy add/list/inject`；LLM 只看 `<bk:type:fmt:h=hash>` 引用，真值只在运行时注入；MCP `browser_privacy` |
-| Local preference profile / 本地偏好画像 (v1.12) | `bk pref status/show/learn/apply/export/reset`；离线学习本地日志中的非隐私使用信号（动作/引擎/模式/下载类型/时段），输出可解释建议与免责声明；MCP `browser_preferences` |
-| Plugin ecosystem & marketplace / 插件生态与市场 (v1.14) | `bk plugin search/install/enable/disable/run/new/validate/hooks/registry ...`；自动适配 agent gjb 60+ 现有工具/脚本、精选 30 条社区索引、JSON registry 聚合；MCP `browser_plugin` |
-| Third-party browser ecosystem / 第三方浏览器生态 (v1.14) | 适配 Chrome/Edge 扩展（MV2/MV3 本地目录/zip/crx/本机已装 `chrome:<extid>`，chromium profile 会话内 `--load-extension` 加载）与 Tampermonkey/Greasemonkey `.user.js`（`add_init_script` + @match/@run-at 守卫）；`bk plugin extension/userscript/ecosystem`；MCP `browser_plugin` 对应 action |
-| Unified ecosystem management / 统一生态管理 (v1.15) | `bk manage overview/list/show/enable/disable/remove/attach/health/report` + MCP `browser_manage`：一个入口统一管理插件/Chrome·Edge 扩展/用户脚本/声明式站点规则；离线单文件 HTML 仪表盘；风险标签仅提示非沙箱 |
-| Site adaptation loop / 站点适配闭环 (v1.15) | `bk site` + `bk eco` + MCP `browser_ecosystem`：本地非隐私反馈（仅主机名计数）→ 站点规则提案 → 审核 → 本地启用 → 导出/投稿 → 社区 feed `sync --yes` 一键更新（sha256 校验/默认禁用/备份/回滚）；全链路双语免责声明，纯声明式规则禁止绕过登录/验证码/访问控制/风控/限流 |
-| Engine health & fingerprint trends / 引擎健康度与指纹趋势 (v1.16) | `bk engine health -p P [--check] / matrix / history` + MCP `browser_engine`：本机引擎/浏览器可用性 + 本地指纹摘要趋势（不含 URL/标题/signals）+ 显式降级建议；`bk fp check` 自动记录摘要；绝不在会话中途静默切引擎 |
-| Irreversible-action confirmation brake / 不可逆动作确认刹车 (v1.16) | `bk click ... --risk irreversible` / 目标文案启发式 → `CONFIRMATION_REQUIRED`（不执行）→ `bk confirm <id> --yes` 换一次性 `confirm_token` → 带 token 重试；MCP `browser_confirm`；绑定参数摘要、过期/重放拒绝；信任模式不绕过 |
-| Local policy telemetry / 本地策略遥测 (v1.17) | `bk telemetry status / on / off / report [--days N] / clear --yes` + MCP `browser_telemetry`：**默认关闭、显式开启、纯本地、无网络、不上传仓库**；只存白名单非隐私计数（动作/耗时/成败/失败码/回执字节代理/规则 id/仅主机名），不存 URL 路径/标题/正文/输入值/Cookie/凭据；报告关联站点规则失效候选、效率与指纹趋势，仅用于用户自我优化；关闭时支持只读 journal 回退复盘 |
-| Batch & script workflow / 批量与脚本工作流 (v1.18) | `bk batch run/validate`、`bk script run/validate`（JSON 声明式流程 + 显式 `--allow-code` 本地 Python 子进程）+ MCP `browser_batch` + REST `POST /batch`：一次执行多步既有动作，默认 compact 白名单回执 + 聚合结果；`mode=script` 支持 `vars/${var}/as/set/when/if/repeat/foreach` 纯 JSON 控制流；`on_error`、`max_seconds`（默认 120，上限 600）、`max_steps`（上限 100）、`final_snapshot`、`dry_run`；复用隐私脱敏/导出拦截/journal/遥测/站点规则/插件 hooks/不可逆确认刹车；`confirm` 禁止在步骤内，命中确认强制停止；MCP/daemon 永不执行本地代码 |
-| Lightpanda external fetch / Lightpanda 外部只读抓取 (v1.19) | `bk fetch <url> --engine lightpanda [--wait-until ...] [--wait-ms N] [--obey-robots]` + MCP `browser_fetch` + REST `action=fetch` + batch `fetch` 步骤：可选调用**你本机自行安装**的 Lightpanda 二进制（AGPL-3.0）；执行 JS 后返回 HTML 并复用 `out/queries/show_html` 提取流程；**不随仓库/绿色包分发、不自动下载、仅 GET 只读、非 `open` 主会话引擎**；无渲染/截图/坐标点击/登录态/Cookie/扩展/反指纹；不是沙箱；`bk engine health/matrix` 的 `external_engines` 登记能力与可用性；完整中英免责声明见 `docs/LIGHTPANDA.md` |
-| Real-device fingerprint alignment / 真机指纹对齐 (v1.20.1) | 无头 Chromium 自动对齐本机主屏逻辑尺寸/DPR、真实桌面窗口大小、原生 UA-CH（`platformVersion=12.0.0` 不再被降级为 10.0）和主世界/Worker/iframe 一致；`bk fp check` 增加 `host_screen/client_hints_high/worker_consistency/iframe_consistency/window_metrics`；`BK_HOST_SCREEN=1707x1067@1.5` 可手动指定基线；边界见 `docs/MODES.md` |
-| Fingerprint protocol probes & online benchmark audit / 指纹协议探针与外部基准审计 (v1.21) | `bk fp check` 新增 CDP `Runtime.enable` 泄漏探针（`cdp_runtime_leak/automation_globals/webdriver_native`）与 WebRTC 候选检查（`webrtc_leak/proxy_timezone`）；Chromium 代理/`block_webrtc` 自动加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`；`bk fp audit [--online] [--only ...] [--timeout N]`（MCP `browser_fingerprint action=audit`）默认只做本地检查，显式 `--online` 才访问公开测试页并只返回脱敏摘要（不存完整页面/截图/Cookie，不自动上传）；不承诺任何站点 100% 不识别 |
-| Prompt-injection guard / 提示词注入防护 (v1.22) | 本地确定性分层防护，非模型判官：`snapshot/text` 的网页正文用随机 nonce 包裹为不可信数据（防边界伪造）；扫描可见/隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta、URL 与 `fetch/extract` 字段；当前页高风险或会话 `tainted` 时，`click/fill/type/press/select/upload/goto/eval/export` 等敏感动作复用 v1.16 确认刹车；`bk guard status/scan/mode off\|warn\|strict/reset --yes`（MCP `browser_guard`；batch `prompt_guard_status/scan`）；仅缓解不承诺 100%，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力；完整中英免责声明见 `docs/MODES.md` 第 11 节 |
-| Context efficiency & cache-friendly output / 上下文效率与缓存友好回执 (v1.23) | 自动上下文默认 `delta`（只回变化的 `trust/blockers/media_sniff/net_digest/errors_digest/downloads_digest/site_rule`；`page_state` 常驻；`bk context status/mode delta\|full\|off`；`BK_CONTEXT_MODE` 可覆盖）；`snap --text-offset` / `text --offset` 正文分页，`text` 大文本自动落本机 `data/results/res-*.json` 返回 `result_id`（`bk result get/list`、batch `result_get/result_list`）；batch compact 保留 `prompt_guard/content_trust` 与分页字段；防护扫描默认跟随运行模式限长（eco 1500/lite 3000/heavy 12000、iframe≤3）并精简 guard 元数据；MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 61 个），避免中途换工具破坏 prompt cache；完整中英免责声明见 `docs/CONTEXT.md` |
-| Portable vault, deterministic E2E & safe data cleanup / 跨平台隐私库加密、确定性 E2E 与数据清理 (v1.24) | 非 Windows/口令模式改用标准库 `scrypt-hmac`（Encrypt-then-MAC）加密隐私库，绝不降级写明文；`bk data status / clean --dry-run / clean --older-than N --yes` 统一查看与安全清理本地数据（默认预演，永不触碰隐私库/密钥/profiles/config/plugins）；本地 fixture E2E 覆盖登录态、Cookie、iframe、confirm/prompt、下载与不可逆确认刹车，`python tests/agent_protocol_regression.py` 可重复运行；`bk doctor` 复用引擎健康探测并兼容 fpgen `.zst` 模型；补齐 `tests/site` 冒烟站点；参数校验统一为不可重试的 `TARGET_REQUIRED/URL_REQUIRED`，失效 ref 立即返回 `STALE_HANDLE`；README 增加 10 分钟上手与插件可选依赖说明；完整中英免责声明见 `docs/MODES.md` 第 13 节 |
-| Fourth-round review P0 fixes / 第四轮评审修复 (v1.25) | **代理语义**：`profile.proxy=null` 现在严格直连（不再自动注入代理池），要轮换请显式 `auto` 或 `--proxy auto`；旧配置一次性迁移为 `auto` 保留既有出口；健康检查改为经代理访问 HTTPS 出口 IP + example.com 双目标，仅 `healthy=true` 才可选，免费源拉取默认 `disabled`（`--enable` 才启用）。**eval 隐私**：按结果值/Cookie 名值对脱敏（`document['coo'+'kie']` 等混淆不再漏明文，`localStorage.length`/slice 不再误伤）。**daemon 版本协商**：`/health` 返回 `version` + `root`，客户端发现旧版本/异目录 daemon 自动重启；默认 `idle_ttl_s=1800`，忽略客户端断连 traceback。**本地文件防护**：`open`/`goto` 仅允许 `http/https/about:blank`，`file://` 默认关闭，需显式 `--allow-local-file` 且禁止目录列举；`javascript:` 等返回不可重试 `URL_SCHEME_NOT_ALLOWED`。**ref 与 profile**：ref 编号全局递增、跨导航旧 ref 立即 `STALE_HANDLE`；`r999999` 按 ref 语法即时失败；空 profile 返回 `INVALID_PROFILE` 不再回退 default；拒绝 Windows 保留设备名；参数/错误统一结构化字段；代理 TCP 预检快速失败 `PROXY_UNREACHABLE`。完整中英免责声明见 `docs/MODES.md` 第 14 节 |
-| Agent output contract & diagnostics / Agent 输出契约与失败诊断 (v1.26) | CLI 全局输出整形 `--brief`（丢弃低频元数据、正文截 600 字符、refs 留 20）、`--fields a,b,page_state.url`（始终保留 `ok`，失败时保留 `code/error/hint/next_action/retryable/diagnostics`）、`--est-tokens`（`_meta.est_tokens/raw_est_tokens`）；统一 `next_action.command` 可直接复制执行；浏览器动作失败附本地诊断包 `diagnostics`（`failure_class`/`env_related`、视口/元素截图、outerHTML 摘要、Top3 候选，仅存本机 `data/diagnostics/`）；`bk open --ephemeral` 临时 profile（`eph_<随机>`，close/空闲回收/daemon 重启自动清理，不覆盖已有持久 profile）+ `bk doctor --clean [--orphan] [--yes]`（默认预演）；`bk spec --json` 机器可读能力目录（命令/选项/错误码/输出与诊断契约/MCP 工具）；完整中英免责声明见 `docs/MODES.md` 第 15 节 |
-| Daemon API hardening, path boundaries & build supply-chain / 本机 API 硬化、路径边界与构建供应链 (v1.27) | daemon 本机 HTTP API 要求 `X-BK-Token`（启动生成随机 token 写 `data/daemon.token`，尽力 0600；CLI/MCP 客户端自动携带），校验 `Host`/`Origin`（非本机返回 403），POST 请求体上限 8MB（`PAYLOAD_TOO_LARGE` 413），失败 `trace` 默认不回传（仅 `BK_DEBUG=1`）；生态远程 feed 条目拒绝 `file://`、盘符、绝对路径、`..`、反斜杠并保持同源，本地 feed 限本目录，`fetch_bytes` 支持 `allow_local`/`allowed_root`；`bk download --out` 默认必须位于 `data/downloads` 内（越界需显式 `--allow-outside`），目录快照/产物收集有界扫描；`build_lite.py` 内置嵌入式 Python SHA256 校验与 zip 安全解包；完整中英免责声明见 `docs/MODES.md` 第 16 节 |
-| Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
+- **Agent 友好**：`open → snap → act(ref) → snap → close`，错误回执直接给 `code / hint / next_action.command`，失败还会附本机诊断包（截图、outerHTML 摘要、Top3 候选）。
+- **可复现的浏览器环境**：每个 profile 独立保存 cookies / localStorage、locale、timezone、UA、视口与代理；内置 Chromium（Patchright）与 Camoufox（Firefox）双引擎。
+- **本地优先与可审计**：隐私引用库、操作日志、策略遥测默认留在本机、不自动上传；不可逆动作有确认刹车。
+- **开箱即用**：Windows 绿色包解压即跑（内嵌 Python，复用本机 Chrome/Edge），支持 CLI、MCP（stdio）与本地 REST `/v1`。
+- **不止浏览器操作**：统一下载器、批量/脚本工作流、声明式站点规则、提示词注入防护、运行模式、插件与扩展生态按需启用。
 
+| 场景 | browserkit 的做法 |
+|---|---|
+| 让 Claude / Cursor 等 Agent 真正操作浏览器 | MCP 工具 + JSON 回执；`next_action.command` 可直接复制执行 |
+| 多账号 / 登录态隔离 | 一账号一 profile，独立 cookies、代理、时区与指纹声明 |
+| 自动化脚本总是“找不到元素” | 快照 ref + 自适应定位 + 失败诊断包；失效 ref 立即 `STALE_HANDLE` |
+| 担心敏感值进入模型上下文 | 隐私引用 `<bk:...>` + 本机隐私库；Cookie/凭据默认脱敏 |
+| 内网 / 合规要求本地运行 | 本机 daemon（回环 + Token）、本地日志、策略遥测默认关闭不上传 |
+
+> 完整能力矩阵（40+ 项，按版本演进）见 [`docs/FEATURES.md`](docs/FEATURES.md)。
+
+<a id="quick-start"></a>
 ## Quick start / 快速开始
 
-Requires Python ≥ 3.10（需要 Python 3.10 及以上）.
+### 方式 A：Windows 绿色包（推荐，零安装）
+
+从 [Releases v1.27.0](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0) 下载 `browserkit-lite-1.27.0.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
+
+```powershell
+.\bk.cmd --version
+.\bk.cmd open demo --engine chromium --url https://example.com
+.\bk.cmd snap -p demo --brief
+.\bk.cmd shot -p demo demo.png
+.\bk.cmd close -p demo
+```
+
+默认 `lite` 模式复用本机 Chrome/Edge，无需下载 Camoufox 或额外内核。下载校验：`SHA256 A79C724ED6ABA326BB00F456E56E840A7F94F152BF39AA6851E937CE8DEC8768`。
+
+### 方式 B：从源码安装
+
+Requirements: Python ≥ 3.10（需要 Python 3.10 及以上）。
 
 ```bash
-# 1) install / 安装
 python -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e .
-
-# 2) optional: fetch the Camoufox engine (Firefox-based) + fpgen model
-# 可选：下载 Camoufox 引擎（Firefox 内核）与 fpgen 模型；只使用 lite/系统 Chrome 可跳过
+# Optional: Firefox-based Camoufox engine + fpgen model; skip if using lite/system Chrome
 python -W ignore -m camoufox fetch
 python tools/bootstrap_fpgen.py
-
-# 3) sanity check & first run / 自检与首次运行
 bk doctor
-# 缺失 profile 会自动创建；--engine 可选 chromium/camoufox
 bk open demo --engine chromium --headless --url https://example.com
-bk snap -p demo
-bk shot -p demo out.png --full
-bk close -p demo
-
-# v1.26：输出整形 / 机器能力目录 / 临时 profile
-bk snap -p demo --brief --est-tokens
-bk snap -p demo --fields url,page_state.url,refs_count --est-tokens
-bk spec --json --command open
-bk open --ephemeral --engine chromium --url https://example.com
-bk doctor --clean --orphan        # 预演；加 --yes 才真正清理
-
-# v1.27：本机 daemon token 自动处理；下载目录边界
-bk download video "<url>" --out D:\Downloads\bk-demo --allow-outside  # 越出 data\downloads 需显式允许
 ```
 
-Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
-Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
+Windows users can also run `scripts\bk.cmd` or `scripts\install.ps1`.
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.27.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+### 方式 C：MCP 接入
 
-### First 10 minutes / 首次使用 10 分钟教程 (v1.24)
+安装后运行 `bk mcp`（或 `browserkit-mcp`），在 Claude Desktop / Cursor 等 MCP 客户端中配置 stdio 启动；推荐设 `BK_MCP_TOOLS=core`（15 个核心工具）保持上下文稳定。完整配置见 [MCP](#mcp)。
+
+### First 10 minutes / 首次使用 10 分钟教程
 
 目标：10 分钟内从零完成一次真实浏览器任务，并学会看「指南针回执」和排错。
 
@@ -108,8 +87,8 @@ bk snap -p demo --max-refs 80 --text-offset 0
 # 需要某段正文时：
 bk text -p demo --offset 0 --max-chars 2000
 
-# 4) 动作：用上一步拿到的 ref（如 e1）点击；页面变化后必须重新 snap
-bk click -p demo e1
+# 4) 动作：用上一步 snap 返回的最新 ref（示例页为 e2）点击；页面变化后必须重新 snap
+bk click -p demo e2
 bk snap -p demo
 
 # 5) 收尾与数据检查
@@ -450,6 +429,11 @@ browserkit 仅用于**自有或有权自动化的站点**：自有账号、QA、
 
 PRs welcome — bug fixes, cross-platform fixes, docs, new provider adapters, and site packs (community feeds per [`site_rules/CONTRIBUTING.md`](site_rules/CONTRIBUTING.md)). Open an issue first for anything big. See [`CONTRIBUTING.md`](CONTRIBUTING.md).  
 欢迎 PR：缺陷修复、跨平台适配、文档、新的服务适配器与站点包（独立仓库）；较大改动请先开 Issue。
+
+## Star & share / 支持项目
+
+如果 browserkit 帮你或你的 Agent 节省了时间，欢迎点一个 **Star**，也欢迎把真实使用场景和问题发到 Issues；这会直接帮助项目持续迭代。  
+If browserkit saves time for you or your agent, please **Star** the repo and share real-world use cases or issues — it directly supports ongoing development.
 
 ## License / 许可
 
