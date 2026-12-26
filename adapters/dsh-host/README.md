@@ -170,6 +170,22 @@ const reports = await probePlugins(['dsh-free-search']) // 独立宿主逐个探
 
 > 兼容矩阵只代表上表列出的具体版本与实测动作；DSH 仍是 developer preview，升级 `@deepseek-ai/*` 版本后需要重跑 `pnpm test` 验证。
 
+### 热门生态静态兼容扫描（Top 1000）
+
+`scripts/scan-registry.mjs` 只拉 npm manifest / tarball（超过 5MB 或下载失败时用 unpkg / jsdelivr 按文件回退）做源码静态分析，**不安装、不 import、不执行插件代码**。2026-12-26 扫描 `keywords:dsh-plugin` 搜索排名前 1000 个包：
+
+- 971 个带 bundle patch，961 个完成分类（103 个触发 CDN 单文件回退、其中 94 个完成分类；剩余 10 个为 9 个缺 server entry + 1 个空 patch）。
+- `compatible_now` 367 个（占样本 36.7%，占已分类 bundle 38.2%）；其中 `toolCapable` 191 个。
+- 补 `settings` 后可加载 375 个（37.5% / 39%），其中 `toolCapable` 197 个。
+- 剩余 543 个缺其他服务（`webServer` 225、`llm` 135、`agents` 100、`connection` 83 居前）；43 个引用外部 bundle 行。
+- `compatible_now` 仅表示 server/bundle 在无界面宿主静态可激活，**不代表 client UI 能渲染或工具已实测可用**；82.0% 的 bundle 同时带 client UI 字段。
+
+完整表格与示例见 [`docs/registry-scan.md`](docs/registry-scan.md)。复跑：
+
+```powershell
+pnpm scan:registry --top 1000 --out D:\tmp\dsh_scan\top1000.json --out-md D:\tmp\dsh_scan\top1000.md
+```
+
 ---
 
 ## 安全边界（务必先读）
@@ -219,6 +235,10 @@ adapters/dsh-host/
 │   ├── types.ts
 │   └── index.ts
 ├── lib/                         # tsc 构建产物（随仓库提交）
+├── scripts/
+│   └── scan-registry.mjs        # npm 热门 DSH 插件静态兼容扫描器（不执行插件代码）
+├── docs/
+│   └── registry-scan.md         # Top 1000 静态扫描报告（2026-12-26）
 └── test/
     ├── unit.test.mjs            # fixture Bundle、覆盖配置、缺服务、CLI stdout 洁净
     ├── compat.popular.test.mjs  # 4 个热门插件加载 + 真实工具执行；free-search 缺服务报告

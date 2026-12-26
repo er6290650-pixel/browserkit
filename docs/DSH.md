@@ -206,6 +206,8 @@ node lib/cli.js call search_fetch_tool_manual --config dsh-host.config.example.j
 | `dsh-union-search` | 0.41.84 | `compatible`（6 工具） | `search_fetch_tool_manual({topic:"list"})` 离线返回手册；真实联网搜索未在自动化测试中调用 |
 | `dsh-free-search` | 1.5.3 | `needs-services` | fiber PENDING，`missing:["settings"]`；需补官方 settings 服务（依赖 Loader/config-editor） |
 
+**热门生态静态扫描（2026-12-26，Top 1000）**：不安装/不执行插件，只解析 npm 包的 patch 与 server 入口源码。971 个带 bundle patch 的包中 961 个完成分类：`compatible_now` 367 个（占样本 36.7%、占已分类 bundle 38.2%，其中工具型 191 个）；补 `settings` 后 375 个（37.5% / 39%，工具型 197 个）；仍缺服务的 543 个中主要缺 `webServer`（225）、`llm`（135）、`agents`（100）、`connection`（83）；43 个引用外部 bundle 行。该口径仅表示 server/bundle 静态可激活，不代表 client UI 可渲染或工具已实测可用。完整分布与复跑命令见 [`adapters/dsh-host/docs/registry-scan.md`](../adapters/dsh-host/docs/registry-scan.md)。
+
 安全提醒：第三方 DSH 插件是**可执行的 Node 代码**，原型不做沙箱/权限提示；只加载显式 opt-in 的包，建议在隔离 VM/独立系统账户/容器中运行，启动前清理 token、Cookie、API Key 等环境变量。`dsh-fs-local` 的 `cwd` 只是相对路径基准，不是访问边界；不需要 ctx.fs/ctx.web 时用 `--no-fs --no-web`。不要向不可信插件暴露 browserkit daemon token 或登录凭据。
 
 下一步优先级：补 `settings` 服务以解锁 `dsh-free-search` → 事件/策略钩子桥接 → 与 `bk` CLI 统一入口及允许列表 → 扩展更多热门插件兼容测试与 CI 烟测。DSH 仍为 developer preview，升级官方运行时包后必须重跑兼容测试。
