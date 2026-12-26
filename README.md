@@ -109,7 +109,7 @@ bk data clean --dry-run
 
 需要全部 61 个工具时再显式设 `BK_MCP_TOOLS=full`（启动时固定，中途不要切换）。
 
-**DeepSeek Harness (DSH)**：DSH 可直接用内置 MCP 客户端接入 `bk mcp`，也可安装 [`adapters/dsh-browserkit`](adapters/dsh-browserkit)（TypeScript Cordis 插件，只注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon、不自动启停 daemon、每次请求重读 token）。两种方式的配置、错误码与验证记录见 [`docs/DSH.md`](docs/DSH.md)。
+**DeepSeek Harness (DSH)**：DSH 可直接用内置 MCP 客户端接入 `bk mcp`，也可安装 [`adapters/dsh-browserkit`](adapters/dsh-browserkit)（TypeScript Cordis 插件，只注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon、不自动启停 daemon、每次请求重读 token）。反过来，[`adapters/dsh-host`](adapters/dsh-host) 是一个无界面 DSH 兼容宿主原型：直接复用官方 Cordis/DSH 运行时加载热门 DSH 插件工具（已实测 4 个工具型插件可加载并执行），适合做“半个 DSH”；第三方插件是可执行 Node 代码，默认不自动发现、不做沙箱，运行前请读安全边界。三条路径的配置、错误码、兼容矩阵与验证记录见 [`docs/DSH.md`](docs/DSH.md)。
 
 **常见报错速查**：
 

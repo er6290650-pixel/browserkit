@@ -1,0 +1,10 @@
+- insert:
+    - id: fixture-hello
+      name: dsh-host-fixture
+      config:
+        greeting: hello
+    - id: fixture-disabled
+      name: dsh-host-fixture
+      disabled: true
+      config:
+        greeting: nope

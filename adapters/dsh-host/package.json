@@ -1,0 +1,56 @@
+{
+  "name": "dsh-host",
+  "version": "0.1.0",
+  "description": "Minimal DeepSeek Harness (DSH) plugin host for browserkit: loads DSH bundle plugins on official Cordis/DSH runtime packages and exposes their tools headlessly.",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "bin": {
+    "dsh-host": "./lib/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "README.md",
+    "dsh-host.config.example.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test test/unit.test.mjs test/compat.popular.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-fs-local": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-sandbox": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-web": "0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "3.20.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "dsh-blender-plugin": "3.0.6",
+    "dsh-free-search": "1.5.3",
+    "dsh-host-fixture": "file:./test/fixtures/fixture-plugin",
+    "dsh-host-fixture-missing": "file:./test/fixtures/fixture-missing",
+    "dsh-patch-edit-plus": "0.4.36",
+    "dsh-union-search": "0.41.84",
+    "dsh-windows-mcp": "0.2.26",
+    "typescript": "5.9.3"
+  }
+}

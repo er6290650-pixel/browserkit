@@ -1,0 +1,3 @@
+- insert:
+    - id: fixture-needs-service
+      name: dsh-host-fixture-missing

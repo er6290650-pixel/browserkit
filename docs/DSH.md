@@ -1,13 +1,14 @@
 # DeepSeek Harness (DSH) 集成指南
 
-browserkit 提供两条接入 DeepSeek Harness 的路径：
+browserkit 提供三条与 DeepSeek Harness（DSH）相关的路径：前两条把 browserkit 接进 DSH，第三条反过来让 browserkit 侧宿主加载 DSH 插件。
 
 | 方式 | 形态 | 暴露能力 | 适用场景 | 状态 |
 |---|---|---|---|---|
 | **A. MCP 接入**（P0） | DSH 内置 `@deepseek-ai/dsh-mcp-client` 拉起 `browserkit mcp`（stdio） | `BK_MCP_TOOLS=core` 的 15 个核心工具，名称前缀 `mcp__<serverName>__` | 零代码、想直接用完整浏览器工具集 | 已用 DSH 0.3.0-rc.5 实测通过 |
 | **B. 原生 Cordis 插件**（P1） | [`adapters/dsh-browserkit`](../adapters/dsh-browserkit)（TypeScript，Cordis Bundle） | `bk_open` / `bk_snap` / `bk_close` 三个结构化工具 | 工具列表轻量、按 DSH 插件规范安装与卸载 | 已构建并通过单元 + 真实 Cordis 集成测试 |
+| **C. 反向兼容宿主**（原型） | [`adapters/dsh-host`](../adapters/dsh-host)（TypeScript，独立 Node 无界面侧车） | 解析 DSH Bundle patch，把第三方插件工具注册进统一 `ctx.tools`，供 CLI/API 调用 | 想复用热门 DSH 工具插件、做“半个 DSH” | 已实测 4 个热门工具型插件加载并执行工具；`dsh-free-search` 缺 `settings` 服务 |
 
-两条路径都只调用本机 browserkit daemon，**都不会自动启动或停止 daemon**；使用前请先让 daemon 在目标端口运行（`bk status` 可查看）。
+A、B 两条路径都只调用本机 browserkit daemon，**都不会自动启动或停止 daemon**；使用前请先让 daemon 在目标端口运行（`bk status` 可查看）。方式 C 是独立宿主原型，不依赖 browserkit daemon，也不修改 browserkit 的 Python 插件系统。
 
 ---
 
@@ -170,10 +171,44 @@ dsh plugin --profile web add D:\repos\browserkit\adapters\dsh-browserkit
 ### 已知边界与后续
 
 - **P2（后续）**：按同样方式补 `bk_click / bk_type / bk_shot` 等高频动作，并从 `bk spec --json` 生成参数 schema，避免手写漂移。
-- **P3（暂缓）**：DSH Bundle 通用 loader 改写 `browserkit/plugins.py`、双向事件桥（browserkit hooks ↔ DSH Event/Policy）。当前适配器是独立包，不改 Python 包版本与既有插件系统。
+- **P3（部分推进）**：DSH Bundle 通用 loader 已在方式 C 的 `dsh-host` 原型中独立实现（不改写 `browserkit/plugins.py`）；双向事件桥（browserkit hooks ↔ DSH Event/Policy）仍暂缓。
 - DSH 仍处于 developer preview，插件规范可能变动；适配器通过 `engines.dsh: ">=0.3.0-rc.5 <0.4.0"` 与 peer 范围声明兼容边界。
 - 适配器每次调用多一层本机 HTTP 转发；极高频场景可后续评估直连，但当前三工具以协议简洁与错误契约一致为先。
 - 权限与合规：本适配器只转发操作指令，不提供绕过登录、验证码、访问控制、付费墙、风控或限流的能力，也不承诺 100% 防护；仅在本机回环地址通信。
+
+---
+
+## 方式 C：反向兼容宿主 `dsh-host`（原型）
+
+面向：不只让 browserkit 被 DSH 调用，而是反过来在 browserkit 侧加载热门 DSH 插件工具，做成“半个 DSH”。
+
+- 位置：[`adapters/dsh-host`](../adapters/dsh-host)，独立 Node 包 `dsh-host@0.1.0`，详细配置、API、兼容矩阵与安全边界见 [`adapters/dsh-host/README.md`](../adapters/dsh-host/README.md)。
+- 原理：直接使用官方 `@deepseek-ai/cordis@4.2.1` + `@deepseek-ai/dsh-tools@0.3.0-rc.5` + `dsh-system-prompt` + `dsh-tool-registry-native` + `dsh-fs-local` + `dsh-web` 搭建无界面宿主；解析第三方包 `package.json → dsh.bundle.patch → cordis.patch.yml` 的 `insert` 行，挂载插件到同一个 `ctx.tools`，通过真实 `ctx.tools.execute` 调用工具。
+- 不包含：GUI、Agent Loop、会话持久化、settings 服务、官方 MCP 客户端桥、安全沙箱、插件市场安装器；UI/远程/IM/Agent 类插件不承诺兼容。
+
+快速验证：
+
+```powershell
+cd adapters/dsh-host
+pnpm install
+pnpm test
+node lib/cli.js doctor --config dsh-host.config.example.json
+node lib/cli.js call search_fetch_tool_manual --config dsh-host.config.example.json --args '{"topic":"list"}'
+```
+
+2026-12-26 实测（Windows，Node 22.23.2，DSH 0.3.0-rc.5，`pnpm test` 9/9 通过，共享宿主共注册 25 个工具）：
+
+| 插件 | 版本 | 状态 | 实测动作 |
+|---|---|---|---|
+| `dsh-blender-plugin` | 3.0.6 | `compatible`（15 工具） | `blender_rt_plan({op:"catalog"})` 返回 `verdict=pass`（34 family / 228 op）；需覆盖 `{autoStart:false,tui:false}`，真实建模仍要本机 Blender 后端 |
+| `dsh-windows-mcp` | 0.2.26 | `compatible`（宿主行 3 工具） | `windows_mcp_doctor({})` 返回诊断报告；bridge 行依赖 DSH 桌面壳内置 `@deepseek-ai/dsh-mcp-client`，原型跳过，实际桌面桥接未验证 |
+| `dsh-patch-edit-plus` | 0.4.36 | `compatible`（1 工具） | `apply_patch` unified diff 成功创建文件（+2 行）；需 `ctx.fs`；`dsh-fs-local` 的 cwd 不是沙箱 |
+| `dsh-union-search` | 0.41.84 | `compatible`（6 工具） | `search_fetch_tool_manual({topic:"list"})` 离线返回手册；真实联网搜索未在自动化测试中调用 |
+| `dsh-free-search` | 1.5.3 | `needs-services` | fiber PENDING，`missing:["settings"]`；需补官方 settings 服务（依赖 Loader/config-editor） |
+
+安全提醒：第三方 DSH 插件是**可执行的 Node 代码**，原型不做沙箱/权限提示；只加载显式 opt-in 的包，建议在隔离 VM/独立系统账户/容器中运行，启动前清理 token、Cookie、API Key 等环境变量。`dsh-fs-local` 的 `cwd` 只是相对路径基准，不是访问边界；不需要 ctx.fs/ctx.web 时用 `--no-fs --no-web`。不要向不可信插件暴露 browserkit daemon token 或登录凭据。
+
+下一步优先级：补 `settings` 服务以解锁 `dsh-free-search` → 事件/策略钩子桥接 → 与 `bk` CLI 统一入口及允许列表 → 扩展更多热门插件兼容测试与 CI 烟测。DSH 仍为 developer preview，升级官方运行时包后必须重跑兼容测试。
 
 ---
 

@@ -1,0 +1,28 @@
+{
+  "plugins": [
+    "dsh-blender-plugin",
+    "dsh-windows-mcp",
+    "dsh-patch-edit-plus",
+    "dsh-union-search"
+  ],
+  "pluginConfig": {
+    "dsh-blender-plugin": {
+      "autoStart": false,
+      "tui": false
+    },
+    "dsh-patch-edit-plus": {
+      "allowUnifiedDiff": true,
+      "allowCodexPatch": true
+    },
+    "dsh-union-search": {
+      "provider": "bing",
+      "disabledEngines": [],
+      "bingMarket": "zh-CN"
+    }
+  },
+  "services": {
+    "fs": true,
+    "web": true
+  },
+  "fsCwd": "."
+}

@@ -1,0 +1,16 @@
+{
+  "name": "dsh-host-fixture-missing",
+  "version": "1.0.0",
+  "description": "Local fixture bundle that requires an unavailable service.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
