@@ -44,11 +44,12 @@
 
 ### 正文分页与大结果句柄
 
-- `bk snap -p P --text-offset N [--max-text K]` / MCP `browser_snapshot(text_offset=N)`：返回 `text_offset / text_total / next_text_offset / truncated`。
-- `bk text -p P --max-chars K --offset N [--no-save]` / MCP `browser_text(offset=N)`：返回 `offset / total_chars / next_offset / has_more / truncated`；`offset=0` 且正文超过 `max_chars` 时，完整正文落到本机 `data/results/res-*.json` 并返回 `result_id / result_path`。
+- `bk snap -p P --text-offset N [--max-text K]` / MCP `browser_snapshot(text_offset=N)`：返回 `text_offset / text_total / next_text_offset / truncated`（v1.27.1 起同时提供 `total_chars / next_offset` 别名）。
+- `bk text -p P --max-chars K --offset N [--no-save]` / MCP `browser_text(offset=N)`：返回 `offset / total_chars / next_offset / has_more / truncated`（v1.27.1 起同时提供 `text_offset / text_total / next_text_offset` 别名，空正文时长度字段为 0）；`offset=0` 且正文超过 `max_chars` 时，完整正文落到本机 `data/results/res-*.json` 并返回 `result_id / result_path`。
 - 读取句柄：`bk result get <result_id> [--offset N] [--max-chars K]`、`bk result list`；MCP/batch 用 `result_get`（需 `result_id`）、`result_list`。
 - 结果目录只写本机、不联网、不上传；最多保留最近 200 个结果，单条最多 2 MB；文件可能含页面数据，按本地敏感数据管理。
 - `batch` compact 白名单保留 `prompt_guard / content_trust / prompt_guard_spotlight / raw_text_len / result_id / result_path` 以及分页字段，避免批量模式丢安全元数据或分页游标。
+- 跨站批量抓取优先用 `bk crawl <urls...> [--out-dir DIR]`：单进程 + 单次 `/batch` 完成 `goto`+`text`，避免每站多次起进程（v1.27.1）；正文仍受 `max_chars` 与隐私脱敏约束。
 
 ## 4. 上下文预算建议
 

@@ -290,6 +290,168 @@ def _cmd_script(args):
     return client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
 
 
+def _cmd_crawl(args):
+    """v1.27.1：bk crawl <urls>：一次 CLI/daemon 请求内 foreach 执行 goto+text，避免逐站起进程。"""
+    import re as _re
+    from urllib.parse import urlsplit
+    from .url_guard import validate_navigation_url
+
+    raw_urls = list(getattr(args, "urls", None) or [])
+    uf = getattr(args, "urls_file", None)
+    if uf:
+        try:
+            if uf == "-":
+                blob = sys.stdin.read()
+            else:
+                blob = Path(uf).read_text(encoding="utf-8-sig", errors="replace")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "FILE_READ_FAILED", "error": f"{type(e).__name__}: {e}"[:200],
+                    "hint": "检查 --urls-file 路径；文件每行一个 URL，# 开头为注释。"}
+        for line in blob.splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                raw_urls.append(s)
+    if not raw_urls:
+        return {"ok": False, "code": "CRAWL_NO_URLS",
+                "error": "没有提供 URL",
+                "hint": "用法：bk crawl https://a.example https://b.example，或 bk crawl --urls-file urls.txt -p <profile>"}
+    if len(raw_urls) > 50:
+        return {"ok": False, "code": "CRAWL_TOO_MANY_URLS",
+                "error": f"一次最多抓取 50 个 URL（收到 {len(raw_urls)} 个）",
+                "hint": "拆成多批（每批 ≤50）分别执行 bk crawl。"}
+    norm_urls = []
+    bad = []
+    for i, u in enumerate(raw_urls):
+        try:
+            norm_urls.append(validate_navigation_url(str(u).strip(), allow_local_file=False))
+        except Exception as e:  # noqa: BLE001
+            bad.append({"index": i, "url": str(u)[:200], "error": str(e)[:200]})
+    if bad:
+        return {"ok": False, "code": "CRAWL_INVALID_URL", "errors": bad,
+                "hint": "crawl 只接受 http/https URL；请修正后重试。"}
+    try:
+        mc = max(1, min(50000, int(getattr(args, "max_chars", 4000) or 4000)))
+    except Exception:
+        mc = 4000
+    try:
+        hyd = max(0.0, min(15.0, float(getattr(args, "hydration_wait", 3.5))))
+    except Exception:
+        hyd = 3.5
+    n = len(norm_urls)
+    compact_opt = getattr(args, "compact", None)
+    spec = {
+        "mode": batch.MODE_SCRIPT,
+        "name": "crawl",
+        "profile": getattr(args, "profile", None),
+        "on_error": getattr(args, "on_error", None) or "continue",
+        "max_seconds": getattr(args, "max_seconds", None) or 600.0,
+        "max_steps": min(batch.MAX_STEPS, max(2, n * 2)),
+        "compact": True if compact_opt is None else bool(compact_opt),
+        "vars": {"urls": norm_urls},
+        "steps": [{
+            "foreach": "${urls}", "var": "u",
+            "steps": [
+                {"action": "goto", "url": "${u}", "hydration_wait": hyd, "as": "nav"},
+                {"action": "text", "max_chars": mc, "save": bool(getattr(args, "save", True)),
+                 "when": "${nav.ok}"},
+            ],
+        }],
+    }
+    v = batch.validate_spec(spec, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
+                            compact=getattr(args, "compact", None),
+                            on_error=getattr(args, "on_error", None),
+                            max_seconds=getattr(args, "max_seconds", None),
+                            max_steps=getattr(args, "max_steps", None))
+    if not v["ok"]:
+        return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "crawl",
+                "hint": "检查 URL 列表与选项；bk crawl --dry-run 可只校验计划。"}
+    if getattr(args, "dry_run", False):
+        plan = dict(v["plan"])
+        plan["mode"] = "crawl"
+        plan["urls_count"] = n
+        return plan
+    res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
+    if not isinstance(res, dict):
+        return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
+    out_dir = getattr(args, "out_dir", None)
+    out_path = Path(out_dir) if out_dir else None
+    if out_path is not None:
+        try:
+            out_path.mkdir(parents=True, exist_ok=True)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "CRAWL_OUT_DIR_FAILED", "error": f"{type(e).__name__}: {e}"[:200],
+                    "hint": "检查 --out-dir 路径是否可写。"}
+    include_text = not bool(getattr(args, "no_text", False)) and out_path is None
+    sites = []
+    cur = None
+    cur_i = 0
+    for st in res.get("steps") or []:
+        if not isinstance(st, dict):
+            continue
+        act = st.get("action")
+        if act == "goto":
+            cur_i += 1
+            fallback_url = norm_urls[cur_i - 1] if cur_i - 1 < len(norm_urls) else ""
+            cur = {"index": cur_i, "url": st.get("url") or fallback_url,
+                   "ok": bool(st.get("ok")), "code": st.get("code"),
+                   "title": st.get("title"), "hydrated": st.get("hydrated"),
+                   "hydration_waited_ms": st.get("hydration_waited_ms")}
+            for k in ("page_error", "error", "hint", "retryable", "warning"):
+                if st.get(k) is not None:
+                    cur[k] = st[k]
+            sites.append(cur)
+        elif act == "text" and cur is not None:
+            if st.get("skipped"):
+                cur["text_skipped"] = True
+                cur["text_ok"] = False
+                continue
+            cur["text_ok"] = bool(st.get("ok"))
+            if st.get("code"):
+                cur["text_code"] = st.get("code")
+            total = st.get("total_chars", st.get("text_total"))
+            if total is not None:
+                cur["total_chars"] = total
+            if st.get("truncated") is not None:
+                cur["truncated"] = st.get("truncated")
+            if st.get("result_id"):
+                cur["result_id"] = st.get("result_id")
+            txt = st.get("text")
+            if isinstance(txt, str):
+                if out_path is not None:
+                    try:
+                        host = urlsplit(str(cur.get("url") or "")).hostname or "site"
+                        safe_host = _re.sub(r"[^A-Za-z0-9._-]+", "_", host)[:60] or "site"
+                        fp = out_path / f"{cur_i:02d}_{safe_host}.txt"
+                        fp.write_text(txt, encoding="utf-8", newline="\n")
+                        cur["text_file"] = str(fp)
+                    except Exception as e:  # noqa: BLE001
+                        cur["text_write_error"] = f"{type(e).__name__}: {e}"[:160]
+                if include_text:
+                    cur["text"] = txt
+    processed = len(sites)
+    succeeded = sum(1 for s in sites if s.get("ok") and s.get("text_ok"))
+    crawl_out = {
+        "ok": bool(res.get("ok")),
+        "code": res.get("code"),
+        "status": res.get("status"),
+        "mode": "crawl",
+        "profile": res.get("profile") or getattr(args, "profile", None) or "default",
+        "count": n,
+        "processed": processed,
+        "succeeded": succeeded,
+        "failed": max(0, processed - succeeded),
+        "unprocessed": max(0, n - processed),
+        "duration_ms": res.get("duration_ms"),
+        "sites": sites,
+    }
+    for k in ("hint", "error", "next_action", "confirmation", "stopped_at"):
+        if res.get(k) is not None:
+            crawl_out[k] = res.get(k)
+    if processed < n and not crawl_out.get("hint"):
+        crawl_out["hint"] = "流程提前停止（见 status/code 与 sites[]）；修复后对未处理 URL 重试。"
+    return crawl_out
+
+
 def _doctor():
     mode = modes.get_mode()
     res = {"ok": False, "version": __version__, "root": str(paths.ROOT),
@@ -492,6 +654,8 @@ def build_parser():
     p.add_argument("--timeout", type=int, default=45000)
     p.add_argument("--challenge-wait", dest="challenge_wait", type=float, default=12.0,
                    help="命中访问挑战页时自动等待通过的秒数（默认 12；0=只探测不等待）")
+    p.add_argument("--hydration-wait", dest="hydration_wait", type=float, default=3.5,
+                   help="SPA 首屏正文为空时等待 hydration 的秒数（默认 3.5；0=不等待；普通有正文页面不额外等待）")
     p.add_argument("--allow-local-file", dest="allow_local_file", action="store_true", help="显式允许导航到本机 HTML 文件（file://；默认禁止）")
 
     # --- v1.9 运行模式 + 指纹自检 ---
@@ -661,8 +825,9 @@ def build_parser():
     _add_profile_opt(gps.add_parser("status", help="查看防护模式、当前页风险与会话 taint（默认）"))
     q = _add_profile_opt(gps.add_parser("scan", help="重新扫描当前页面可见/隐藏文本与注入信号"))
     q.add_argument("--max-text", type=int, default=None, help="最多扫描的可见文本字符数（缺省按运行模式：eco 1500 / lite 3000 / heavy 12000）")
-    q = gps.add_parser("mode", help="设置全局防护模式（写入 config/runtime.json）")
+    q = gps.add_parser("mode", help="设置防护模式：默认写全局 runtime.json；加 -p <profile> 只对该 profile 生效")
     q.add_argument("value", choices=list(prompt_guard.MODES))
+    q.add_argument("-p", "--profile", default=None, help="只对该 profile 生效（不传则全局生效）")
     q = _add_profile_opt(gps.add_parser("reset", help="清除当前会话 taint 与历史告警（需 --yes）"))
     q.add_argument("--yes", action="store_true", help="确认清除")
 
@@ -1068,6 +1233,22 @@ def build_parser():
     q.add_argument("-p", "--profile", default=None, help="覆盖流程 profile 校验")
     q.add_argument("--allow-code", action="store_true", help="对 .py 仅做语法编译检查（不执行任何代码）")
 
+    # v1.27.1：跨站抓取便捷封装（单个 CLI/daemon 请求内 foreach goto+text，错误页返回 ok=false）
+    p = _add_profile_opt(sub.add_parser("crawl", help="批量抓取多个 URL 正文：单进程/单次 daemon 请求内 goto+text（最多 50 个 URL）"))
+    p.add_argument("urls", nargs="*", help="要抓取的 http/https URL（最多 50 个）")
+    p.add_argument("--urls-file", dest="urls_file", default=None, help="从 UTF-8 文件逐行读取 URL（# 开头为注释；- 表示 stdin）")
+    p.add_argument("--max-chars", type=int, default=4000, help="每个站点最多返回的正文长度（默认 4000，上限 50000）")
+    p.add_argument("--hydration-wait", dest="hydration_wait", type=float, default=3.5, help="SPA 空正文时等待 hydration 秒数（默认 3.5；0=不等待）")
+    p.add_argument("--out-dir", default=None, help="把每个站点正文写入该目录（<序号>_<host>.txt），JSON 只保留摘要与 text_file")
+    p.add_argument("--no-text", action="store_true", help="JSON 摘要不内联正文（仍可用 --out-dir 保存）")
+    p.add_argument("--no-save", dest="save", action="store_false", help="不把完整正文写入本机结果句柄")
+    p.add_argument("--compact", dest="compact", action="store_true", default=None, help="内部步骤用精简回执（默认）")
+    p.add_argument("--full", dest="compact", action="store_false", help="内部步骤用完整回执")
+    p.set_defaults(compact=None)
+    p.add_argument("--on-error", choices=["stop", "continue"], default="continue", help="失败策略（默认 continue：单站失败不阻断后续 URL）")
+    p.add_argument("--max-seconds", type=float, default=None, help="总预算秒数（默认 600，上限 600）")
+    p.add_argument("--dry-run", action="store_true", help="只校验并返回计划，不执行")
+
     # --- 其他 ---
     p = sub.add_parser("doctor", help="环境自检（--clean 可预演/清理残留临时与孤儿 profile）")
     p.add_argument("--clean", action="store_true", help="清理残留的临时 profile（eph_*）与孤儿 profile 目录；默认预演，加 --yes 才删除")
@@ -1409,9 +1590,11 @@ def main(argv=None):
             gcmd = getattr(args, "guard_cmd", None) or "status"
             if gcmd == "mode":
                 try:
-                    return out(prompt_guard.set_mode(getattr(args, "value", None)))
+                    return out(prompt_guard.set_mode(getattr(args, "value", None),
+                                                     profile=getattr(args, "profile", None)))
                 except Exception as e:  # noqa: BLE001
-                    return out({"ok": False, "error": str(e), "hint": "bk guard mode off|warn|strict"}, 1)
+                    return out({"ok": False, "error": str(e),
+                                "hint": "bk guard mode off|warn|strict [-p <profile>]"}, 1)
             if gcmd == "reset":
                 if not getattr(args, "yes", False):
                     return out({"ok": False, "code": "CONFIRM_YES_REQUIRED",
@@ -1480,6 +1663,13 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "SCRIPT_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk script run flow.json --dry-run；详见 docs/BATCH.md"}, 1)
+        if cmd == "crawl":
+            try:
+                res = _cmd_crawl(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "CRAWL_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk crawl --dry-run 校验 URL 列表；先 bk open -p <profile>。"}, 1)
         if cmd == "logs":
             return out(_cmd_logs(args))
         if cmd == "serve":
@@ -1557,6 +1747,7 @@ def main(argv=None):
         if cmd == "goto":
             return out(client.api_action(p, "goto", url=args.url, wait_until=args.wait_until, timeout=args.timeout,
                                          challenge_wait=args.challenge_wait,
+                                         hydration_wait=getattr(args, "hydration_wait", 3.5),
                                          allow_local_file=bool(args.allow_local_file)))
         if cmd == "snap":
             return out(client.api_action(p, "snapshot", max_refs=args.max_refs, max_text=args.max_text,

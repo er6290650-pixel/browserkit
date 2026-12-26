@@ -1,6 +1,6 @@
 # browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.19.0）
+工具根目录：`<repo>\`（当前版本 1.27.1）
 
 ## 1. CLI 命令（`bk.cmd`）
 
@@ -9,7 +9,7 @@
 | 分类 | 命令 |
 |---|---|
 | 会话 | `open [profile] [--url URL] [--engine camoufox\|chromium] [--headed\|--headless] [--proxy direct\|auto\|ID\|URL] [--fallback off\|dallas] [--allow-local-file] [--no-snapshot]`、`close [-p] [--force]`（验证/提交/跳转中默认拒绝静默关闭）、`phase [-p]`、`sessions`、`status`、`serve [--port N] [--idle-ttl 秒]`、`stop` |
-| 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12]`（命中访问挑战页（challenge page）自动等待其通过，默认 12 秒、0=只探测）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用平滑拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000]`、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 避免 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等访问挑战页（challenge page）自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
+| 页面 | `goto URL [--wait-until domcontentloaded\|load\|networkidle\|commit] [--timeout MS] [--challenge-wait 12] [--hydration-wait 3.5]`（命中访问挑战页（challenge page）自动等待其通过，默认 12 秒、0=只探测；v1.27.1 起首屏正文为空时轮询等待最多 `--hydration-wait` 秒，命中浏览器错误页返回 `ok:false, code=PAGE_LOAD_ERROR` + `page_error`）、`snap [--max-refs 150] [--max-text 4000] [--no-text]`、`click TARGET [--button left\|right\|middle] [--count N]`、`hover TARGET`、`hold TARGET [--ms 5000] [--button] [--no-jitter]`、`drag SOURCE [DEST] [--to-target SEL] [--to-x X --to-y Y] [--from-x X --from-y Y] [--dx N --dy N] [--steps N] [--duration-ms MS]`（通用平滑拖拽，源/目标可跨 iframe）、`select TARGET VALUES... [--label\|--index]`（原生 select 与 ARIA combobox）、`upload TARGET FILE...`、`fill TARGET VALUE`、`type TARGET TEXT`、`press KEY`、`scroll [--direction down\|up] [--amount 600]`、`text [--max-chars 8000] [--offset N] [--no-save]`（返回 `offset/total_chars/next_offset` 及别名 `text_offset/text_total/next_text_offset`，空正文输出 0）、`eval "JS表达式" [--file 脚本路径\|-]`（含 `(` `)` `|` 等字符或较长脚本用 `--file`，`-` 走 stdin 避免 Windows 命令行转义）、`wait-clear [--timeout 25] [--interval 2]`（等访问挑战页（challenge page）自动通过，超时返回 new-profile 建议）、`shot [PATH] [--full]`、`tabs [list\|new\|switch\|close] [--index N] [--url URL]`、`back`、`forward`、`reload`、`wait [--seconds N] [--selector SEL] [--text TXT] [--timeout MS]` |
 | 弹窗与观测 | `dialog [--mode accept\|dismiss] [--prompt-text TXT] [--clear]`、`downloads [--wait 秒]`、`netlog [--limit N] [--filter URL子串] [--resource-type document\|xhr\|fetch\|script\|image\|stylesheet...] [--clear]`、`cookies [get\|set NAME VALUE --url URL \| clear] [--url URL]... [--domain D] [--path P] [--http-only] [--secure]` |
 | 登录态 | `export-state [PATH]`、`import-state PATH`、`export-cookies [PATH] [--format netscape\|header]` |
 | 档案 | `profile list`、`profile show NAME`、`profile create NAME [--engine camoufox\|chromium] [--os windows\|macos\|linux] [--locale zh-CN] [--timezone IANA时区] [--proxy direct|auto|ID|URL] [--fallback off\|dallas] [--headless] [--user-agent UA]`、`profile set NAME [--engine] [--os] [--locale] [--proxy] [--fallback off\|dallas] [--headless\|--headed] [--block-webrtc] [--user-agent] [--notes]`、`profile delete NAME [--purge]` |
@@ -17,6 +17,7 @@
 | 隐私/信任 | `trust show\|list\|on [--hide a,b]\|off\|set --hide a,b`、`privacy list [--type T]`、`privacy status`、`privacy add --type T (--value-env VAR\|--value-file F\|--value-stdin) [--fmt F] [--label L]`、`privacy inject REF --target TARGET [--mode fill\|type]`、`privacy remove REF`、`privacy clear --yes` |
 | 本地策略遥测 (v1.17) | `telemetry status`（默认）、`telemetry on`、`telemetry off`、`telemetry report [--days N]`、`telemetry clear --yes`（默认关闭、纯本地、不联网、不上传仓库；`BK_TELEMETRY` / `BK_TELEMETRY_DIR` 可覆盖） |
 | 批量 / 脚本工作流 (v1.18) | `batch run <file\|-> [-p P] [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run]`、`batch validate <file\|-> [-p P]`；`script run <file\|-> [-p P] [--allow-code] [--arg K=V]... [--compact\|--full] [--on-error stop\|continue] [--max-seconds S] [--max-steps N] [--dry-run] [--timeout S]`、`script validate <file\|-> [-p P] [--allow-code]`（JSON 声明式流程；`.py` 仅 `--allow-code` 显式 opt-in，本地子进程非沙箱，MCP 不暴露；详见 `BATCH.md`） |
+| 跨站批量抓取 (v1.27.1) | `crawl URL... [--urls-file FILE] [-p P] [--max-chars 4000] [--hydration-wait 3.5] [--out-dir DIR] [--no-text] [--no-save] [--compact\|--full] [--on-error continue\|stop] [--max-seconds 600] [--dry-run]`（单 CLI 进程 + 单次 daemon `/batch` 批量 `goto`+`text`，最多 50 个 URL；返回 `sites[]` 汇总，`--out-dir` 写 `<序号>_<host>.txt`；不绕过 guard/确认/隐私脱敏；详见 `BATCH.md`） |
 | 抓取 (v1.7.1/v1.19) | `fetch URL [--engine http\|lightpanda] [--method GET] [--impersonate chrome] [--proxy P] [--timeout 25] [--wait-until load\|domcontentloaded\|networkidle\|done] [--wait-ms N] [--obey-robots] [--header K:V]... [--param K=V]... [--data S\|--json S] [--out FILE] [--extract-css\|--extract-xpath\|--extract-text\|--extract-regex]... [--limit 30] [--show-html] [--max-chars 20000]`（无需 open；默认 `http`=Scrapling Fetcher/curl_cffi；`lightpanda`=外部 Lightpanda 执行 JS 返回 HTML，仅 GET 只读、无渲染/截图/登录态、AGPL-3.0 外部进程、不打包/不自动下载，详见 `LIGHTPANDA.md`） |
 | 其他 | `doctor`、`mcp`（stdio MCP 服务）、`mode show\|set eco\|lite\|heavy`、`fp check`、`--version` |
 
@@ -115,7 +116,7 @@ MCP 客户端配置（通用）：
 | POST | `/shutdown` | 停止守护进程并关闭所有浏览器 |
 
 `action`：`goto / snapshot / click / hover / hold / drag / drag_to / fill / type / select / upload / dialog / downloads / netlog / cookies / press / scroll / wait / wait_clear / challenge / phase / text / eval / screenshot / tabs / back / forward / reload / export_state / import_state / export_cookies / captcha / info`
-（`goto` / `snapshot` 命中访问验证页（challenge page）时返回额外带 `challenge{kind,title,url,markers}` 与 `hint`；`goto` 默认会先自动等最多 12 秒：通过则返回 `challenge_cleared:true, challenge_waited_s`，超时才带 `challenge`。`challenge` 只探测不等待，`wait_clear` 手动轮询等待，`eval` 语法错会自带指向 `--file` 的 `hint`）
+（`goto` / `snapshot` 命中访问验证页（challenge page）时返回额外带 `challenge{kind,title,url,markers}` 与 `hint`；`goto` 默认会先自动等最多 12 秒：通过则返回 `challenge_cleared:true, challenge_waited_s`，超时才带 `challenge`。`challenge` 只探测不等待，`wait_clear` 手动轮询等待，`eval` 语法错会自带指向 `--file` 的 `hint`。v1.27.1 起 `goto` 支持 `hydration_wait`（默认 3.5 秒）并在 http(s) 首屏 `document.body.innerText` 为空时轮询等待，回执带 `hydrated/hydration_waited_ms`；命中 `about:neterror`/`chrome-error://`/标题 `Problem loading page`、`Origin is unreachable`、`This site can't be reached`、`ERR_*` 等错误页返回 `ok:false, code:"PAGE_LOAD_ERROR", retryable:true, page_error:{type,url,title,error_code,reason}` 且跳过站点规则；`text` 返回 `offset/total_chars/next_offset` 及别名 `text_offset/text_total/next_text_offset`）
 
 参数与 MCP 同名工具一致（如 `{"profile":"default","action":"click","target":"e3"}`、`{"profile":"default","action":"downloads","wait_seconds":10}`）。
 
@@ -305,9 +306,9 @@ MCP 客户端配置（通用）：
 
 ## v1.22 新增：提示词注入防护（`bk guard`）
 
-- `bk guard status|scan|mode off|warn|strict|reset --yes`；MCP `browser_guard`；batch `prompt_guard_status/prompt_guard_scan`。
+- `bk guard status|scan|mode off|warn|strict [-p P]|reset [-p P] --yes`；MCP `browser_guard`（`scope=profile|global`）；batch `prompt_guard_status/prompt_guard_scan`。v1.27.1 起 `mode -p P` 写 profile 覆盖（不传 `-p` 写全局）；`reset -p P --yes` 后立即静默复评当前页，回执带 `reassessed:true` 与 `guard:{url,risk,tainted,findings}`，仍命中会重新 taint 并附 warning；价格/计费文案误报排除见 `docs/MODES.md` 第 17 节。
 - `snapshot/text` 的不可信正文用随机 nonce 边界包裹；`prompt_guard` 字段返回 `mode/risk/tainted/hidden_count/findings`。
-- `warn`（默认）/ `strict` 下敏感动作复用确认刹车；`bk guard reset -p P --yes` 清除会话 taint。
+- `warn`（默认）/ `strict` 下敏感动作复用确认刹车；`bk guard reset -p P --yes` 清除会话 taint 并静默复评当前页（v1.27.1）。
 - 完整中英免责声明见 `docs/MODES.md` 第 11 节：本地确定性缓解，不是模型判官/沙箱，不保证 100%，不提供绕过能力。
 
 ## v1.23 新增：上下文效率与结果句柄（`bk context` / `bk result`）
@@ -390,3 +391,19 @@ MCP 客户端配置（通用）：
 ### 构建供应链
 - `scripts/build_lite.py`：`EMBED_PY_SHA256 = "615861fb801e8b04c847598db4e1e46e4b046295017caa37cb5486dde72b5865"`（`python-3.12.9-embed-amd64.zip`）；`_download_embed` 校验缓存与新下载临时文件，不匹配抛 `SystemExit` 并清理临时文件；`_safe_extract_zip` 拒绝绝对路径、盘符、`..`、反斜杠逃逸、符号链接及越出目标目录的成员。
 - 测试：全量单测 226 passed（`tests/unit/test_v127_security.py` 10 项）；隔离 daemon 冒烟 88/0；协议回归 55/55；完整中英免责声明见 `docs/MODES.md` 第 16 节。
+
+## v1.27.1 新增 / 变更：真实使用反馈修复
+
+### guard
+- `bk guard mode off|warn|strict [-p P]`：不传 `-p` 写全局 `config/runtime.json`，传 `-p` 写该 profile 覆盖（`data/profiles.json` 的 `prompt_guard`）；MCP `browser_guard{action:"mode", mode, profile?, scope?}`。
+- `bk guard reset -p P --yes` / MCP `browser_guard{action:"reset", profile}`：清除 taint 后立即 `inspect_page(force=True)` 复评当前页，回执含 `reassessed:true` 与 `guard:{url,risk,tainted,findings}`；仍命中会重新 taint（附 warning/hint）。
+- `secret_exfil` 排除“输入/输出 token 计费”“每百万 token 价格”“限时免费体验”“token 套餐 9.9 元”等定价/促销上下文；仅在无外泄 URL、无强外泄目的地、无 cookie/密码/密钥等其他敏感词时跳过，真实外泄仍 high。新增 `browserkit/prompt_guard.py` 的 `_PRICING_CONTEXT_RE/_OTHER_SENSITIVE_RE/_STRONG_EXFIL_RE/_is_secret_exfil_false_positive` 与 `reset_and_reassess`；`config.DEFAULT_PROFILE` 增加 `prompt_guard: null`。
+
+### goto / SPA / 字段别名
+- `goto` 新增 `--hydration-wait SEC`（默认 3.5；MCP `browser_goto{hydration_wait}`，daemon `goto` payload `hydration_wait`）；仅 http(s)，首屏 `document.body.innerText` 非空立即返回 `hydrated:true, hydration_waited_ms:0`，空则短间隔轮询至上限，超时 `hydrated:false` + warning。
+- `goto` / `back` / `forward` / `reload` / history 返回识别错误页：`about:neterror`、`about:blocked`、`chrome-error://`、`edge-error://`、标题 `Problem loading page`/`Origin is unreachable`/`This site can't be reached`/`Server not found`/`Unable to connect`/`Secure Connection Failed`/`The connection has timed out`/中文“无法访问此网站/连接超时/页面加载失败”等、错误码 `ERR_*`/`NS_ERROR_*`/`PR_*` → `ok:false, code:"PAGE_LOAD_ERROR", error, retryable:true, page_error:{type,url,title,error_code,reason}, hint, warning`，`goto` 错误页跳过站点规则。
+- `Session.text` 返回 `offset/total_chars/next_offset` 及别名 `text_offset/text_total/next_text_offset`（空正文也输出 0；`next_offset` 仅 `has_more` 时存在）；`Session.snapshot(include_text=True)` 返回 `text_total/next_text_offset` 及别名 `total_chars/next_offset`；batch compact 白名单同步增加 `page_error/hydrated/hydration_waited_ms/text_offset/text_total/next_text_offset/total_chars/next_offset`。
+
+### `bk crawl`
+- `bk crawl URL... [--urls-file FILE] [-p P] [--max-chars 4000] [--hydration-wait 3.5] [--out-dir DIR] [--no-text] [--no-save] [--compact|--full] [--on-error continue|stop] [--max-seconds 600] [--dry-run]`；生成 `mode=script` 的 `foreach` 流程（最多 50 URL），单个 CLI 进程调用一次 daemon `/batch`；`goto` 步骤 `as:"nav"`，`text` 步骤仅 `${nav.ok}` 时执行；汇总 `sites[]`（url/ok/code/title/hydrated/hydration_waited_ms/page_error/text_ok/total_chars/result_id/text 或 text_file），`--out-dir` 写 `<序号>_<host>.txt`；不绕过 guard/确认/隐私脱敏。
+- 测试：相关单测 33 passed；全量 `tests/unit` 237 passed（安装可选 puremagic 后无失败）；完整中英免责声明见 `docs/MODES.md` 第 17 节。

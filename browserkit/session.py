@@ -22,6 +22,19 @@ from .url_guard import validate_navigation_url
 
 _UNSET = object()
 _BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# 浏览器错误页识别（v1.27.1）：Firefox/Chromium 在部分网络错误下会返回页面而不是抛异常
+_NAV_ERROR_URL_RE = re.compile(r"^(?:about:neterror|about:blocked|chrome-error://|edge-error://)", re.I)
+_NAV_ERROR_TITLE_RE = re.compile(
+    r"^(?:problem loading page|origin is unreachable|this site can(?:'|’)?t be reached|server not found|"
+    r"unable to connect|secure connection failed|the connection has timed out|web page not available|"
+    r"site cannot be reached|unable to access (?:the )?site|no internet|not connected|"
+    r"无法访问此网站|无法访问此页面|此网站无法访问|找不到服务器|连接超时|连接失败|页面加载失败|"
+    r"载入页面时.*(?:重置|失败))(?:\s+[-–—|].*)?$", re.I)
+_NAV_ERROR_CODE_RE = re.compile(
+    r"\b(?:ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|"
+    r"CONNECTION_TIMED_OUT|TIMED_OUT|INTERNET_DISCONNECTED|TOO_MANY_REDIRECTS|SSL_PROTOCOL_ERROR|"
+    r"CERT_[A-Z_]+|ADDRESS_UNREACHABLE|TUNNEL_CONNECTION_FAILED|DNS_[A-Z_]+|EMPTY_RESPONSE|"
+    r"FILE_NOT_FOUND|INVALID_URL|BLOCKED_BY_CLIENT|FAILED)|NS_ERROR_[A-Z_]+|PR_[A-Z_]+)\b")
 CONTEXT_MODES = ("delta", "full", "off")
 DEFAULT_CONTEXT_MODE = "delta"
 
@@ -969,6 +982,104 @@ class Session:
         except Exception:
             return ""
 
+    async def _page_error_info(self):
+        """识别浏览器错误页（Problem loading page / Origin is unreachable / about:neterror 等）。"""
+        try:
+            url = str(self.page.url or "")
+        except Exception:
+            url = ""
+        title = await self._safe_title()
+        url_hit = bool(_NAV_ERROR_URL_RE.match(url))
+        title_hit = bool(_NAV_ERROR_TITLE_RE.match((title or "").strip()))
+        body = ""
+        code_hit = False
+        if not url_hit and not title_hit:
+            try:
+                body = str(await self.page.evaluate(
+                    "() => document.body ? (document.body.innerText || '').slice(0, 2000) : ''") or "")
+            except Exception:
+                body = ""
+            stripped = body.strip()
+            if stripped and len(stripped) <= 1200 and _NAV_ERROR_CODE_RE.search(stripped):
+                code_hit = True
+        elif not _NAV_ERROR_CODE_RE.search(title or ""):
+            # 已命中错误页标题/URL 时补读正文以提取 ERR_* / NS_ERROR_* 错误码
+            try:
+                body = str(await self.page.evaluate(
+                    "() => document.body ? (document.body.innerText || '').slice(0, 2000) : ''") or "")
+            except Exception:
+                body = ""
+        if not (url_hit or title_hit or code_hit):
+            return None
+        m = _NAV_ERROR_CODE_RE.search(title or "") or _NAV_ERROR_CODE_RE.search(body or "")
+        error_code = m.group(0) if m else None
+        if url_hit:
+            reason = "url_error_page"
+        elif title_hit:
+            reason = "error_title"
+        else:
+            reason = "error_code_in_short_body"
+        return {"type": "navigation_error", "url": url, "title": title,
+                "error_code": error_code, "reason": reason}
+
+    async def _apply_page_error(self, res):
+        """把浏览器错误页回执改为 ok=false + code=PAGE_LOAD_ERROR + page_error。"""
+        info = await self._page_error_info()
+        if not info:
+            return False
+        title = info.get("title") or "(无标题)"
+        code = info.get("error_code")
+        res["ok"] = False
+        res["code"] = "PAGE_LOAD_ERROR"
+        res["error"] = f"页面加载失败：{title}" + (f" ({code})" if code else "")
+        res["page_error"] = info
+        res["retryable"] = True
+        res["hint"] = ("浏览器停留在错误页，页面正文不可用；请检查 URL 是否可访问、代理/DNS/网络，稍后可重试。"
+                       "不要仅凭返回过 ok 或 title 判断加载成功。")
+        res["warning"] = "检测到浏览器错误页；已返回 ok=false，避免把错误页当作正常页面继续抓取。"
+        return True
+
+    async def _apply_hydration(self, res, hydration_wait=3.5):
+        """SPA 首屏空正文时轮询等待 hydration；仅在 body.innerText 为空时等待，避免拖慢普通页面。"""
+        url = str(res.get("url") or "")
+        if not re.match(r"^https?://", url, re.I):
+            return res
+        try:
+            wait = max(0.0, min(15.0, float(hydration_wait if hydration_wait is not None else 3.5)))
+        except Exception:
+            wait = 3.5
+        res["hydrated"] = True
+        res["hydration_waited_ms"] = 0
+        if wait <= 0:
+            return res
+
+        async def _body_text():
+            try:
+                return str(await self.page.evaluate(
+                    "() => document.body ? (document.body.innerText || '') : ''") or "")
+            except Exception:
+                return ""
+
+        if (await _body_text()).strip():
+            return res
+        t0 = time.perf_counter()
+        while True:
+            elapsed = time.perf_counter() - t0
+            if elapsed >= wait:
+                break
+            await asyncio.sleep(min(0.35, max(0.05, wait - elapsed)))
+            if (await _body_text()).strip():
+                res["hydrated"] = True
+                res["hydration_waited_ms"] = round((time.perf_counter() - t0) * 1000)
+                return res
+        waited_ms = round((time.perf_counter() - t0) * 1000)
+        res["hydrated"] = False
+        res["hydration_waited_ms"] = waited_ms
+        warn = f"页面加载完成但 {waited_ms}ms 内正文仍为空（可能是 SPA 尚未渲染）；可稍后重试 text/eval 或增大 hydration_wait。"
+        old = res.get("warning")
+        res["warning"] = f"{old}；{warn}" if old else warn
+        return res
+
     # ---------- 事件：弹窗 / 下载 / 网络 ----------
     def _record_error(self, kind, text):
         try:
@@ -1365,7 +1476,8 @@ class Session:
         self._ref_map = {}
         self._snapshot_url = None
 
-    async def goto(self, url, wait_until="domcontentloaded", timeout=45000, challenge_wait=12.0, allow_local_file=None):
+    async def goto(self, url, wait_until="domcontentloaded", timeout=45000, challenge_wait=12.0,
+                   allow_local_file=None, hydration_wait=3.5):
         allow_local = self.allow_local_file if allow_local_file is None else bool(allow_local_file)
         url = validate_navigation_url(url, allow_local_file=allow_local)
         self._invalidate_refs()
@@ -1427,7 +1539,7 @@ class Session:
                 }
                 res = {"ok": True, "url": self.page.url, "title": await self._safe_title(),
                        "status": resp.status if resp else None, "fallback": self.proxy.get("id")}
-                return await self._finalize_nav(res, challenge_wait)
+                return await self._finalize_nav(res, challenge_wait, hydration_wait)
             self.last_nav = {
                 "url": url,
                 "mode": "failed",
@@ -1440,11 +1552,13 @@ class Session:
         await asyncio.sleep(0.15)
         res = {"ok": True, "url": self.page.url, "title": await self._safe_title(),
                "status": resp.status if resp else None}
-        return await self._finalize_nav(res, challenge_wait)
+        return await self._finalize_nav(res, challenge_wait, hydration_wait)
 
-    async def _finalize_nav(self, res, challenge_wait=12.0):
-        """导航收尾（v1.6.3）：先做访问挑战页等待（core），再应用站点适配规则，最后挂验证码告警。"""
-        res = await self._finalize_nav_core(res, challenge_wait)
+    async def _finalize_nav(self, res, challenge_wait=12.0, hydration_wait=3.5):
+        """导航收尾（v1.6.3）：先做访问挑战页等待（core），错误页不应用站点规则，最后挂验证码告警。"""
+        res = await self._finalize_nav_core(res, challenge_wait, hydration_wait)
+        if res.get("ok") is False:
+            return await self._attach_captcha_alert(res)
         # v1.15：站点适配规则（声明式，有界等待 + settle + 只读 probes；失败绝不影响导航）
         try:
             sr = await site_rules.apply_after_nav(self, self.page.url)
@@ -1456,37 +1570,37 @@ class Session:
             self.ecosystem_warnings.append(f"站点规则应用失败: {type(e).__name__}: {e}")
         return await self._attach_captcha_alert(res)
 
-    async def _finalize_nav_core(self, res, challenge_wait=12.0):
-        """导航收尾：探测访问验证页。命中且允许自动等待时，内部等它自动放行（默认最多 12 秒），
-        通过则去掉 challenge 字段并补 challenge_cleared/challenge_waited_s；超时则保留 challenge + hint（建议换新 profile）。
-        challenge_wait<=0 时只探测不等待。"""
+    async def _finalize_nav_core(self, res, challenge_wait=12.0, hydration_wait=3.5):
+        """导航收尾：先探测访问验证页并等待，再识别浏览器错误页，最后对空正文做 SPA hydration 等待。"""
         ch = await self.challenge_probe()
         if not ch:
             self.last_challenge = None
+        else:
+            try:
+                cw = float(challenge_wait if challenge_wait is not None else 12.0)
+            except Exception:
+                cw = 12.0
+            if cw <= 0:
+                self.last_challenge = {"detected": True, "cleared": None, "waited_s": 0.0, "kind": ch.get("kind")}
+                res["challenge"] = ch
+                res["hint"] = _CHALLENGE_HINT
+            else:
+                wc = await self.wait_clear(timeout=cw, interval=1.5)
+                self.last_challenge = {"detected": True, "cleared": bool(wc.get("cleared")),
+                                       "waited_s": wc.get("waited_s", 0.0), "kind": ch.get("kind")}
+                res["challenge_detected"] = True
+                res["challenge_cleared"] = bool(wc.get("cleared"))
+                res["challenge_waited_s"] = wc.get("waited_s", 0.0)
+                if wc.get("cleared"):
+                    res["url"] = self.page.url
+                    res["title"] = await self._safe_title()
+                    res["note"] = f"页面曾停在访问验证页，已自动等待 {wc.get('waited_s', 0)}s 后通过"
+                else:
+                    res["challenge"] = wc.get("challenge") or ch
+                    res["hint"] = wc.get("hint") or _CHALLENGE_HINT
+        if await self._apply_page_error(res):
             return res
-        try:
-            cw = float(challenge_wait if challenge_wait is not None else 12.0)
-        except Exception:
-            cw = 12.0
-        if cw <= 0:
-            self.last_challenge = {"detected": True, "cleared": None, "waited_s": 0.0, "kind": ch.get("kind")}
-            res["challenge"] = ch
-            res["hint"] = _CHALLENGE_HINT
-            return res
-        wc = await self.wait_clear(timeout=cw, interval=1.5)
-        self.last_challenge = {"detected": True, "cleared": bool(wc.get("cleared")),
-                               "waited_s": wc.get("waited_s", 0.0), "kind": ch.get("kind")}
-        res["challenge_detected"] = True
-        res["challenge_cleared"] = bool(wc.get("cleared"))
-        res["challenge_waited_s"] = wc.get("waited_s", 0.0)
-        if wc.get("cleared"):
-            res["url"] = self.page.url
-            res["title"] = await self._safe_title()
-            res["note"] = f"页面曾停在访问验证页，已自动等待 {wc.get('waited_s', 0)}s 后通过"
-            return res
-        res["challenge"] = wc.get("challenge") or ch
-        res["hint"] = wc.get("hint") or _CHALLENGE_HINT
-        return res
+        return await self._apply_hydration(res, hydration_wait)
 
     async def snapshot(self, max_refs=None, max_text=None, include_text=True, include_frames=None, max_frames=None,
                        text_offset=0):
@@ -1562,17 +1676,20 @@ class Session:
             raise RuntimeError("主文档快照失败（浏览器可能已关闭）")
         main_data["refs"] = all_refs
         if not include_text:
-            for k in ("text", "text_total", "next_text_offset"):
+            for k in ("text", "text_total", "next_text_offset", "total_chars", "next_offset"):
                 main_data.pop(k, None)
         else:
             main_data["text_offset"] = text_offset
             main_data["text_total"] = int(main_data.get("text_total") or 0)
+            main_data["total_chars"] = main_data["text_total"]
             next_off = main_data.get("next_text_offset")
             if next_off is None:
                 main_data.pop("next_text_offset", None)
+                main_data.pop("next_offset", None)
                 main_data["truncated"] = False
             else:
                 main_data["next_text_offset"] = int(next_off)
+                main_data["next_offset"] = int(next_off)
                 main_data["truncated"] = True
         main_data["refs_count"] = len(all_refs)
         if frames_info:
@@ -1926,9 +2043,11 @@ class Session:
         title = await self._safe_title()
         out = {"ok": True, "url": self.page.url, "title": title,
                "text": part, "truncated": has_more, "has_more": has_more,
-               "offset": off, "max_chars": mc, "total_chars": total}
+               "offset": off, "text_offset": off, "max_chars": mc,
+               "total_chars": total, "text_total": total}
         if has_more:
             out["next_offset"] = end
+            out["next_text_offset"] = end
         if save and total > mc and off == 0:
             st = result_store.save_text(self, action="text", text=full,
                                         meta={"url": self.page.url, "title": title, "total_chars": total})
@@ -2103,7 +2222,9 @@ class Session:
             await self.page.reload(wait_until="domcontentloaded", timeout=45000)
         await asyncio.sleep(0.2)
         self._invalidate_refs()
-        return {"ok": True, "action": action, "url": self.page.url, "title": await self._safe_title()}
+        res = {"ok": True, "action": action, "url": self.page.url, "title": await self._safe_title()}
+        await self._apply_page_error(res)
+        return res
 
     # ---------- Cookie ----------
     async def cookies(self, cookie_action="get", urls=None, cookies=None, name=None, value=None,

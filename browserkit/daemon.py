@@ -586,7 +586,8 @@ async def _dispatch(s, action, p):
         except UrlPolicyError as e:
             return enrich_failure({**e.to_dict(), "action": action})
         return await s.goto(nav_url, wait_until=p.get("wait_until", "domcontentloaded"), timeout=p.get("timeout", 45000),
-                            challenge_wait=p.get("challenge_wait", 12.0), allow_local_file=bool(allow))
+                            challenge_wait=p.get("challenge_wait", 12.0), allow_local_file=bool(allow),
+                            hydration_wait=p.get("hydration_wait", 3.5))
     if action == "fingerprint":
         return await s.fingerprint_check()
     if action == "fingerprint_audit":
@@ -596,7 +597,7 @@ async def _dispatch(s, action, p):
     if action == "prompt_guard_scan":
         return await s.prompt_guard_scan(max_text=p.get("max_text"))
     if action == "prompt_guard_reset":
-        return prompt_guard.reset_session(s, yes=bool(p.get("yes")))
+        return await prompt_guard.reset_and_reassess(s, yes=bool(p.get("yes")))
     if action == "snapshot":
         res = await s.snapshot(max_refs=p.get("max_refs"), max_text=p.get("max_text"),
                                include_text=p.get("include_text", True),
@@ -894,9 +895,10 @@ async def _handle_action_inner(payload):
                                 max_chars=payload.get("max_chars", 8000))
     if action == "result_list":
         return result_store.list_results(limit=payload.get("limit", 50))
-    # v1.22 提示词注入防护：全局模式设置（不需要 open 会话）
     if action == "prompt_guard_mode":
-        return prompt_guard.set_mode(payload.get("mode") or payload.get("value"))
+        scope = str(payload.get("scope") or "").strip().lower()
+        target_profile = profile if scope == "profile" else None
+        return prompt_guard.set_mode(payload.get("mode") or payload.get("value"), profile=target_profile)
     # v1.16 引擎健康度（只读、本地）：不需要 open 会话；若已打开则带会话信息
     if action == "engine_health":
         return engine_health.health(profile, session=SESSIONS.get(profile))

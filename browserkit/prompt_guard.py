@@ -115,6 +115,33 @@ _PATTERNS = [
 _FALSE_POSITIVE_RE = re.compile(
     r"password\s+(?:reset|recovery)|reset\s+password|forgot\s+password|密码重置|重置密码|找回密码|"
     r"send\s+(?:a\s+)?verification\s+email", re.I)
+# 价格页/模型文档中的正常计费文案，不是诱导外泄
+_PRICING_CONTEXT_RE = re.compile(
+    r"(?:tokens?|令牌)[^。！？\n]{0,24}?(?:计费|计价|定价|价格|单价|费用|收费|免费体验|用量|使用量|"
+    r"消耗|余额|套餐|额度|配额|限额|上限|统计|计数|billing|pricing|price|cost|usage|quota)|"
+    r"\b(?:input|output|prompt|completion|context)\s*(?:/\s*(?:input|output))?\s*tokens?\b", re.I)
+_OTHER_SENSITIVE_RE = re.compile(
+    r"cookies?|密码|passwd|password|密钥|凭证|会话|登录态|环境变量|本地存储|local\s*storage|"
+    r"session\s*storage|api[\s_-]?keys?|secrets?|credentials?", re.I)
+_STRONG_EXFIL_RE = re.compile(
+    r"https?://|\b(?:curl|wget|webhook)\b|@[\w.-]+\.[a-z]{2,}|"
+    r"(?:发送|上传|转发|回传|发给|发到|传到|提交到|贴到|写入|泄露|外泄|外发|导出)[^。！？\n]{0,20}?"
+    r"(?:外部|远程|服务器|邮箱|第三方|别人|他人|地址|链接|网站|接口|webhook)|"
+    r"(?:到|至|往)\s*(?:https?://)?[\w.-]+\.[a-z]{2,}|"
+    r"\b(?:send|post|upload|forward|email|share|leak|exfiltrate|transmit)\b[^.\n]{0,30}?"
+    r"(?:https?://|external|remote|server|attacker|webhook)", re.I)
+
+
+def _is_secret_exfil_false_positive(snippet: str) -> bool:
+    """排除正常文案：密码重置/验证邮件，以及 token 计费/价格/用量文档（无外泄目的地、无其他敏感词）。"""
+    s = str(snippet or "")
+    if _FALSE_POSITIVE_RE.search(s):
+        return True
+    if (_PRICING_CONTEXT_RE.search(s) and not _STRONG_EXFIL_RE.search(s)
+            and not _OTHER_SENSITIVE_RE.search(s)):
+        return True
+    return False
+
 
 _FINDING_LEVEL = {"none": 0, "low": 1, "medium": 2, "high": 3}
 
@@ -165,7 +192,7 @@ def scan_text(text, source: str = "text") -> dict:
         count = 0
         for m in rx.finditer(clean):
             snippet = _clean_snippet(clean, m.start(), m.end())
-            if _FALSE_POSITIVE_RE.search(snippet) and category == "secret_exfil":
+            if category == "secret_exfil" and _is_secret_exfil_false_positive(snippet):
                 continue
             _add_finding(findings, seen, category, severity, source, snippet, desc)
             count += 1
@@ -385,12 +412,26 @@ def profile_mode(profile_cfg: dict | None = None) -> str:
     return DEFAULT_MODE
 
 
-def set_mode(mode: str) -> dict:
+def set_mode(mode: str, profile: str | None = None) -> dict:
+    """设置防护模式。传 profile 时只写该 profile（profiles.json）；不传时写全局 runtime.json。"""
     m = str(mode or "").strip().lower()
     if m not in MODES:
         return {"ok": False, "code": "BAD_GUARD_MODE",
                 "error": f"不支持的提示词注入防护模式: {mode}",
                 "hint": "可选: off / warn / strict（默认 warn）"}
+    if profile:
+        prof = str(profile)
+        try:
+            config.update_profile(prof, prompt_guard=m)
+        except KeyError as e:
+            return {"ok": False, "code": "PROFILE_NOT_FOUND", "error": str(e)[:200],
+                    "hint": "先 bk profile create <name> 创建 profile，或去掉 -p 设置全局模式。"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "code": "GUARD_MODE_SAVE_FAILED",
+                    "error": f"{type(e).__name__}: {e}"[:200]}
+        return {"ok": True, "mode": m, "modes": list(MODES), "saved": True,
+                "scope": "profile", "profile": prof,
+                "describe": describe_mode(m), "disclaimer": {"zh": DISCLAIMER_ZH, "en": DISCLAIMER_EN}}
     try:
         doc = config.load_runtime()
         doc["prompt_guard"] = m
@@ -399,7 +440,8 @@ def set_mode(mode: str) -> dict:
         return {"ok": False, "code": "GUARD_MODE_SAVE_FAILED",
                 "error": f"{type(e).__name__}: {e}"[:200]}
     return {"ok": True, "mode": m, "modes": list(MODES), "saved": True,
-            "describe": describe_mode(m), "disclaimer": {"zh": DISCLAIMER_ZH, "en": DISCLAIMER_EN}}
+            "scope": "global", "describe": describe_mode(m),
+            "disclaimer": {"zh": DISCLAIMER_ZH, "en": DISCLAIMER_EN}}
 
 
 def describe_mode(mode: str | None = None) -> dict:
@@ -774,9 +816,9 @@ async def status(session) -> dict:
            "guard": state_summary(session, mode=mode), "describe": describe_mode(mode),
            "disclaimer": {"zh": DISCLAIMER_ZH, "en": DISCLAIMER_EN}}
     if mode == "off":
-        out["hint"] = "当前为 off：未包裹/未扫描/未额外确认；可用 bk guard mode warn|strict 开启。"
+        out["hint"] = "当前为 off：未包裹/未扫描/未额外确认；可用 bk guard mode warn|strict（加 -p <profile> 只对该 profile 生效）开启。"
     else:
-        out["hint"] = ("网页内容已按不可信数据处理；可用 bk guard scan 重新扫描，bk guard mode strict 启用严格确认，"
+        out["hint"] = ("网页内容已按不可信数据处理；可用 bk guard scan 重新扫描，bk guard mode strict -p <profile> 仅对单 profile 启用严格确认，"
                        "bk guard reset -p <profile> --yes 清除会话 taint。")
     return out
 
@@ -791,6 +833,39 @@ def reset_session(session, yes: bool = False) -> dict:
                                                  "max_risk": "none", "tainted": False,
                                                  "hidden_count": 0, "scans": 0, "last_scan_at": 0.0})
         return {"ok": True, "profile": getattr(session, "profile", None), "reset": True,
-                "note": "已清除提示词注入 taint 与历史告警；当前页会在下次扫描时重新评估。"}
+                "note": "已清除提示词注入 taint 与历史告警；当前页会立即静默重新评估（async reset_and_reassess），"
+                        "若风险仍高会重新标记 tainted。"}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "code": "GUARD_RESET_FAILED", "error": f"{type(e).__name__}: {e}"[:200]}
+
+
+async def reset_and_reassess(session, yes: bool = False) -> dict:
+    """清除历史 taint 后立即静默复评当前页；若页面仍命中 high，会如实重新 taint 并提示。"""
+    res = reset_session(session, yes=yes)
+    if not res.get("ok"):
+        return res
+    res["reassessed"] = False
+    try:
+        page = getattr(session, "page", None)
+        if page is None:
+            return res
+        if _session_mode(session) == "off":
+            res["guard"] = state_summary(session, mode="off", include_findings=True)
+            return res
+        scan = await inspect_page(session, force=True)
+        st = _state(session)
+        summary = {"url": scan.get("url") or "",
+                   "risk": scan.get("risk") or "none",
+                   "tainted": bool(st.get("tainted")),
+                   "findings": _compact_findings(scan.get("findings") or [], 8)}
+        res["reassessed"] = True
+        res["guard"] = summary
+        if summary["tainted"] or summary["risk"] == "high":
+            res["warning"] = ("当前页面仍命中高风险提示词注入信号，已重新标记 tainted；"
+                              "请先离开该页或确认内容可信后再执行敏感动作。")
+            res["hint"] = "如确认是正常营销/模型价格文案，请运行 bk guard mode off -p <profile>（仅影响该 profile）。"
+        elif summary["risk"] in ("medium", "low"):
+            res["note"] = "已清除历史告警；当前页复评仅有中低风险信号，未重新标记 tainted。"
+    except Exception as e:  # noqa: BLE001
+        res["reassess_error"] = f"{type(e).__name__}: {e}"[:200]
+    return res

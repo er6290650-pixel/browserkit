@@ -177,6 +177,21 @@ bk script run workflow.json -p demo --dry-run
 - REST：`POST http://127.0.0.1:8765/batch`，JSON body 可为 `{"spec": {...}, "profile": "...", "compact": true, ...}` 或直接给 `steps`（以及 `vars/name/final_snapshot` 等）；`dry_run=true` 只校验。客户端 `client.api_batch(spec, profile=None, mode="batch", compact=None, on_error=None, max_seconds=None, max_steps=None, dry_run=False, timeout=None)`；HTTP 等待超时自动取 `max(240, min(900, max_seconds+60))` 秒。
 - daemon 对每次批量/脚本执行只在 journal/遥测写**一条安全汇总**（`action=batch_run|script_run`，mode/compact/状态/计数/耗时），**绝不把原始 spec、参数或 URL 写进汇总**；逐步骤的动作日志仍由既有管线正常记录；`dry_run` 不写日志。
 
+### 3.4 `bk crawl` 跨站抓取便捷封装（v1.27.1）
+
+```powershell
+# 一批 URL：单进程 + 单次 /batch，完成 goto + text
+bk crawl https://a.example/pricing https://b.example/pricing -p demo --out-dir out
+
+# 从文件读 URL（每行一个，# 开头忽略），先 dry-run 看生成的流程
+bk crawl --urls-file urls.txt -p demo --dry-run
+```
+
+- 参数：位置参数 `urls...` 或 `--urls-file FILE`（最多 50 个 URL）；`-p/--profile`（默认 default）、`--max-chars 4000`、`--hydration-wait 3.5`、`--out-dir DIR`、`--no-text`、`--no-save`、`--compact/--full`、`--on-error continue|stop`（默认 continue）、`--max-seconds 600`、`--dry-run`。
+- 实现：生成 `mode=script` 的 `foreach` 流程，`goto` 步骤 `as:"nav"`，`text` 步骤带 `when:"${nav.ok}"`（导航失败或 `PAGE_LOAD_ERROR` 不再取正文），一次 `client.api_batch` 调 daemon `/batch`；不会为每个站再起进程。
+- 回执：`sites[]` 每项含 `url / ok / code / title / hydrated / hydration_waited_ms / page_error / text_ok / total_chars / result_id` 以及 `text` 或 `text_file`；`--out-dir` 写 `<序号>_<host>.txt`；默认受 guard、确认刹车、隐私脱敏和结果目录策略约束，不绕过任何安全机制；`--max-seconds` 到期后未跑站点标 `skipped`。
+- 边界：批量编排非沙箱/反封禁工具，不保证目标站点可访问或抓取成功；仅用于合法授权页面，遵守站点条款与适用法律。
+
 ## 4. 显式 opt-in 本地 Python 脚本 / Opt-in local Python (`--allow-code`)
 
 ```powershell

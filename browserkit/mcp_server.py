@@ -34,8 +34,8 @@ TOOLS = [
      "description": "列出当前守护进程里所有活动会话。",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "browser_goto",
-     "description": "在当前页面打开网址。命中访问验证页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
-     "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}, "allow_local_file": B}, "required": ["url"]}},
+     "description": "在当前页面打开网址。命中访问验证页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。遇到浏览器错误页返回 ok=false + code=PAGE_LOAD_ERROR + page_error；SPA 首屏正文为空时会最多等待 hydration_wait 秒（默认 3.5），返回 hydrated / hydration_waited_ms。",
+     "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}, "hydration_wait": {"type": "number"}, "allow_local_file": B}, "required": ["url"]}},
     {"name": "browser_snapshot",
      "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。v1.23 支持 text_offset 正文分页：返回 text_total/next_text_offset/truncated，按块读取减少上下文。",
      "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B, "text_offset": I}}},
@@ -192,10 +192,11 @@ TOOLS = [
                                                        "action": {"type": "string", "enum": ["check", "audit"]},
                                                        "online": B, "only": S, "timeout": I}}},
     {"name": "browser_guard",
-     "description": "提示词注入防护（v1.22，本地确定性、非模型判官）：action=status(默认) 查看当前模式/当前页风险/会话 taint；scan 重新扫描当前页可见与隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta，返回 findings；mode 设置全局防护 off/warn/strict；reset 需 yes=true 清除会话 taint。warn(默认) 会包裹 snapshot/text 的不可信正文并用随机 nonce 标界，出现高风险或会话 tainted 时，click/fill/type/press/select/upload/goto/eval/export 等敏感动作自动复用 v1.16 确认刹车；strict 下不可信网页上的这些动作都需确认。仅用于合法授权自动化与 QA，不承诺 100% 防住注入，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力。",
+     "description": "提示词注入防护（v1.22，本地确定性、非模型判官）：action=status(默认) 查看当前模式/当前页风险/会话 taint；scan 重新扫描当前页可见与隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta，返回 findings；mode 设置 off/warn/strict，传 profile 只对该 profile 生效（scope=global 或省略 profile 时写全局配置）；reset 需 yes=true 清除会话 taint，并立即静默复评当前页（仍高风险会重新 taint）。warn(默认) 会包裹 snapshot/text 的不可信正文并用随机 nonce 标界，出现高风险或会话 tainted 时，click/fill/type/press/select/upload/goto/eval/export 等敏感动作自动复用 v1.16 确认刹车；strict 下不可信网页上的这些动作都需确认。仅用于合法授权自动化与 QA，不承诺 100% 防住注入，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "scan", "mode", "reset"]},
                                                        "profile": S, "value": {"type": "string", "enum": ["off", "warn", "strict"]},
                                                        "mode": {"type": "string", "enum": ["off", "warn", "strict"]},
+                                                       "scope": {"type": "string", "enum": ["profile", "global"]},
                                                        "max_text": I, "yes": B}}},
     {"name": "browser_engine",
      "description": "引擎健康度与指纹趋势（v1.16，本地离线）：action=health(默认) 评估当前模式/引擎是否可用 + 指纹历史趋势 + 显式降级建议（绝不在会话中途静默切引擎）；matrix 返回模式×引擎可用性矩阵；history 查看本地摘要历史。check=true 且已打开会话时先跑一次 fp check 并记录。",
@@ -311,6 +312,7 @@ def call_tool(name, args):
                                     "wait_ms": args.get("wait_ms"), "obey_robots": args.get("obey_robots")}),
         "browser_goto": ("goto", {"url": args.get("url"), "wait_until": args.get("wait_until"),
                                   "challenge_wait": args.get("challenge_wait"),
+                                  "hydration_wait": args.get("hydration_wait"),
                                   "allow_local_file": args.get("allow_local_file")}),
         "browser_snapshot": ("snapshot", {"max_refs": args.get("max_refs"), "max_text": args.get("max_text"),
                                           "include_text": args.get("include_text"),
@@ -454,7 +456,9 @@ def call_tool(name, args):
     if name == "browser_guard":
         act = args.get("action") or "status"
         if act == "mode":
-            return client.api_action(prof, "prompt_guard_mode", mode=args.get("value") or args.get("mode"))
+            scope = args.get("scope") or ("profile" if args.get("profile") else "global")
+            return client.api_action(prof, "prompt_guard_mode",
+                                     mode=args.get("value") or args.get("mode"), scope=scope)
         if act == "reset":
             if args.get("yes") is not True:
                 return {"ok": False, "code": "CONFIRM_YES_REQUIRED",

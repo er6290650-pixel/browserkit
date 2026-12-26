@@ -128,21 +128,22 @@ _GENERIC_KEYS = (
     "result_id", "result_path",
 )
 _SNAPSHOT_FIELDS = ("refs", "refs_count", "text", "frames", "next_ref", "truncated", "ax",
-                    "text_offset", "text_total", "next_text_offset")
+                    "text_offset", "text_total", "next_text_offset", "total_chars", "next_offset")
 _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
     "open": ("already_open", "profile", "engine", "runtime_mode", "extensions", "userscripts",
              "ecosystem_warnings", "engine_health_alert", "refs", "refs_count", "text", "frames",
              "next_ref", "truncated", "ax"),
     "snapshot": _SNAPSHOT_FIELDS,
-    "goto": _SNAPSHOT_FIELDS + ("waited_for",),
-    "back": _SNAPSHOT_FIELDS + ("waited_for",),
-    "forward": _SNAPSHOT_FIELDS + ("waited_for",),
-    "reload": _SNAPSHOT_FIELDS + ("waited_for",),
+    "goto": _SNAPSHOT_FIELDS + ("waited_for", "page_error", "hydrated", "hydration_waited_ms"),
+    "back": _SNAPSHOT_FIELDS + ("waited_for", "page_error"),
+    "forward": _SNAPSHOT_FIELDS + ("waited_for", "page_error"),
+    "reload": _SNAPSHOT_FIELDS + ("waited_for", "page_error"),
     "tabs": ("tabs", "active_index", "new_tab_index", "closed_index", "remaining", "url", "title"),
     "wait": ("waited_for", "waited_seconds", "cleared"),
     "wait_clear": ("cleared", "waited_s", "polls", "url", "title"),
     "challenge": ("challenge", "url", "title"),
-    "text": ("text", "truncated", "max_chars", "offset", "total_chars", "next_offset", "has_more"),
+    "text": ("text", "truncated", "max_chars", "offset", "text_offset", "total_chars", "text_total",
+             "next_offset", "next_text_offset", "has_more"),
     "eval": ("result",),
     "screenshot": ("path", "full_page", "bytes"),
     "downloads": ("dir", "pending", "downloads", "count"),

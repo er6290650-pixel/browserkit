@@ -16,6 +16,7 @@ DEFAULT_PROFILE = {
     "locale": "zh-CN",
     "timezone": None,         # chromium 引擎：null=跟随代理出口时区（proxyd 记录的 timezone）；也可填 IANA 时区名覆盖
     "headless": False,        # 默认有头，更接近真人；无人值守可改 true
+    "prompt_guard": None,     # 可选 off/warn/strict；null=跟随 runtime.prompt_guard / 默认 warn（按 profile 覆盖）
     "humanize": True,         # Camoufox 驱动层交互节拍（humanize）
     "geoip": None,            # null=按代理自动匹配时区/语言；true=查公网IP；false=关闭
     "block_webrtc": False,

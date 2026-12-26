@@ -3,12 +3,12 @@
 **Managed browser automation for AI agents — reproducible profiles, self-explaining replies, local audit logs.**  
 **让 AI Agent 稳定操作真实浏览器 —— 持久 profile、自解释回执、本地可审计。**
 
-[![version](https://img.shields.io/badge/version-1.27.0-blue.svg)](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0)
+[![version](https://img.shields.io/badge/version-1.27.1-blue.svg)](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
 
-[⬇ Windows 绿色版 v1.27.0](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
+[⬇ Windows 绿色版 v1.27.1](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
 
 ![browserkit demo](docs/media/demo.gif)
 
@@ -38,7 +38,7 @@
 
 ### 方式 A：Windows 绿色包（推荐，零安装）
 
-从 [Releases v1.27.0](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.0) 下载 `browserkit-lite-1.27.0.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
+从 [Releases v1.27.1](https://github.com/er6290650-pixel/browserkit/releases/tag/v1.27.1) 下载 `browserkit-lite-1.27.1.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
 
 ```powershell
 .\bk.cmd --version
@@ -278,7 +278,10 @@ bk fp audit -p demo                    # v1.21: local check + protocol probes; N
 bk fp audit -p demo --online --only sannysoft,creepjs   # explicit opt-in public benchmark pages; redacted summary only
 bk guard status -p demo               # v1.22: prompt-injection guard status (mode/risk/taint/findings)
 bk guard scan -p demo                 # rescan visible + hidden DOM/comment/hidden-input signals
-bk guard mode strict                  # opt-in strict: all write/navigation/script actions on web pages require confirmation
+bk guard mode strict -p demo          # v1.27.1: per-profile guard mode (omit -p to change the global runtime mode)
+bk guard reset -p demo --yes          # v1.27.1: reset taint and immediately re-assess the current page
+bk crawl https://a.example/pricing https://b.example/pricing -p demo --out-dir out   # v1.27.1: batch goto+text in one process
+bk goto -p demo https://spa.example --hydration-wait 3.5   # v1.27.1: wait for SPA first-screen text; error pages return PAGE_LOAD_ERROR
 bk context status                     # v1.23: auto-context mode (delta default / full / off)
 bk context mode delta                 # only changed context blocks are re-emitted
 bk snap -p demo --text-offset 3000    # v1.23: page text pagination (next_text_offset)
