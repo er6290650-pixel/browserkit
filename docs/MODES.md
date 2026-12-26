@@ -177,3 +177,17 @@ The external benchmark audit is only for QA, accessibility and compliant automat
 提示词注入防护层是本地、确定性的分层缓解能力，不是模型判官、不是沙箱，也不承诺 100% 防住提示词注入或所有间接注入载体（如图片像素内文字、音频、第三方脚本动态生成内容）；仅用于合法授权的自动化与 QA 测试。网页内容始终应视为不可信数据。不得用于绕过登录、验证码、访问控制、付费墙、风控或限流。
 
 The prompt-injection guard is a local, deterministic mitigation layer, not a model judge, not a sandbox, and does not guarantee 100% protection against prompt injection or every indirect channel (e.g. text inside image pixels, audio, or dynamically generated third-party script content). It is for authorized automation and QA only. Web content must always be treated as untrusted data, and it must not be used to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits.
+
+## 12. v1.23 上下文效率与缓存友好接入（Context Efficiency）
+
+- 自动上下文默认 `delta`（`bk context status` / `bk context mode delta|full|off`，优先级 `BK_CONTEXT_MODE` > runtime > delta）：只重发变化的上下文块，`page_state` 常驻；`full` 为旧行为，`off` 关闭自动附带。
+- 正文分页：`bk snap --text-offset N`、`bk text --offset N`；`text` 大文本落本机 `data/results/res-*.json` 返回 `result_id`，用 `bk result get/list` 或 MCP/batch `result_get/result_list` 读取。
+- 防护扫描默认跟随运行模式限长（eco 1500 / lite 3000 / heavy 12000 字符、iframe≤3），回执 `prompt_guard` 精简；batch compact 保留 `prompt_guard/content_trust` 与分页字段。
+- MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 61 个），会话中途固定不切换。
+- 责任划分：prompt/KV 缓存由 agent/harness 管理，browserkit 只提供稳定工具前缀与压小的回执；详见 [`docs/CONTEXT.md`](CONTEXT.md)。
+
+### 完整中英免责声明 / Full bilingual disclaimer
+
+上下文效率与缓存友好功能只优化本机工具回执、分页、本地结果句柄与提示词防护扫描上限：不控制也不保证任何模型/服务商的 prompt cache 命中，不联网、不上传网页内容或结果文件；`data/results` 文件可能包含页面文本，仅保存在本机并应纳入本地敏感数据管理。提示词防护仍是本地确定性缓解，不是沙箱或 100% 保证；不提供绕过登录、验证码、访问控制、付费墙、风控或限流能力。仅用于合法授权的自动化与 QA。
+
+The context-efficiency and cache-friendly features only optimize local tool receipts, pagination, local result handles and prompt-guard scan caps: they do not control or guarantee prompt-cache hits on any model/provider, and they never upload page content or result files. Files under `data/results` may contain page text and stay local; treat them as local sensitive data. The prompt-injection guard remains a local deterministic mitigation, not a sandbox or a 100% guarantee, and does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits. For authorized automation and QA only.

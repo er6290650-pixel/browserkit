@@ -3,13 +3,15 @@ import asyncio
 import collections
 import hashlib
 import json
+import os
 import random
 import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import adaptive, axtree, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins, privacy, prompt_guard, runtime, state, ui
+from . import (adaptive, axtree, config, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins,
+               privacy, prompt_guard, result_store, runtime, state, ui)
 from .ecosystem import sites as site_rules
 from .config import get_profile, normalize_fallback
 from .engines import open_engine
@@ -18,6 +20,57 @@ from .proxy_sources import dallas_proxies
 
 _UNSET = object()
 _BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+CONTEXT_MODES = ("delta", "full", "off")
+DEFAULT_CONTEXT_MODE = "delta"
+
+
+def get_context_mode() -> str:
+    """v1.23 自动上下文注入模式：BK_CONTEXT_MODE > runtime.json.context_mode > delta。"""
+    env = str(os.environ.get("BK_CONTEXT_MODE") or "").strip().lower()
+    if env in CONTEXT_MODES:
+        return env
+    try:
+        val = str((config.load_runtime() or {}).get("context_mode") or "").strip().lower()
+        if val in CONTEXT_MODES:
+            return val
+    except Exception:
+        pass
+    return DEFAULT_CONTEXT_MODE
+
+
+def set_context_mode(value) -> dict:
+    val = str(value or "").strip().lower()
+    if val not in CONTEXT_MODES:
+        return {"ok": False, "code": "BAD_CONTEXT_MODE",
+                "error": f"context_mode 只能是 {'/'.join(CONTEXT_MODES)}，收到: {value}",
+                "choices": list(CONTEXT_MODES)}
+    try:
+        rt = config.load_runtime() or {}
+        rt["context_mode"] = val
+        config.save_runtime(rt)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "CONTEXT_MODE_SAVE_FAILED",
+                "error": f"{type(e).__name__}: {e}"[:200]}
+    env = str(os.environ.get("BK_CONTEXT_MODE") or "").strip().lower()
+    out = {"ok": True, "context_mode": val, "saved_to": "config/runtime.json",
+           "effective": env if env in CONTEXT_MODES else val,
+           "note": "delta=只回变化块（默认）；full=每回合全量；off=不自动注入。环境变量 BK_CONTEXT_MODE 优先于配置文件。"}
+    if env in CONTEXT_MODES and env != val:
+        out["warning"] = f"当前环境变量 BK_CONTEXT_MODE={env} 会覆盖该设置。"
+    return out
+
+
+def context_mode_status() -> dict:
+    env = str(os.environ.get("BK_CONTEXT_MODE") or "").strip().lower()
+    cfg = None
+    try:
+        cfg = (config.load_runtime() or {}).get("context_mode")
+    except Exception:
+        pass
+    return {"ok": True, "context_mode": get_context_mode(), "default": DEFAULT_CONTEXT_MODE,
+            "env": env if env in CONTEXT_MODES else None, "runtime": cfg if cfg in CONTEXT_MODES else None,
+            "choices": list(CONTEXT_MODES),
+            "hint": "bk context mode delta|full|off；delta 只在块变化时回传 trust/blockers/media/net/errors/downloads/site_rule。"}
 _NET_MAX = 1000
 _NET_INDEX_MAX = 3000
 _DIALOG_MAX = 50
@@ -180,6 +233,7 @@ SNAPSHOT_JS = r"""
 (args) => {
   const MAXR = (args.max_refs === undefined || args.max_refs === null) ? 150 : args.max_refs;
   const MT = (args.max_text === undefined || args.max_text === null) ? 4000 : args.max_text;
+  const TOFF = Math.max(0, Number(args.text_offset) || 0);
   const BASE = args.base || 0;
   const FRAME = args.frame_index || 0;
   const SEL = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=combobox],[role=tab],[role=menuitem],[role=option],[contenteditable=""],[contenteditable="true"],[onclick]';
@@ -268,12 +322,18 @@ SNAPSHOT_JS = r"""
     if (full) break;
   }
   const bodyText = (FRAME === 0 && document.body) ? document.body.innerText : '';
+  const allText = String(bodyText || '').replace(/\n{3,}/g, '\n\n').trim();
+  const textTotal = allText.length;
+  const textPart = allText.slice(TOFF, TOFF + MT);
+  const textEnd = TOFF + textPart.length;
   return {
     url: location.href,
     title: document.title,
     refs: refs,
     next_ref: i,
-    text: String(bodyText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, MT)
+    text: textPart,
+    text_total: textTotal,
+    next_text_offset: textEnd < textTotal ? textEnd : null
   };
 }
 """
@@ -389,6 +449,7 @@ class Session:
         self._error_seq = 0
         self._error_seen = 0
         self._last_context_url = ""
+        self._auto_ctx_prev = {}
         self._cdp = []
         self._cdp_attaching = set()
 
@@ -609,18 +670,62 @@ class Session:
             mb = 0
         out = _fit_auto_context(out, mb)
         try:
+            full_bytes = _json_size(out)
+            mode = get_context_mode()
+            if mode == "off":
+                self._auto_ctx_prev = {}
+                return {}
+            if mode == "delta":
+                out = self._delta_auto_context(out)
             out["auto_meta"] = {"ms": round((time.perf_counter() - t0) * 1000, 1),
-                                "bytes": _json_size(out)}
+                                "bytes": _json_size(out), "full_bytes": full_bytes,
+                                "context_mode": mode}
         except Exception:
             pass
         return out
 
-    async def prompt_guard_scan(self, max_text=12000):
+    @staticmethod
+    def _ctx_sig(value) -> str:
+        try:
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+        except Exception:
+            return repr(value)
+
+    def _delta_auto_context(self, full: dict) -> dict:
+        """v1.23：只回传发生变化的可选块；page_state 始终保留，避免 agent 丢失当前页定位。"""
+        prev = getattr(self, "_auto_ctx_prev", None) or {}
+        delta = {}
+        changed, removed = [], []
+        sigs = {}
+        for k, v in full.items():
+            if k == "auto_meta":
+                continue
+            sig = self._ctx_sig(v)
+            sigs[k] = sig
+            if k == "page_state":
+                delta[k] = v
+                continue
+            if k not in prev:
+                delta[k] = v
+                changed.append(k)
+            elif prev[k] != sig:
+                delta[k] = v
+                changed.append(k)
+        for k in prev:
+            if k not in sigs:
+                removed.append(k)
+        self._auto_ctx_prev = sigs
+        # 让 agent 明确知道这次是增量：没有出现的可选块表示与上次相同
+        delta["auto_delta"] = {"mode": "delta", "changed": changed, "removed": removed}
+        return delta
+
+    async def prompt_guard_scan(self, max_text=None):
         """v1.22：重新扫描当前页面可见/隐藏 DOM 的提示词注入信号并更新会话 taint 状态。"""
         try:
             if self.page is None:
                 self.ensure_live_page()
-            scan = await prompt_guard.inspect_page(self, force=True, max_text=int(max_text or 12000))
+            mt = None if max_text is None else int(max_text)
+            scan = await prompt_guard.inspect_page(self, force=True, max_text=mt)
             meta = prompt_guard.state_summary(self, include_findings=True)
             meta.update({"ok": True, "profile": self.profile, "url": scan.get("url") or "",
                          "frames": scan.get("frames"),
@@ -1355,8 +1460,10 @@ class Session:
         res["hint"] = wc.get("hint") or _CHALLENGE_HINT
         return res
 
-    async def snapshot(self, max_refs=None, max_text=None, include_text=True, include_frames=None, max_frames=None):
+    async def snapshot(self, max_refs=None, max_text=None, include_text=True, include_frames=None, max_frames=None,
+                       text_offset=0):
         # v1.9：默认值按运行模式取（eco 40/1500/无 iframe，lite 120/3000，heavy 400/12000）；显式传参只收紧不放大
+        # v1.23：text_offset 支持正文分页，返回 text_total/next_text_offset，便于按块读取/压缩后恢复
         caps = (self.mode_cfg or {}).get("snapshot") or {}
         cap_refs = int(caps.get("max_refs") or 150)
         cap_text = int(caps.get("max_text") or 4000)
@@ -1368,6 +1475,10 @@ class Session:
             include_frames = bool(caps.get("include_frames", True))
         if caps.get("include_frames") is False:
             include_frames = False
+        try:
+            text_offset = max(0, int(text_offset or 0))
+        except Exception:
+            text_offset = 0
         max_refs = int(max_refs)
         frames = self._frames()
         if include_frames:
@@ -1394,6 +1505,7 @@ class Session:
                 data = await fr.evaluate(SNAPSHOT_JS, {
                     "max_refs": remain,
                     "max_text": int(max_text) if idx == 0 else 0,
+                    "text_offset": text_offset if idx == 0 else 0,
                     "base": base,
                     "frame_index": idx,
                 })
@@ -1417,7 +1529,18 @@ class Session:
             raise RuntimeError("主文档快照失败（浏览器可能已关闭）")
         main_data["refs"] = all_refs
         if not include_text:
-            main_data.pop("text", None)
+            for k in ("text", "text_total", "next_text_offset"):
+                main_data.pop(k, None)
+        else:
+            main_data["text_offset"] = text_offset
+            main_data["text_total"] = int(main_data.get("text_total") or 0)
+            next_off = main_data.get("next_text_offset")
+            if next_off is None:
+                main_data.pop("next_text_offset", None)
+                main_data["truncated"] = False
+            else:
+                main_data["next_text_offset"] = int(next_off)
+                main_data["truncated"] = True
         main_data["refs_count"] = len(all_refs)
         if frames_info:
             main_data["frames"] = frames_info
@@ -1751,10 +1874,35 @@ class Session:
                 return {"ok": True, "cleared": True, "waited_s": round(time.perf_counter() - t0, 1), "polls": polls,
                         "url": self.page.url, "title": await self._safe_title()}
 
-    async def text(self, max_chars=8000):
+    async def text(self, max_chars=8000, offset=0, save=True):
+        # v1.23：正文分页 + 大文本本机结果句柄（result_id），方便压缩上下文后按 offset 恢复
         t = await self.page.evaluate("() => document.body ? document.body.innerText : ''")
-        return {"ok": True, "url": self.page.url, "title": await self._safe_title(),
-                "text": (t or "").strip()[: int(max_chars)], "truncated": len(t or "") > int(max_chars)}
+        full = str(t or "").strip()
+        total = len(full)
+        try:
+            off = max(0, min(int(offset or 0), total))
+        except Exception:
+            off = 0
+        try:
+            mc = max(1, min(50000, int(max_chars or 8000)))
+        except Exception:
+            mc = 8000
+        part = full[off:off + mc]
+        end = off + len(part)
+        has_more = end < total
+        title = await self._safe_title()
+        out = {"ok": True, "url": self.page.url, "title": title,
+               "text": part, "truncated": has_more, "has_more": has_more,
+               "offset": off, "max_chars": mc, "total_chars": total}
+        if has_more:
+            out["next_offset"] = end
+        if save and total > mc and off == 0:
+            st = result_store.save_text(self, action="text", text=full,
+                                        meta={"url": self.page.url, "title": title, "total_chars": total})
+            if st.get("ok"):
+                out["result_id"] = st["id"]
+                out["result_path"] = st["path"]
+        return out
 
     async def eval_main(self, expression):
         """在页面主世界执行 JS（Chromium 走 CDP Runtime.evaluate；其余引擎退回 page.evaluate）。"""

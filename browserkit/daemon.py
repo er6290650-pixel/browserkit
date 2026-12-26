@@ -31,7 +31,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from browserkit import (__version__, adaptive, batch, engine_health, journal, modes, paths, plugins, privacy,  # noqa: E402
-                        privacy_vault, prompt_guard, runtime, safety, telemetry)
+                        privacy_vault, prompt_guard, result_store, runtime, safety, telemetry)
 from browserkit.session import open_session  # noqa: E402
 from browserkit.config import normalize_fallback  # noqa: E402
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state  # noqa: E402
@@ -400,13 +400,14 @@ async def _dispatch(s, action, p):
     if action == "prompt_guard_status":
         return await s.prompt_guard_status()
     if action == "prompt_guard_scan":
-        return await s.prompt_guard_scan(max_text=p.get("max_text", 12000))
+        return await s.prompt_guard_scan(max_text=p.get("max_text"))
     if action == "prompt_guard_reset":
         return prompt_guard.reset_session(s, yes=bool(p.get("yes")))
     if action == "snapshot":
         res = await s.snapshot(max_refs=p.get("max_refs"), max_text=p.get("max_text"),
                                include_text=p.get("include_text", True),
-                               include_frames=p.get("include_frames"))
+                               include_frames=p.get("include_frames"),
+                               text_offset=p.get("text_offset", 0))
         if p.get("ax"):
             try:
                 ax = await s.ax(max_nodes=p.get("max_ax_nodes", 80))
@@ -491,7 +492,8 @@ async def _dispatch(s, action, p):
         return {"ok": True, "challenge": ch, "url": s.page.url, "title": await s._safe_title(),
                 **({"hint": "页面停在访问验证页，可用 wait_clear 等它自动通过"} if ch else {})}
     if action == "text":
-        return await s.text(max_chars=p.get("max_chars", 8000))
+        return await s.text(max_chars=p.get("max_chars", 8000), offset=p.get("offset", 0),
+                            save=bool(p.get("save", True)))
     if action == "eval":
         return await s.eval(p["script"])
     if action == "screenshot":
@@ -692,6 +694,12 @@ async def _handle_action_inner(payload):
     if action == "fetch":
         # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
         return enrich_failure(await _handle_fetch(payload, profile=profile), context="/action")
+    # v1.23 本地大结果句柄（只读本机 data/results；不需要 open 会话）
+    if action == "result_get":
+        return result_store.get(payload.get("result_id"), offset=payload.get("offset", 0),
+                                max_chars=payload.get("max_chars", 8000))
+    if action == "result_list":
+        return result_store.list_results(limit=payload.get("limit", 50))
     # v1.22 提示词注入防护：全局模式设置（不需要 open 会话）
     if action == "prompt_guard_mode":
         return prompt_guard.set_mode(payload.get("mode") or payload.get("value"))

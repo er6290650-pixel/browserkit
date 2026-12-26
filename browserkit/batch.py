@@ -66,7 +66,7 @@ ALLOWED_ACTIONS = (
     "text", "eval", "screenshot", "tabs", "back", "forward", "reload",
     "export_state", "import_state", "export_cookies", "captcha", "info",
     "note", "fetch", "engine_health", "engine_matrix", "engine_history",
-    "ack", "inject",
+    "ack", "inject", "result_get", "result_list",
 )
 DISALLOWED_ACTIONS = ("confirm", "confirm_list", "batch", "batch_run", "script", "script_run")
 _ALLOWED_SET = set(ALLOWED_ACTIONS)
@@ -86,6 +86,7 @@ REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
     "import_state": ("path",),
     "note": ("text",),
     "fetch": ("url",),
+    "result_get": ("result_id",),
 }
 # 需要「至少一个」的替代参数。
 ANY_REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
@@ -122,8 +123,12 @@ _GENERIC_KEYS = (
     "paused", "changes", "applied", "adaptive", "captcha_alert", "challenge",
     "challenge_cleared", "challenge_waited_s", "site_rule", "confirmed_irreversible",
     "history_recorded", "engine_health", "warnings",
+    # v1.23：不可信内容信任标记 + 紧凑防护元数据 + 大结果句柄
+    "content_trust", "prompt_guard", "prompt_guard_spotlight", "raw_text_len",
+    "result_id", "result_path",
 )
-_SNAPSHOT_FIELDS = ("refs", "refs_count", "text", "frames", "next_ref", "truncated", "ax")
+_SNAPSHOT_FIELDS = ("refs", "refs_count", "text", "frames", "next_ref", "truncated", "ax",
+                    "text_offset", "text_total", "next_text_offset")
 _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
     "open": ("already_open", "profile", "engine", "runtime_mode", "extensions", "userscripts",
              "ecosystem_warnings", "engine_health_alert", "refs", "refs_count", "text", "frames",
@@ -137,12 +142,14 @@ _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
     "wait": ("waited_for", "waited_seconds", "cleared"),
     "wait_clear": ("cleared", "waited_s", "polls", "url", "title"),
     "challenge": ("challenge", "url", "title"),
-    "text": ("text", "truncated", "max_chars"),
+    "text": ("text", "truncated", "max_chars", "offset", "total_chars", "next_offset", "has_more"),
     "eval": ("result",),
     "screenshot": ("path", "full_page", "bytes"),
     "downloads": ("dir", "pending", "downloads", "count"),
     "netlog": ("total", "count", "entries"),
     "extract": ("items", "count", "query"),
+    "result_get": ("offset", "max_chars", "total_chars", "text", "truncated", "next_offset", "meta", "action", "profile"),
+    "result_list": ("count", "results", "dir"),
     "adapt": ("items", "count", "css", "xpath", "tag", "text", "score", "margin", "confidence",
               "candidates", "candidate_list", "thresholds", "identifier", "saved"),
     "cookies": ("count", "cookies", "added", "requested", "cleared"),

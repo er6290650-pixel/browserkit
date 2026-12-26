@@ -309,3 +309,12 @@ MCP 客户端配置（通用）：
 - `snapshot/text` 的不可信正文用随机 nonce 边界包裹；`prompt_guard` 字段返回 `mode/risk/tainted/hidden_count/findings`。
 - `warn`（默认）/ `strict` 下敏感动作复用确认刹车；`bk guard reset -p P --yes` 清除会话 taint。
 - 完整中英免责声明见 `docs/MODES.md` 第 11 节：本地确定性缓解，不是模型判官/沙箱，不保证 100%，不提供绕过能力。
+
+## v1.23 新增：上下文效率与结果句柄（`bk context` / `bk result`）
+
+- `bk context status`、`bk context mode delta|full|off`（`BK_CONTEXT_MODE` 可覆盖 runtime；默认 `delta`）。
+- `bk snap -p P --text-offset N`；`bk text -p P --offset N --max-chars K [--no-save]`。
+- `bk result get <result_id> [--offset N] [--max-chars K]`、`bk result list [-n N]`；MCP/batch 对应 `result_get/result_list`。
+- `bk guard scan -p P [--max-text N]` 默认跟随运行模式上限；回执 `prompt_guard` 为紧凑字段。
+- MCP `BK_MCP_TOOLS=core` 启动时固定 15 个核心工具（默认 full 61 个）。
+- 完整中英免责声明见 `docs/CONTEXT.md`：只优化本机回执/分页/句柄/扫描上限，不控制也不保证模型 prompt cache 命中，不联网、不上传，结果文件可能含页面正文，仅用于合法授权的自动化与 QA。

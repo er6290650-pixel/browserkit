@@ -36,8 +36,8 @@ TOOLS = [
      "description": "在当前页面打开网址。命中访问验证页（Cloudflare 盾等）时会自动等待其通过（默认最多 12 秒，challenge_wait 可调，0=只探测不等待）：通过后返回里带 challenge_cleared=true；超时仍没过则返回 challenge + hint（建议新建干净 profile 重开，别反复 goto/刷新）。",
      "inputSchema": {"type": "object", "properties": {"url": S, "profile": S, "wait_until": S, "challenge_wait": {"type": "number"}}, "required": ["url"]}},
     {"name": "browser_snapshot",
-     "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。",
-     "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B}}},
+     "description": "获取当前页面快照：url/title + refs（可交互元素，带 e1/e2 引用、role、name、value 等）+ text（页面正文）。页面变化后 ref 会重新编号，点击前请先 snapshot。v1.23 支持 text_offset 正文分页：返回 text_total/next_text_offset/truncated，按块读取减少上下文。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "max_refs": I, "max_text": I, "include_text": B, "text_offset": I}}},
     {"name": "browser_click",
      "description": "点击元素。target 支持快照里的 ref（如 e3，iframe 内元素同样适用）、CSS 选择器（支持影子 DOM）、text=文本、role=button[name=\"登录\"]、xpath=...；也可用 f<下标>:选择器 指定 iframe 内元素。Chromium 引擎走平滑鼠标轨迹，Camoufox 由驱动层自然节拍处理。v1.16：命中不可逆动作（显式 risk=irreversible 或目标文案含提交/支付/删除/发送等）首次返回 CONFIRMATION_REQUIRED，经 browser_confirm 换 token 后带 confirm_token 重试。",
      "inputSchema": {"type": "object", "properties": {"target": S, "profile": S, "button": S, "click_count": I, **RISK_OPTS}, "required": ["target"]}},
@@ -99,8 +99,8 @@ TOOLS = [
                                                      "name": S, "value": S, "url": S, "domain": S, "path": S,
                                                      "http_only": B, "secure": B, "same_site": S}}},
     {"name": "browser_text",
-     "description": "读取当前页面正文文本。",
-     "inputSchema": {"type": "object", "properties": {"profile": S, "max_chars": I}}},
+     "description": "读取当前页面正文文本。v1.23 支持 offset 分页；大文本会落到本机 data/results 并返回 result_id，可用 browser_batch 的 result_get 动作按 offset 恢复。",
+     "inputSchema": {"type": "object", "properties": {"profile": S, "max_chars": I, "offset": I}}},
     {"name": "browser_eval",
      "description": "在页面上下文执行 JavaScript 表达式并返回结果（如 () => document.cookie）。脚本返回 Promise 时会被等待；需要多步/异步取数时可先写入 window.__tmp 再单独读取。",
      "inputSchema": {"type": "object", "properties": {"script": S, "profile": S, **RISK_OPTS}, "required": ["script"]}},
@@ -266,6 +266,21 @@ TOOLS = [
     {"name": "doctor", "description": "环境自检：引擎、内核、环境参数模型、Chrome、守护进程、配置状态；按当前运行模式判断 ok。", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
+# v1.23：MCP 静态工具集裁剪。必须在进程启动时选定，会话中途不切换，避免 tools 前缀变化导致 prompt cache miss。
+CORE_TOOL_NAMES = (
+    "browser_open", "browser_close", "browser_sessions", "browser_goto", "browser_snapshot",
+    "browser_text", "browser_click", "browser_fill", "browser_type", "browser_press",
+    "browser_scroll", "browser_wait", "browser_batch", "browser_confirm", "browser_guard",
+)
+
+
+def select_tools(mode=None):
+    """BK_MCP_TOOLS=core 返回精简工具集（其余动作走 browser_batch）；full（默认）返回全部。"""
+    m = str(mode if mode is not None else os.environ.get("BK_MCP_TOOLS", "full")).strip().lower()
+    if m in ("core", "slim", "minimal"):
+        return [t for t in TOOLS if t.get("name") in CORE_TOOL_NAMES]
+    return list(TOOLS)
+
 
 def call_tool(name, args):
     prof = args.get("profile") or "default"
@@ -291,7 +306,8 @@ def call_tool(name, args):
         "browser_goto": ("goto", {"url": args.get("url"), "wait_until": args.get("wait_until"),
                                   "challenge_wait": args.get("challenge_wait")}),
         "browser_snapshot": ("snapshot", {"max_refs": args.get("max_refs"), "max_text": args.get("max_text"),
-                                          "include_text": args.get("include_text")}),
+                                          "include_text": args.get("include_text"),
+                                          "text_offset": args.get("text_offset")}),
         "browser_click": ("click", {"target": args.get("target"), "button": args.get("button"),
                                     "click_count": args.get("click_count"),
                                     "risk": args.get("risk"), "confirm_token": args.get("confirm_token")}),
@@ -329,7 +345,7 @@ def call_tool(name, args):
                                     "confirm_token": args.get("confirm_token")}),
         "browser_scroll": ("scroll", {"direction": args.get("direction"), "amount": args.get("amount")}),
         "browser_wait": ("wait", {"seconds": args.get("seconds"), "selector": args.get("selector"), "text": args.get("text")}),
-        "browser_text": ("text", {"max_chars": args.get("max_chars")}),
+        "browser_text": ("text", {"max_chars": args.get("max_chars"), "offset": args.get("offset")}),
         "browser_eval": ("eval", {"script": args.get("script"), "risk": args.get("risk"),
                                   "confirm_token": args.get("confirm_token")}),
         "browser_wait_clear": ("wait_clear", {"timeout": args.get("timeout"), "interval": args.get("interval")}),
@@ -435,7 +451,8 @@ def call_tool(name, args):
                         "error": "清除提示词注入 taint 需显式 yes=true"}
             return client.api_action(prof, "prompt_guard_reset", yes=True)
         if act == "scan":
-            return client.api_action(prof, "prompt_guard_scan", max_text=args.get("max_text") or 12000)
+            kw = {"max_text": int(args["max_text"])} if args.get("max_text") is not None else {}
+            return client.api_action(prof, "prompt_guard_scan", **kw)
         return client.api_action(prof, "prompt_guard_status")
     if name == "browser_fingerprint":
         if args.get("action") == "audit":
@@ -826,6 +843,7 @@ def serve():
         except Exception:
             pass
     paths.ensure_dirs()
+    active_tools = select_tools()
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -849,7 +867,7 @@ def serve():
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": active_tools}
             elif method == "tools/call":
                 tname = params.get("name")
                 targs = params.get("arguments") or {}

@@ -11,7 +11,8 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 from . import (__version__, batch, client, config, downloader, engine_health, journal, modes, paths, plugins,  # noqa: E402
-               preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, safety, telemetry)
+               preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, safety,
+               session, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 
 _CLI_LOG_CTX = None
@@ -601,11 +602,28 @@ def build_parser():
     gps = gp.add_subparsers(dest="guard_cmd")
     _add_profile_opt(gps.add_parser("status", help="查看防护模式、当前页风险与会话 taint（默认）"))
     q = _add_profile_opt(gps.add_parser("scan", help="重新扫描当前页面可见/隐藏文本与注入信号"))
-    q.add_argument("--max-text", type=int, default=12000, help="最多扫描的可见文本字符数（默认 12000）")
+    q.add_argument("--max-text", type=int, default=None, help="最多扫描的可见文本字符数（缺省按运行模式：eco 1500 / lite 3000 / heavy 12000）")
     q = gps.add_parser("mode", help="设置全局防护模式（写入 config/runtime.json）")
     q.add_argument("value", choices=list(prompt_guard.MODES))
     q = _add_profile_opt(gps.add_parser("reset", help="清除当前会话 taint 与历史告警（需 --yes）"))
     q.add_argument("--yes", action="store_true", help="确认清除")
+
+    # v1.23 上下文效率：自动注入增量/全量/关闭
+    cp = sub.add_parser("context", aliases=["ctx"], help="上下文效率（v1.23）：自动注入 delta（默认）/full/off")
+    cps = cp.add_subparsers(dest="context_cmd")
+    cps.add_parser("status", help="查看当前自动上下文注入模式（默认）")
+    q = cps.add_parser("mode", help="设置自动上下文注入模式（写入 config/runtime.json）")
+    q.add_argument("value", choices=list(session.CONTEXT_MODES))
+
+    # v1.23 本机大结果句柄：读取分页文本
+    rp = sub.add_parser("result", aliases=["res"], help="本地大结果句柄（v1.23）：get 分页读取 / list 列表")
+    rps = rp.add_subparsers(dest="result_cmd")
+    q = rps.add_parser("get", help="按 result_id 读取文本（支持 offset/max-chars 分页）")
+    q.add_argument("result_id")
+    q.add_argument("--offset", type=int, default=0)
+    q.add_argument("--max-chars", type=int, default=8000)
+    q = rps.add_parser("list", help="列出本机结果句柄（只读元数据）")
+    q.add_argument("-n", "--limit", type=int, default=50)
 
     # v1.16：引擎健康度 / 模式矩阵 / 指纹趋势（本地离线、只读摘要）
     en = sub.add_parser("engine", aliases=["eng"], help="引擎健康度与指纹趋势：health（默认）/ matrix / history")
@@ -643,6 +661,7 @@ def build_parser():
     p.add_argument("--no-text", action="store_true")
     p.add_argument("--ax", action="store_true", help="同时附带无障碍树（role/name 语义骨架，给 AI 省 token）")
     p.add_argument("--max-ax-nodes", type=int, default=80, help="--ax 时最多返回的无障碍节点数")
+    p.add_argument("--text-offset", type=int, default=0, help="正文分页起始字符偏移（v1.23；配合 next_text_offset 继续读）")
 
     p = _add_profile_opt(sub.add_parser("click", help="点击元素（target 支持 e1 / CSS / text= / role= / xpath=）"))
     p.add_argument("target")
@@ -706,8 +725,10 @@ def build_parser():
     p.add_argument("--direction", default="down", choices=["down", "up"])
     p.add_argument("--amount", type=int, default=600)
 
-    p = _add_profile_opt(sub.add_parser("text", help="读取页面正文文本"))
+    p = _add_profile_opt(sub.add_parser("text", help="读取页面正文文本（支持 --offset 分页；大文本自动存 result_id）"))
     p.add_argument("--max-chars", type=int, default=8000)
+    p.add_argument("--offset", type=int, default=0, help="起始字符偏移（配合 next_offset 翻页）")
+    p.add_argument("--no-save", dest="save", action="store_false", help="不把完整正文写入本机 data/results 结果句柄")
 
     p = _add_profile_opt(sub.add_parser("eval", help="执行 JS 表达式；脚本含括号/竖线等特殊字符时用 --file 或 - 从 stdin 读，避免 Windows 命令行转义"))
     p.add_argument("script", nargs="?", help="JS 表达式（与 --file 二选一）")
@@ -1314,9 +1335,23 @@ def main(argv=None):
                 res = client.api_action(p, "prompt_guard_reset", yes=True)
                 return out(res, 0 if res.get("ok") else 1)
             if gcmd == "scan":
-                res = client.api_action(p, "prompt_guard_scan", max_text=int(getattr(args, "max_text", 12000)))
+                mt = getattr(args, "max_text", None)
+                res = client.api_action(p, "prompt_guard_scan", **({"max_text": int(mt)} if mt is not None else {}))
             else:
                 res = client.api_action(p, "prompt_guard_status")
+            return out(res, 0 if res.get("ok") else 1)
+        if cmd in ("context", "ctx"):
+            ccmd = getattr(args, "context_cmd", None) or "status"
+            if ccmd == "mode":
+                res = session.set_context_mode(getattr(args, "value", None))
+                return out(res, 0 if res.get("ok") else 1)
+            return out(session.context_mode_status())
+        if cmd in ("result", "res"):
+            rcmd = getattr(args, "result_cmd", None) or "list"
+            if rcmd == "get":
+                res = result_store.get(args.result_id, offset=args.offset, max_chars=args.max_chars)
+            else:
+                res = result_store.list_results(limit=args.limit)
             return out(res, 0 if res.get("ok") else 1)
         if cmd in ("engine", "eng"):
             try:
@@ -1395,7 +1430,8 @@ def main(argv=None):
                                          challenge_wait=args.challenge_wait))
         if cmd == "snap":
             return out(client.api_action(p, "snapshot", max_refs=args.max_refs, max_text=args.max_text,
-                                         include_text=not args.no_text, ax=args.ax, max_ax_nodes=args.max_ax_nodes))
+                                         include_text=not args.no_text, ax=args.ax, max_ax_nodes=args.max_ax_nodes,
+                                         text_offset=args.text_offset))
 
         # --- v1.7：体感 / 暂存注入 / 无障碍树 / 自适应定位 ---
         if cmd == "ack":
@@ -1506,7 +1542,8 @@ def main(argv=None):
         if cmd == "scroll":
             return out(client.api_action(p, "scroll", direction=args.direction, amount=args.amount))
         if cmd == "text":
-            return out(client.api_action(p, "text", max_chars=args.max_chars))
+            return out(client.api_action(p, "text", max_chars=args.max_chars, offset=args.offset,
+                                         save=bool(getattr(args, "save", True))))
         if cmd == "eval":
             script = args.script
             if args.script_file:

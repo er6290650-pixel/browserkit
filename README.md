@@ -46,6 +46,7 @@ One command per action, one JSON per command, and every reply carries a compass 
 | Real-device fingerprint alignment / 真机指纹对齐 (v1.20.1) | 无头 Chromium 自动对齐本机主屏逻辑尺寸/DPR、真实桌面窗口大小、原生 UA-CH（`platformVersion=12.0.0` 不再被降级为 10.0）和主世界/Worker/iframe 一致；`bk fp check` 增加 `host_screen/client_hints_high/worker_consistency/iframe_consistency/window_metrics`；`BK_HOST_SCREEN=1707x1067@1.5` 可手动指定基线；边界见 `docs/MODES.md` |
 | Fingerprint protocol probes & online benchmark audit / 指纹协议探针与外部基准审计 (v1.21) | `bk fp check` 新增 CDP `Runtime.enable` 泄漏探针（`cdp_runtime_leak/automation_globals/webdriver_native`）与 WebRTC 候选检查（`webrtc_leak/proxy_timezone`）；Chromium 代理/`block_webrtc` 自动加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`；`bk fp audit [--online] [--only ...] [--timeout N]`（MCP `browser_fingerprint action=audit`）默认只做本地检查，显式 `--online` 才访问公开测试页并只返回脱敏摘要（不存完整页面/截图/Cookie，不自动上传）；不承诺任何站点 100% 不识别 |
 | Prompt-injection guard / 提示词注入防护 (v1.22) | 本地确定性分层防护，非模型判官：`snapshot/text` 的网页正文用随机 nonce 包裹为不可信数据（防边界伪造）；扫描可见/隐藏 DOM 文本、HTML 注释、隐藏 input、title/alt/aria/meta、URL 与 `fetch/extract` 字段；当前页高风险或会话 `tainted` 时，`click/fill/type/press/select/upload/goto/eval/export` 等敏感动作复用 v1.16 确认刹车；`bk guard status/scan/mode off\|warn\|strict/reset --yes`（MCP `browser_guard`；batch `prompt_guard_status/scan`）；仅缓解不承诺 100%，不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力；完整中英免责声明见 `docs/MODES.md` 第 11 节 |
+| Context efficiency & cache-friendly output / 上下文效率与缓存友好回执 (v1.23) | 自动上下文默认 `delta`（只回变化的 `trust/blockers/media_sniff/net_digest/errors_digest/downloads_digest/site_rule`；`page_state` 常驻；`bk context status/mode delta\|full\|off`；`BK_CONTEXT_MODE` 可覆盖）；`snap --text-offset` / `text --offset` 正文分页，`text` 大文本自动落本机 `data/results/res-*.json` 返回 `result_id`（`bk result get/list`、batch `result_get/result_list`）；batch compact 保留 `prompt_guard/content_trust` 与分页字段；防护扫描默认跟随运行模式限长（eco 1500/lite 3000/heavy 12000、iframe≤3）并精简 guard 元数据；MCP `BK_MCP_TOOLS=core` 启动时选 15 个核心工具（默认 full 61 个），避免中途换工具破坏 prompt cache；完整中英免责声明见 `docs/CONTEXT.md` |
 | Release & smoke tooling / 发布编排与冒烟 (v1.20) | `python scripts/release.py [--dry-run] [--commit --push --wait-ci]` 一键串起版本校验、单测、绿色包构建、冒烟、真身/release/Skill/留言板同步、`gh` 带重试推送与 CI 等待；`python scripts/smoke_bundle.py [--browser]` 验证绿色包基础能力与真实浏览器 `profile → open → snap → close`；个人路径放 git 忽略的 `release.local.json`；CI 新增 `windows-smoke` 源码包冒烟；完整中英免责声明见 `docs/RELEASE.md` |
 
 ## Quick start / 快速开始
@@ -75,7 +76,7 @@ bk close -p demo
 Windows users can also run `scripts\bk.cmd` (uses the bundled `.venv`) or `scripts\install.ps1`.  
 Windows 也可直接使用 `scripts\bk.cmd` 或 `scripts\install.ps1`。
 
-> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.22.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
+> **Portable lite bundle / 绿色免安装包**：运行 `python scripts/build_lite.py --out D:/dist/browserkit-lite-1.23.0.zip`，解压后直接 `bk.cmd`，无需安装 Python 或额外下载内核（默认 `lite`，复用本机 Chrome/Edge）。
 
 ### Requirements & roadmap / 需求与路线
 
@@ -203,6 +204,12 @@ bk fp audit -p demo --online --only sannysoft,creepjs   # explicit opt-in public
 bk guard status -p demo               # v1.22: prompt-injection guard status (mode/risk/taint/findings)
 bk guard scan -p demo                 # rescan visible + hidden DOM/comment/hidden-input signals
 bk guard mode strict                  # opt-in strict: all write/navigation/script actions on web pages require confirmation
+bk context status                     # v1.23: auto-context mode (delta default / full / off)
+bk context mode delta                 # only changed context blocks are re-emitted
+bk snap -p demo --text-offset 3000    # v1.23: page text pagination (next_text_offset)
+bk text -p demo --max-chars 4000 --offset 4000   # paginated text + result_id for large body
+bk result get res-xxxxxxxx --offset 0 --max-chars 4000   # resume a saved local result handle
+# MCP slim toolset (startup only; keeps tools prefix stable): BK_MCP_TOOLS=core
 bk engine health -p demo              # v1.16: engine availability + fingerprint trend + explicit fallback advice
 bk engine matrix                      # mode × engine availability matrix
 bk click e9 --risk irreversible       # risky action -> CONFIRMATION_REQUIRED (nothing executed)
@@ -237,6 +244,8 @@ Real-device fingerprint alignment (v1.20.1) makes headless Chromium match the ho
 Fingerprint protocol probes & online benchmark audit (v1.21) add local CDP `Runtime.enable` leak and WebRTC/proxy-timezone checks to `bk fp check`; `bk fp audit` stays offline unless you explicitly pass `--online` (MCP `online=true`). Online mode visits public test pages for QA on sites you own or are authorized to test, keeps only redacted keyword/failed-row summaries (no full HTML/screenshots/Cookies, IPs masked), never uploads anything, and is **not** a guarantee of passing any site's anti-bot checks or a tool for bypassing login, CAPTCHA, access controls, paywalls, risk controls or rate limits. See [`docs/MODES.md`](docs/MODES.md) for the full bilingual disclaimer.
 
 Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web text is explicitly marked untrusted, common injection/exfiltration signals and hidden DOM instructions are scanned, and risky actions can reuse the confirmation brake. It is **not** a model judge, sandbox, or a 100% guarantee, and it does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; see the full bilingual disclaimer in [`docs/MODES.md`](docs/MODES.md).
+
+Context efficiency features (v1.23) only optimize local tool receipts, pagination, local result handles under `data/results` and prompt-guard scan caps: they do **not** control or guarantee prompt-cache hits on any model/provider, never upload page content or result files, and local result files may contain page text and should be treated as local sensitive data. See [`docs/CONTEXT.md`](docs/CONTEXT.md) for the cache-friendly integration checklist, context budget guidance and the full bilingual disclaimer.
 
 Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bundled, never auto-downloaded** (upstream **AGPL-3.0**, invoked only as an external process), and **not** an `open` session engine. It runs JS and returns HTML for read-only GET fetches, but has **no rendering/screenshots/coordinate clicks/login state/extensions/fingerprint spoofing** and is **not a sandbox**. See [`docs/LIGHTPANDA.md`](docs/LIGHTPANDA.md) for usage, error codes, AGPL boundary and the full bilingual disclaimer（完整中英免责声明）.
 
