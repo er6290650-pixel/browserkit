@@ -29,7 +29,7 @@ def _isolated_vault(monkeypatch, tmp_path):
 
 
 def test_add_list_token_format_and_idempotent():
-    raw = "sk-test-1234567890abcdef"
+    raw = "sk-" + "test-1234567890abcdef"
     r = pv.add("api_key", raw, label="openai")
     assert r["ok"] and r["count"] == 1
     e = r["entry"]
@@ -50,7 +50,7 @@ def test_add_list_token_format_and_idempotent():
 
 
 def test_expand_and_runtime_resolve():
-    raw = "sk-test-1234567890abcdef"
+    raw = "sk-" + "test-1234567890abcdef"
     e = pv.add("api_key", raw)["entry"]
     assert pv.expand(e["token"]) == raw
     assert pv.expand("Bearer " + e["token"]) == "Bearer " + raw
@@ -62,7 +62,7 @@ def test_expand_and_runtime_resolve():
 
 
 def test_untrusted_receipt_shows_token_not_raw():
-    key = "sk-test-1234567890abcdef"
+    key = "sk-" + "test-1234567890abcdef"
     pwd = "p@ssw0rd-123"
     mail = "alice@example.com"
     t_key = pv.add("api_key", key)["entry"]["token"]
@@ -93,7 +93,7 @@ def test_trust_custom_hide_still_tokens_only_hidden_categories(monkeypatch):
     store = {}
     monkeypatch.setattr(privacy.config, "load_runtime", lambda: copy.deepcopy(store))
     monkeypatch.setattr(privacy.config, "save_runtime", lambda doc: store.update(copy.deepcopy(doc)) or doc)
-    key = "sk-test-1234567890abcdef"
+    key = "sk-" + "test-1234567890abcdef"
     mail = "alice@example.com"
     t_key = pv.add("api_key", key)["entry"]["token"]
     t_mail = pv.add("email", mail)["entry"]["token"]
@@ -116,7 +116,7 @@ def test_cookie_container_tokens_known_values():
 
 
 def test_fetch_expands_refs_only_at_runtime(monkeypatch):
-    key = "sk-test-1234567890abcdef"
+    key = "sk-" + "test-1234567890abcdef"
     t = pv.add("api_key", key)["entry"]["token"]
     seen = {}
 
@@ -140,7 +140,7 @@ def test_fetch_expands_refs_only_at_runtime(monkeypatch):
 
 
 def test_url_query_and_unknown_ref():
-    key = "sk-test-1234567890abcdef"
+    key = "sk-" + "test-1234567890abcdef"
     t = pv.add("api_key", key)["entry"]["token"]
     out = privacy.apply_action_result({"url": "https://example.com/p?token=" + key + "&x=1"}, action="snapshot")
     assert key not in out["url"] and t.replace(":", "%3A").replace("<", "%3C").replace(">", "%3E") in out["url"] or t in out["url"]

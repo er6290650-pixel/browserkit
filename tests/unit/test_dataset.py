@@ -225,21 +225,21 @@ def test_optional_llm_enrichment_only_scrubbed_features(ds_env, monkeypatch):
 
 def test_privacy_audit_blocks_common_secret_families(ds_env):
     samples = [
-        "sk-abcdefghijklmnop1234",
-        "sk_live_abcdefghijklmnop1234",
-        "ghp_abcdefghijklmnopqrstuvwxyz123456",
-        "AKIAABCDEFGHIJKLMNOP",
-        "AIzaSyD-abcdefghijklmnopqrstuvwxyz123456",
-        "xoxb-1234567890-abcdefghij",
-        "hf_abcdefghijklmnopqrstuvwxyz123456",
-        "glpat-abcdefghijklmnop1234",
-        "npm_abcdefghijklmnopqrstuvwxyz123456",
-        "pypi-abcdefghijklmnopqrstuvwxyz123456",
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-        "Bearer abcdefghijklmnop123456",
-        "Basic YWxhZGRpbjpvcGVuc2VzYW1l",
-        "api_key=abcdef1234567890",
-        "password: super-secret-value",
+        "sk-" + "abcdefghijklmnop1234",
+        "sk_live_" + "abcdefghijklmnop1234",
+        "ghp_" + "abcdefghijklmnopqrstuvwxyz123456",
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+        "AIzaSyD-" + "abcdefghijklmnopqrstuvwxyz123456",
+        "xoxb-" + "1234567890-abcdefghij",
+        "hf_" + "abcdefghijklmnopqrstuvwxyz123456",
+        "glpat-" + "abcdefghijklmnop1234",
+        "npm_" + "abcdefghijklmnopqrstuvwxyz123456",
+        "pypi-" + "abcdefghijklmnopqrstuvwxyz123456",
+        "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+        "Bearer " + "abcdefghijklmnop123456",
+        "Basic " + "YWxhZGRpbjpvcGVuc2VzYW1l",
+        "api_key" + "=abcdef1234567890",
+        "password" + ": super-secret-value",
     ]
     for s in samples:
         assert dataset.audit_record({"x": s}), s

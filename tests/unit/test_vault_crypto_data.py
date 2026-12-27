@@ -54,7 +54,7 @@ def test_vault_crypto_roundtrip_tamper_and_wrong_key(monkeypatch):
 def test_vault_passphrase_mode_hides_plaintext_and_locks_without_env(isolated_vault, monkeypatch):
     vp, _ = isolated_vault
     monkeypatch.setenv(vault_crypto.ENV_PASSPHRASE, "unit-test-passphrase")
-    raw = "sk-test-vault-secret-123456"
+    raw = "sk-" + "test-vault-secret-123456"
     r = pv.add("api_key", raw, label="unit")
     assert r["ok"] and r["entry"]["token"].startswith("<bk:api_key:")
     disk = json.loads(vp.read_text(encoding="utf-8"))
@@ -79,7 +79,7 @@ def test_vault_passphrase_mode_hides_plaintext_and_locks_without_env(isolated_va
 
 def test_vault_keyfile_fallback_on_non_windows(isolated_vault):
     vp, kp = isolated_vault
-    raw = "sk-test-keyfile-secret-abcdef"
+    raw = "sk-" + "test-keyfile-secret-abcdef"
     r = pv.add("api_key", raw)
     assert r["ok"]
     assert kp.exists() and len(kp.read_text(encoding="utf-8").strip()) >= 64

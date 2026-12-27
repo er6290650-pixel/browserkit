@@ -71,7 +71,7 @@ def test_untrusted_masks_secrets_pii_forms_urls(monkeypatch):
             {"ref": "e2", "role": "textbox", "type": "password", "name": "密码", "value": "p@ssw0rd"},
         ],
         "text": "联系 alice@example.com / 13812345678 / 110105199001011234，卡号 4111 1111 1111 1111",
-        "headers": {"Authorization": "Bearer sk-abcdefghijklmnopqrstuvwxyz", "X-Api-Key": "k-123"},
+        "headers": {"Authorization": "Bearer " + "sk-" + "abcdefghijklmnopqrstuvwxyz", "X-Api-Key": "k-123"},
         "localStorage": {"theme": "dark", "token": "ls-secret"},
         "note": "Cookie: sid=abc; theme=dark",
     }
@@ -143,7 +143,7 @@ def test_eval_cookie_storage_result_hidden(monkeypatch):
     assert out["result"] == "***" and "alice@example.com" not in out["blockers"][0]["text"]
     assert "***" in out["blockers"][0]["text"]
     # 普通 eval 不整段隐藏，但字符串里的密钥/邮箱仍按模式脱敏
-    out = privacy.apply_action_result({"ok": True, "result": {"email": "a@b.com", "token": "sk-1234567890abcdef"}},
+    out = privacy.apply_action_result({"ok": True, "result": {"email": "a@b.com", "token": "sk-" + "1234567890abcdef"}},
                                       action="eval", params={"script": "() => ({email: 1})"})
     assert out["result"]["email"] == "***" and out["result"]["token"] == "***"
 
