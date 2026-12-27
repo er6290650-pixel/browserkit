@@ -519,7 +519,13 @@ def github_publish(repo: Path, cfg: dict, branch: str, base: str, local: str) ->
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
             continue
         if status.startswith(("A", "M", "T")):
-            data = (repo / path).read_bytes()
+            # 从本地提交对象读取（而不是工作区原始字节）：确保走 .gitattributes 的 LF 归一化，
+            # 避免 Windows 工作区 CRLF 被原样上传导致 GitHub tree 与本地提交不一致。
+            proc = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{local}:{path}"],
+                                  capture_output=True)
+            if proc.returncode != 0:
+                raise ReleaseError(f"读取本地 blob 失败: {path} {proc.stderr.decode('utf-8', 'replace')[:200]}")
+            data = proc.stdout
             blob = _gh(cfg, f"repos/{gh_repo}/git/blobs", {
                 "content": base64.b64encode(data).decode("ascii"), "encoding": "base64",
             })
