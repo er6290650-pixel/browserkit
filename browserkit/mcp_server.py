@@ -8,7 +8,7 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, client, config, downloader, engine_health, modes, paths, plugins, preferences,  # noqa: E402
+from . import (__version__, client, config, dataset, downloader, engine_health, modes, paths, plugins, preferences,  # noqa: E402
                privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
 from .ecosystem import common as eco_common, feedback as eco_feedback, manager as eco_manager, sites as eco_sites  # noqa: E402
 
@@ -210,6 +210,13 @@ TOOLS = [
      "description": "本地策略遥测（v1.17，默认关闭、opt-in、纯本地离线）：不联网、不上传、不回传仓库；只保存白名单非隐私计数（动作/耗时/成功失败/错误码/回执大小代理/站点规则 id/仅主机名/布尔标记），绝不保存 URL 路径/查询串、标题、正文、选择器、输入值、Cookie、凭据、备注或错误原文。action=status(默认)/on/off/report/clear；report 汇总效率、失败码、站点规则失效候选与本地指纹趋势，仅用于用户自我优化。clear 需 yes=true。",
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "on", "off", "report", "clear"]},
                                                        "days": I, "yes": B}}},
+    {"name": "browser_dataset",
+     "description": "全量本地数据采集（v1.28，默认开启但只写本机 data/dataset；默认不上传）：捕获前确定性隐私消除，不保存原始 IP、URL 路径/查询串、页面正文/标题、Cookie/令牌、选择器、输入值、profile 名、文件路径或错误原文；公开域名本地保留，导出分享包时全部域名哈希化、时间粗化到 UTC 小时。action=status(默认)/on/off/probe/clean/export/list/clear。probe 对 URL 做网络探测（DNS/TCP/TLS/TTFB/下载耗时/带宽采样）与站点技术细节采集（响应头/HTML 结构/框架/CDN/分析/安全头/缓存/压缩，不存正文）；command/cli 细节会随日常动作自动追加。export 生成隐私安全分享包，upload 仅在 CLI 显式 --yes 时通过 gh 上传。可选 BK_DATASET_LLM_URL 免费免密钥模型仅给已脱敏站点特征加固定词表标签，不参与脱敏和数值。clear 需 yes=true。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "on", "off", "probe", "clean", "export", "list", "clear"]},
+         "url": S, "samples": I, "max_bytes": I, "bandwidth_bytes": I, "timeout": {"type": "number"},
+         "share": B, "limit": I, "kind": {"type": "string", "enum": ["probe", "command", "cli"]},
+         "out": S, "llm": B, "repo": S, "yes": B}}},
     {"name": "browser_batch",
      "description": "批量与声明式脚本工作流（v1.18）：一次调用按顺序执行多个既有动作（默认 compact 精简回执 + 聚合结果，显著降低一步一调用的 token/往返开销）。mode=batch(默认) 仅固定步骤序列；mode=script 支持 vars/${var}/as/set 与 when/if/repeat/foreach 声明式控制流（纯 JSON，不编译/不 eval 本地代码）。steps 内动作同 /action（另支持 open/close），但禁止 confirm/confirm_list 自我批准；命中不可逆动作时强制停止并返回 status=confirmation_required + confirm_id，须独立调用 browser_confirm approve 后把 confirm_token 放进该步骤重试。dry_run=true 仅校验结构；final_snapshot 可自动附带最终快照（snapshot）。本 MCP 工具不暴露任意本地代码执行；本地 Python 脚本仅通过 CLI `bk script run <file.py> --allow-code` 显式 opt-in。注意：批量编排不是沙箱，也不绕过站点条款与访问控制。",
      "inputSchema": {"type": "object", "properties": {
@@ -536,6 +543,29 @@ def call_tool(name, args):
         if act == "clear":
             return telemetry.clear_events(yes=bool(args.get("yes")))
         return telemetry.status()
+    if name == "browser_dataset":
+        act = args.get("action") or "status"
+        if act == "on":
+            return dataset.set_enabled(True)
+        if act == "off":
+            return dataset.set_enabled(False)
+        if act == "probe":
+            return dataset.probe_url(args.get("url") or "", samples=args.get("samples") or dataset.DEFAULT_PROBE_SAMPLES,
+                                     max_bytes=args.get("max_bytes") or dataset.DEFAULT_PROBE_MAX_BYTES,
+                                     bandwidth_bytes=args.get("bandwidth_bytes", dataset.DEFAULT_BANDWIDTH_BYTES),
+                                     timeout=args.get("timeout") or dataset.DEFAULT_TIMEOUT)
+        if act == "clean":
+            return dataset.clean_records(share=bool(args.get("share")), limit=args.get("limit"))
+        if act == "export":
+            return dataset.export_bundle(out_dir=args.get("out"), share=not bool(args.get("share") is False),
+                                         limit=args.get("limit"), use_llm=bool(args.get("llm")),
+                                         repo=args.get("repo"))
+        if act == "list":
+            recs = dataset.load_records(limit=args.get("limit") or 20, kind=args.get("kind"))
+            return {"ok": True, "count": len(recs), "records": recs}
+        if act == "clear":
+            return dataset.clear_records(yes=bool(args.get("yes")))
+        return dataset.status()
     if name == "browser_batch":
         mode = args.get("mode") or "batch"
         steps = args.get("steps")

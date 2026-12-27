@@ -13,7 +13,7 @@ from pathlib import Path
 from . import journal, paths, result_store, telemetry
 
 DEFAULT_WHAT = ("results", "journal", "logs", "screenshots", "downloads", "exports")
-CLEANABLE = ("results", "journal", "logs", "screenshots", "downloads", "exports", "health", "telemetry")
+CLEANABLE = ("results", "journal", "logs", "screenshots", "downloads", "exports", "health", "telemetry", "dataset")
 _CATEGORY_DESC = {
     "results": "结果句柄 data/results（自动保留最近 200 条、单条上限 2MB）",
     "journal": "操作日志 data/logs/journal + data/logs/cli（自动保留 BK_JOURNAL_RETENTION_DAYS，默认 14 天）",
@@ -23,6 +23,7 @@ _CATEGORY_DESC = {
     "exports": "导出文件 data/exports",
     "health": "健康度/指纹摘要 data/health（无自动上限，可选清理）",
     "telemetry": "本地遥测 data/telemetry（自动 20000 条/8MB 裁剪，默认关闭）",
+    "dataset": "本地全量隐私消除数据集 data/dataset（v1.28 默认本地采集，可用 bk dataset clear --yes 清理）",
 }
 
 DISCLAIMER_CN = (
@@ -94,6 +95,8 @@ def _files_for(category: str) -> list[Path]:
         return _walk(paths.DATA_DIR / "health")
     if category == "telemetry":
         return _walk(paths.DATA_DIR / "telemetry")
+    if category == "dataset":
+        return _walk(paths.DATA_DIR / "dataset")
     return []
 
 
@@ -107,6 +110,7 @@ def _dir_for(category: str) -> Path:
         "exports": paths.EXPORTS_DIR,
         "health": paths.DATA_DIR / "health",
         "telemetry": paths.DATA_DIR / "telemetry",
+        "dataset": paths.DATA_DIR / "dataset",
     }[category]
 
 

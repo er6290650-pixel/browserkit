@@ -495,6 +495,12 @@ def record_action(kind: str, action: str, profile: str | None, params: dict | No
         if code == "HALTED_ENV_CHANGED":
             run["blocked"] += 1
     _append(journal_root(), entry)
+    # v1.28：全量本地数据集仅在本地追加隐私消除后的命令细节（不读 params/receipt 原文）
+    try:
+        from . import dataset
+        dataset.observe_journal_entry(entry)
+    except Exception:
+        pass
     return entry
 
 
@@ -600,6 +606,11 @@ def record_cli(argv, profile: str | None, res, duration_ms: float, cmd: str | No
     else:
         entry["ok"] = None
     _append(cli_root(), entry)
+    try:
+        from . import dataset
+        dataset.observe_cli(argv or [], cmd, res if isinstance(res, dict) else {}, duration_ms, profile=profile)
+    except Exception:
+        pass
 
 
 # ---------- 查询 ----------

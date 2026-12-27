@@ -10,7 +10,7 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, batch, client, config, data_clean, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
+from . import (__version__, batch, client, config, data_clean, dataset, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
                output, paths, pipeline, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
                result_store, route, safety, session, spec, telemetry)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
@@ -187,6 +187,36 @@ def _cmd_telemetry(args):
     if sub == "clear":
         return telemetry.clear_events(yes=bool(getattr(args, "yes", False)))
     return telemetry.status()
+
+
+def _cmd_dataset(args):
+    sub = getattr(args, "dataset_cmd", None) or "status"
+    if sub in ("on", "enable"):
+        return dataset.set_enabled(True)
+    if sub in ("off", "disable"):
+        return dataset.set_enabled(False)
+    if sub == "probe":
+        return dataset.probe_url(args.url, samples=args.samples, max_bytes=args.max_bytes,
+                                 bandwidth_bytes=args.bandwidth_bytes, timeout=args.timeout,
+                                 record=not bool(getattr(args, "no_record", False)))
+    if sub == "clean":
+        return dataset.clean_records(share=bool(getattr(args, "share", False)), limit=getattr(args, "limit", None))
+    if sub == "export":
+        return dataset.export_bundle(out_dir=getattr(args, "out", None),
+                                     share=not bool(getattr(args, "local", False)),
+                                     limit=getattr(args, "limit", None),
+                                     use_llm=bool(getattr(args, "llm", False)),
+                                     repo=getattr(args, "repo", None))
+    if sub == "upload":
+        return dataset.upload_bundle(getattr(args, "file", None) or "", getattr(args, "repo", None) or "",
+                                     tag=getattr(args, "tag", None), yes=bool(getattr(args, "yes", False)))
+    if sub == "clear":
+        return dataset.clear_records(yes=bool(getattr(args, "yes", False)))
+    if sub == "list":
+        recs = dataset.load_records(limit=getattr(args, "limit", 20), kind=getattr(args, "kind", None))
+        return {"ok": True, "count": len(recs), "records": recs,
+                "note": "仅本地隐私消除记录；公开域名保留，IP/内网主机仅短哈希。"}
+    return dataset.status()
 
 
 def _read_flow_text(path):
@@ -1350,7 +1380,7 @@ def build_parser():
     dps = dp.add_subparsers(dest="data_cmd")
     dps.add_parser("status", help="查看 data/ 各类数据占用（只读，不创建目录）")
     q = dps.add_parser("clean", help="清理过期的本地数据（默认 dry-run；加 --yes 才实际删除）")
-    q.add_argument("--what", default="", help="清理类别，逗号分隔：results,journal,logs,screenshots,downloads,exports[,health,telemetry]；默认 results,journal,logs,screenshots,downloads,exports")
+    q.add_argument("--what", default="", help="清理类别，逗号分隔：results,journal,logs,screenshots,downloads,exports[,health,telemetry,dataset]；默认 results,journal,logs,screenshots,downloads,exports")
     q.add_argument("--older-than", type=float, default=14, help="只清理 N 天前的文件（默认 14；0 表示全部候选）")
     q.add_argument("--yes", action="store_true", help="确认删除（不加则仅 dry-run 预演）")
     q.add_argument("--dry-run", action="store_true", help="只预演不删除（默认行为）")
@@ -1384,6 +1414,41 @@ def build_parser():
                    help=f"统计最近多少天（默认 {telemetry.DEFAULT_DAYS}，1–{telemetry.MAX_DAYS}）")
     q = tps.add_parser("clear", help="清理本地遥测事件（必须 --yes）")
     q.add_argument("--yes", action="store_true", help="显式确认清理本地遥测事件")
+
+    # v1.28：默认本地、捕获前隐私消除的全量采集（网络/站点技术/命令细节）
+    dp = sub.add_parser("dataset", aliases=["ds"],
+                        help="全量本地数据采集（v1.28）：status / on / off / probe / clean / export / upload / list / clear")
+    dsps = dp.add_subparsers(dest="dataset_cmd")
+    dsps.add_parser("status", help="查看采集开关、隐私契约、本地记录数与路径（默认）")
+    dsps.add_parser("on", help="开启本地全量采集（仅写本机，不自动联网/上传）")
+    dsps.add_parser("off", help="关闭本地全量采集（保留已有本地记录）")
+    q = dsps.add_parser("probe", help="探测 URL 的网络细节（DNS/TCP/TLS/TTFB/带宽）与站点技术细节，并本地落盘")
+    q.add_argument("url")
+    q.add_argument("--samples", type=int, default=dataset.DEFAULT_PROBE_SAMPLES, help="TCP 连接延迟采样次数（1–5，默认 3）")
+    q.add_argument("--max-bytes", type=int, default=dataset.DEFAULT_PROBE_MAX_BYTES, help="响应体最多读取字节（用于结构分析，不保存正文）")
+    q.add_argument("--bandwidth-bytes", type=int, default=dataset.DEFAULT_BANDWIDTH_BYTES,
+                   help="带宽采样最多读取字节（默认 131072；0=跳过带宽采样）")
+    q.add_argument("--timeout", type=float, default=dataset.DEFAULT_TIMEOUT, help="单次网络超时秒数（默认 10）")
+    q.add_argument("--no-record", action="store_true", help="只探测不写入本地 dataset")
+    q = dsps.add_parser("clean", help="确定性清洗本地 records：时间粗化、隐私审计、生成 clean/records.jsonl 与 summary.json")
+    q.add_argument("--share", action="store_true", help="同时按分享模式清洗（域名哈希化）")
+    q.add_argument("--limit", type=int, default=None, help="只处理最近 N 条")
+    q = dsps.add_parser("export", help="生成可上传的隐私安全分享包（默认 share 模式）")
+    q.add_argument("--out", default=None, help="输出目录（默认 data/dataset/exports/dataset-<UTC时间>）")
+    q.add_argument("--limit", type=int, default=None, help="只导出最近 N 条")
+    q.add_argument("--local", action="store_true", help="不哈希域名（仅供本地分析，产物不可上传）")
+    q.add_argument("--llm", action="store_true", help="可选：用 BK_DATASET_LLM_URL 的免费免密钥模型给已脱敏站点特征加固定词表标签")
+    q.add_argument("--repo", default=None, help="附带生成 gh release 上传命令提示（不自动上传）")
+    q = dsps.add_parser("upload", help="把 share_safe 导出包上传到 GitHub Release（默认 dry-run，--yes 才执行 gh）")
+    q.add_argument("--file", required=True, help="bk dataset export 生成的目录")
+    q.add_argument("--repo", required=True, help="GitHub 仓库 owner/name")
+    q.add_argument("--tag", default=None, help="Release tag（默认用导出目录名）")
+    q.add_argument("--yes", action="store_true", help="显式确认调用 gh 上传")
+    q = dsps.add_parser("list", help="查看本地最近记录")
+    q.add_argument("-n", "--limit", type=int, default=20)
+    q.add_argument("--kind", choices=["probe", "command", "cli"], default=None)
+    q = dsps.add_parser("clear", help="清理本地 dataset 记录与导出（保留 config.json；必须 --yes）")
+    q.add_argument("--yes", action="store_true", help="显式确认清理")
 
     p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
     p.add_argument("--max-refs", type=int, default=None, help="最多返回交互元素数（默认按运行模式：eco 40 / lite 120 / heavy 400；显式传值只能收紧）")
@@ -2231,6 +2296,13 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "TELEMETRY_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk telemetry status；详见 docs/TELEMETRY.md"}, 1)
+        if cmd in ("dataset", "ds"):
+            try:
+                res = _cmd_dataset(args)
+                return out(res, 0 if res.get("ok") else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "code": "DATASET_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk dataset status；详见 docs/DATASET.md"}, 1)
         if cmd == "batch":
             try:
                 res = _cmd_batch(args)

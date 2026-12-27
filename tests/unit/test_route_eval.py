@@ -304,7 +304,7 @@ def test_daemon_and_mcp_evaluate_assign_schema(tmp_path, monkeypatch):
     for k in ("dataset", "strategies", "baseline", "bootstrap", "unit", "variants", "salt"):
         assert k in props
     assert "evaluate" in rt["description"] and "assign" in rt["description"]
-    assert len(mcp_server.TOOLS) == 63
+    assert len(mcp_server.TOOLS) == 64
     got = {}
 
     def fake_route(payload, timeout=None):

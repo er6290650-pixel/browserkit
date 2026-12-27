@@ -3,7 +3,7 @@
 **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
 **Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
-[![version](https://img.shields.io/badge/version-1.27.1-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
+[![version](https://img.shields.io/badge/version-1.28.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
@@ -363,6 +363,13 @@ bk click e9 --confirm-token ct-...    # retry with token; consumed and bound to 
 bk telemetry status                   # v1.17: local-only policy telemetry, OFF by default
 bk telemetry on                       # explicit opt-in: compact non-sensitive local events only
 bk telemetry report --days 14         # efficiency / failure codes / stale site-rule candidates / fingerprint trend
+
+# v1.28: privacy-eliminated full local dataset (on by default, local-only, no auto upload)
+bk dataset status                     # local records / privacy contract
+bk dataset probe https://example.com  # DNS/TCP/TLS/TTFB/bandwidth + site technology details -> data/dataset/
+bk dataset clean                      # deterministic clean + UTC-hour buckets + privacy audit
+bk dataset export                     # share-safe bundle (hosts hashed, no raw IP/URL/body/cookies)
+bk dataset upload --file <bundle> --repo owner/repo --yes   # explicit gh release asset upload
 bk telemetry off                      # stop collecting (keeps existing local telemetry)
 bk telemetry clear --yes              # remove local telemetry events
 bk batch validate flow.json           # v1.18: validate steps JSON, return redacted plan (no browser)
