@@ -1,8 +1,11 @@
-# Geodesic Route Memory（路线记忆与在线最短路径学习 · v2）
+# Geodesic Route Memory（路线记忆与在线最短路径学习 · v2 · 实验性功能）
 
+> [!WARNING]
+> **实验性功能（Experimental）/ 暂不完善**：路线学习、轨迹蒸馏与多策略选择仍在快速迭代，**策略参数、统计结构、回执字段与路线库格式可能调整**，暂不保证长期兼容。  
+> 所有路线回执统一带 `experimental: true`、`stability: "experimental"` 与 `experimental_note`；**默认策略是 `ucb`（当前最推荐）**，`thompson / epsilon_greedy / linucb / greedy` 仅建议用于对比实验，不建议生产依赖。  
 > 目标：**不在上下文里堆 Skill，而是把每一次真实交互炼成磁盘上的最短路线。**  
 > 上下文（intent + URL）→ 选择路线 → 真实执行 → 独立校验 → 成本/奖励 → 更新策略 → 下次走更短的路。
-> v2 在 MVP 之上补齐：daemon `/route` 与 MCP `browser_route`、成功轨迹自动蒸馏、路线并行流水线（探索/复用）、跨进程路线库写锁。
+> v2 在 MVP 之上补齐：daemon `/route` 与 MCP `browser_route`、成功轨迹自动蒸馏、路线并行流水线（探索/复用）、跨进程路线库写锁、5 种可切换学习策略（实验性）。
 
 ## 1. 行业标杆：大家已经做到哪一步
 
@@ -52,8 +55,9 @@
 用户/Agent/CLI/MCP ──► daemon /route（统一执行引擎 route.execute_request）
    │                        │
    ├─ run（带 steps）──► 探索：batch/script 执行 → 独立 verify → 固化/更新路线
-   ├─ run（无 steps）──► 按 intent+URL 用成本感知 UCB 选路 → 执行 → verify → 成本/奖励 → 统计回写
+   ├─ run（无 steps）──► 按 intent+URL 用所选策略选路 → 执行 → verify → 成本/奖励 → 统计回写
    ├─ distill ────────► 轨迹清洗/占位符化 → 独立重放 verify → 通过才固化
+   ├─ strategies ─────► 列出实验性学习策略、推荐项与学习路径
    └─ list/show/explain/traces/remove/reset
                               │
              ┌────────────────┴────────────────┐
@@ -63,7 +67,7 @@
    daemon /pipeline（mode=route）──► 每 job 独立临时 profile worker 并行探索/复用 ──┘
 ```
 
-- CLI `bk route run/list/show/explain/remove/reset` 仍可直接本地操作路线库；`bk route distill/traces` 走 daemon `/route`。
+- CLI `bk route strategies/run/list/show/explain/remove/reset` 可直接本地操作路线库；`bk route distill/traces` 走 daemon `/route`。
 - MCP 新增 `browser_route`（路线全套动作）与 `browser_pipeline`（通用/路线并行流水线）。
 - 路线库写临界区统一 `store_lock()`：进程内 `RLock` + 跨进程文件锁（Windows `msvcrt.locking` / POSIX `flock`）；只包住「读-改-写」，绝不在浏览器执行期间持锁。
 
@@ -116,9 +120,33 @@ r = \begin{cases} 1 - 0.45 \, c, & \text{verify 通过} \\ 0, & \text{verify 失
 - 越慢、步骤越多，`c` 越大，成功奖励越低 —— 等价于在「成功 + 更短」上做标量奖励。
 - 失败固定 0，且连续失败会触发更低的近期均值。
 
-### 2.4 成本感知 UCB 选择
+### 2.4 路线学习路径与多种选择策略（实验性）
 
-对每条候选路线：
+> 本节全部为**实验性功能**：默认 `ucb` 最稳妥；其他策略用于对比实验，暂不完善。
+
+#### 2.4.1 三条学习路径（Learning paths）
+
+| 路径 | id | 做什么 | 何时用 |
+|---|---|---|---|
+| 显式步骤探索 | `explore` | `bk route run --steps-file` 执行并独立 verify，通过后固化/更新路线 | 首次学习或站点改版后重新示范 |
+| 成功轨迹蒸馏 | `distill` | `bk route distill` 从 daemon 内存最近成功 batch/script 轨迹确定性参数化并重放校验后固化 | 手上已有成功批量流程，不想手写路线步骤 |
+| 路线复用反馈 | `replay` | `bk route run` 不带 steps，按所选策略选路执行，按独立 verify 回写奖励/成本统计 | 日常复用；每条路线逐次在线更新统计 |
+
+三条路径共享同一份路线库与独立校验器；`bk route strategies` 的 `learning_paths` 会返回这份清单。
+
+#### 2.4.2 五种选择策略对比（当前默认：`ucb`）
+
+| 策略 | 类型 | 选择方式 | 优点 | 局限 / 注意 |
+|---|---|---|---|---|
+| **`ucb`（默认，推荐）** | 成本感知 UCB | 奖励均值 + 不确定性探索奖励 | 样本稀疏时稳定、可解释、无需调参；失败自动降权；新路线有探索机会 | 只按 intent 统计，不区分同一 intent 下的 URL 子路径差异 |
+| `thompson` | Beta 后验采样 | 从 Beta(成功+1, 失败+1) 采样成功率，再乘成本条件奖励 | 小样本下探索自然；可用 `seed` 复现 | 结果带随机性；成本因子是乘性近似 |
+| `epsilon_greedy` | ε-Greedy | 以 1-ε 选奖励均值最高路线，以 ε（默认 0.10）随机探索其他候选 | 实现简单，适合做基线对比 | 探索可能随机选中明显较差的路线；ε 固定不衰减 |
+| `linucb` | URL 上下文 LinUCB | 每条路线维护 6 维线性模型（偏置、匹配特异度、HTTPS、路径深度、host 长度、URL 长度），线性 UCB 打分 | 能学习同一 intent 下不同 URL 子路径的差异 | 实验性最强：小样本易过拟合；特征简单；每条路线独立建模 |
+| `greedy` | 纯利用基线 | 始终选奖励均值最高路线 | 适合离线验证统计/奖励是否正确 | 不探索；容易锁死在旧路线；不推荐长期使用 |
+
+**哪种最有效？** 以当前 Geodesic 的场景（单步路线选择、样本稀疏、每次反馈来自独立 verify + 耗时/步数成本），**默认推荐仍是 `ucb`**：它对小样本稳健、可解释、失败降权直接，且不需要调参。`linucb` 只有在同一 intent 下多 URL 子路径表现差异显著、样本足够多时才可能优于 UCB，当前仅作为实验性上下文策略提供。`thompson` / `epsilon_greedy` / `greedy` 主要用于对比实验与基线验证。
+
+**默认 UCB 公式**：
 
 \[
 \bar r_{\text{life}} = \frac{\sum r + 0.5 \times 2}{n + 2}, \qquad
@@ -126,13 +154,21 @@ r = \begin{cases} 1 - 0.45 \, c, & \text{verify 通过} \\ 0, & \text{verify 失
 \]
 
 \[
-\text{score} = \bar r + 0.25 \sqrt{\frac{\ln(\max(2, N_{\text{intent}}) + 2)}{n + 1}}
+\text{score}_{\text{ucb}} = \bar r + 0.25 \sqrt{\frac{\ln(\max(2, N_{\text{intent}}) + 2)}{n + 1}}
 \]
 
 - \(n\)：该路线历史 trial 数；\(N_{\text{intent}}\)：同 intent 下所有路线总 trial 数。
 - 新路线从先验 0.5 出发并获得探索奖励；持续失败路线分数下降；站点改版导致近期失败时，EMA 会把分数拉下来，让新路线或重新探索的路线接管。
 - 同分时优先更具体的匹配（host / path / regex），再按 id 稳定排序。
-- `bk route explain` 会输出 `mean_reward`、`recent_ema_reward`、`explore_bonus`、`mean_cost_norm`、`smoothed_success_rate`，便于审计。
+- 其他策略的 `score` 定义：`thompson = sampled_success_rate × max(0, 1 - 0.45 × mean_cost_norm)`；`epsilon_greedy` 与 `greedy` 的 `score = mean_reward`（ε-greedy 另以 `explore_choice` 标记是否随机探索）；`linucb = xᵀθ + 0.30·sqrt(xᵀA⁻¹x)`，其中 `A = λI + Σxxᵀ`（λ=1.0）、`b = λ·0.5·e₀ + Σr·x`，每次执行后按 context URL 更新。
+
+**选择与复现**：
+
+- 请求级：`strategy`（`ucb` / `thompson` / `epsilon_greedy` / `linucb` / `greedy`，或别名 `ts`、`eps`、`linear_ucb` 等）；环境变量 `BK_ROUTE_STRATEGY` 可作为默认值；请求 > 环境变量 > `ucb`。
+- 随机策略可传 `seed`（整数）复现；CLI、daemon `/route`、MCP `browser_route` 与 route pipeline 均透传。
+- 非法策略返回 `ROUTE_BAD_STRATEGY`，并提示可用值。
+- `bk route explain` / `bk route strategies` 会输出策略分解字段：默认 UCB 含 `mean_reward`、`recent_ema_reward`、`explore_bonus`、`mean_cost_norm`、`smoothed_success_rate`；Thompson 另含 `posterior_alpha/posterior_beta/sampled_success_rate/conditional_reward`；LinUCB 另含 `linucb_mean/linucb_features/linucb_alpha`；ε-greedy 含 `epsilon/explore_choice`。
+- 所有路线回执顶层统一带 `experimental: true`、`stability: "experimental"`、`experimental_note`，策略请求另带 `learning_strategy` / `strategy`。
 
 ## 3. 使用方式
 
@@ -159,6 +195,13 @@ bk route run --intent pricecrawl --url https://shop.example/p/2 --var sku=A1
 # 只解释当前会选哪条、为什么，不启动浏览器
 bk route explain --intent pricecrawl --url https://shop.example/p/2
 
+# 实验性：查看可用学习策略与当前推荐（默认 ucb）
+bk route strategies
+
+# 实验性：切换策略（可加 --seed 复现随机策略）；其他策略仅建议对比实验
+bk route explain --intent pricecrawl --url https://shop.example/p/2 --strategy greedy
+bk route run --intent pricecrawl --url https://shop.example/p/2 --strategy thompson --seed 7
+
 # 查看路线库 / 单条路线 / 重置统计 / 删除
 bk route list --intent pricecrawl
 bk route show pricecrawl@shop.example
@@ -170,7 +213,7 @@ bk route run --intent pricecrawl --url https://shop.example/p/1 \
   --steps-file steps.json --dry-run
 ```
 
-回执关键字段：`route.id`、`route.policy_before / policy_after`、`selection.candidates[]`、`verification.checks[]`、`cost.cost_norm`、`reward`、`learned`、`stats_updated`。
+回执关键字段：`route.id`、`route.policy_before / policy_after`、`selection.candidates[]`、`selection.strategy`、`verification.checks[]`、`cost.cost_norm`、`reward`、`learned`、`stats_updated`；顶层统一含 `experimental: true`、`stability: "experimental"`、`experimental_note`（实验性功能标识）。
 
 - 复用失败：返回原 batch 错误码或 `ROUTE_VERIFY_FAILED`，并且**降权**（`stats.failures += 1`、`consecutive_failures += 1`）。
 - `NOT_OPEN`：沿用 `batch` 语义不自动开浏览器；先 `bk open`（该失败发生在路线步骤前，不计入路线学习统计）。
@@ -185,8 +228,9 @@ bk route run --intent pricecrawl --url https://shop.example/p/1 \
 bk route traces --profile work --limit 10
 
 # 从该 profile 最近一次成功轨迹蒸馏；独立重放校验通过才固化
+# 可选 --strategy 透传实验性策略与 --seed（默认 ucb）
 bk route distill --intent pricecrawl --profile work \
-  --verify '{"require_ok":true,"text_contains":["价格"]}'
+  --verify '{"require_ok":true,"text_contains":["价格"]}' --strategy ucb
 
 # 指定 trace_id / 显式覆盖变量（仅本次重放使用，不落盘）
 bk route distill --intent pricecrawl --trace-id tr_xxx --var sku=A1 --dry-run
@@ -215,6 +259,8 @@ bk route distill --intent pricecrawl --trace-id tr_xxx --var sku=A1 --dry-run
   "name": "price routes",
   "intent": "pricecrawl",
   "workers": 4,
+  "strategy": "ucb",
+  "seed": 7,
   "jobs": [
     {"id": "a", "url": "https://shop-a.example/p/1"},
     {"id": "b", "url": "https://shop-b.example/p/2"}
@@ -234,16 +280,18 @@ bk pipeline run route.json --workers 4      # 带 steps：并行探索；每个 
 ```
 
 - 带 `steps`：按 `intent@host` 自动生成路线 id；`route_id` 只允许单 job；每个 job 独立 verify + 统计回写（跨进程/线程用 `store_lock` 串行化）。
-- 省略 `steps`：不要求 `verify` / `path_prefix` / `no_learn`；按 `intent + URL` 的 UCB 选择并更新统计。
+- 省略 `steps`：不要求 `verify` / `path_prefix` / `no_learn`；按 `intent + URL` 的 `strategy` 选择并更新统计（默认 `ucb`）。
+- 可选 `strategy`（默认 `ucb`）与 `seed`（整数，复现 thompson/epsilon_greedy）；非法 strategy 校验失败并返回错误。
+- 路线并行整体为实验性功能；dry-run plan 带 `experimental: true`、`stability: "experimental"`、`strategy`。
 - 回执：`mode:"route"`、`explore`、`intent`，每个 job 结果含 `route`、`selection`、`verification`、`reward`、`learned`、`stats_updated`。
 
 ### 3.5 MCP 与 daemon `/route`
 
 | 入口 | 用法 |
 |---|---|
-| daemon `POST /route` | `{action:"run"|"distill"|"traces"|"list"|"show"|"explain"|"remove"|"reset", ...}`；与 CLI 共用 `route.execute_request` |
-| MCP `browser_route` | `action` + `intent/url/profile/steps/verify/vars/trace_id/...`；`remove/reset` 需 `yes:true`；`distill` 仅接受 daemon 内存最近成功轨迹 |
-| MCP `browser_pipeline` | `spec`（通用 pipeline 或 `mode:"route"`），`workers`、`dry_run`、`timeout`；一次请求返回全部 job |
+| daemon `POST /route` | `{action:"strategies"|"run"|"distill"|"traces"|"list"|"show"|"explain"|"remove"|"reset", strategy?, seed?, ...}`；与 CLI 共用 `route.execute_request`；所有回执带实验性字段 |
+| MCP `browser_route` | `action` + `strategy`（enum: ucb/thompson/epsilon_greedy/linucb/greedy）、`seed`、`intent/url/profile/steps/verify/vars/trace_id/...`；`remove/reset` 需 `yes:true`；`distill` 仅接受 daemon 内存最近成功轨迹；schema 描述明确标注实验性 |
+| MCP `browser_pipeline` | `spec`（通用 pipeline 或 `mode:"route"`，可带 `strategy`/`seed`），`workers`、`dry_run`、`timeout`；一次请求返回全部 job |
 | client API | `client.api_route(payload)`、`client.api_pipeline(spec, workers=..., dry_run=...)` |
 
 > 仍只用于自有或获授权站点，不用于绕过登录、验证码、访问控制、付费墙、风控或限流。
@@ -253,11 +301,13 @@ bk pipeline run route.json --workers 4      # 带 steps：并行探索；每个 
 - **本地优先**：路线库默认 `data/routes/routes.json`（可用 `BK_ROUTES_PATH` 覆盖）；不自动上传，不上传页面正文/变量值；成功轨迹只驻留 daemon 内存。
 - **不存秘密**：`--var` 只在本次请求使用；自动蒸馏把字面量输入/URL 转为占位符，原始值不落盘；但显式 `steps` / `verify` 仍由你负责不要把密码/令牌写死进去。
 - **不是沙箱**：路线步骤仍是在本机浏览器执行的真实动作；仅用于你拥有或获授权的站点与账号。
+- **实验性功能边界（暂不完善）**：路线学习、轨迹蒸馏、多策略选择与路线并行流水线均标注 `experimental: true`，策略参数（UCB_C、ε、Thompson 先验、LinUCB α/λ 与 6 维特征）、统计结构与回执字段可能调整；请勿把路线学习当作稳定生产契约。
 - **v2 限制**：
   1. 蒸馏是确定性规则，不是 LLM 语义泛化：复杂控制流仅保留/递归清洗已知结构，`upload` 轨迹拒绝；多轨迹归纳、失败轨迹合成 condition checks（ReUseIt 方向）未做。
   2. 自动生成的 verify 在未显式提供时较弱（`require_ok + min_text_chars`）；生产路线应显式给 `verify`。
   3. 尚无同一请求内自动 AI fallback/自动改步骤；复用失败返回明确错误并降权，由调用方显式重新探索或蒸馏更新。
-  4. 学习器仍是成本感知 UCB（按 intent 分组统计），不是带丰富上下文特征的 LinUCB/GBDT；离线重训未做。
+  4. 默认学习器是成本感知 UCB（按 intent 分组统计）；已提供实验性 `thompson / epsilon_greedy / linucb / greedy` 对比路线，但**不是 GBDT/深度强化学习**，LinUCB 仅用简单 6 维 URL/匹配特征且每条路线独立建模，小样本容易过拟合；尚无离线批量评估、自动调参与真实跨站点大规模对比基准。
+  5. 路线选择是单步 bandit 统计，不做多步迁移/信用分配；`learned` 路线只按独立 verify 反馈在线更新，没有后台大模型训练或跨设备联邦学习。
 
 ## 5. 验证
 
@@ -265,8 +315,9 @@ bk pipeline run route.json --workers 4      # 带 steps：并行探索；每个 
 python -m pytest tests/unit -q
 ```
 
-- 全量单测：**265 passed**。
+- 全量单测：**297 passed**（含新增 `test_route_strategies.py` 10 项）。
 - `test_route.py` / `test_route_v2.py`：路线校验、独立 verify、成本与 UCB、失败降权/EMA、持久化、并发写锁串行化、CLI 探索→固化→复用→失败惩罚、统一 `execute_request`、轨迹蒸馏占位符化/不泄漏字面量/upload 拒绝、daemon `/route` distill/traces/run、CLI 转发、MCP `browser_route`/`browser_pipeline`。
+- `test_route_strategies.py`（新增）：5 种策略元数据/别名/非法策略、默认 UCB 回归、greedy、ε-greedy（ε=0/1）、Thompson 可复现与优劣路线偏好、LinUCB 上下文更新/重置/持久化、`execute_request` 的 `strategies/explain/run/list` 实验性字段、CLI `route strategies`/`--strategy`/`--seed`/转发、daemon `handle_route` 透传、MCP schema、route pipeline 的 `strategy/seed` 校验。
 - `test_pipeline.py` / `test_route_v2.py`：普通 pipeline + route pipeline dry-run 幂等、route 并行探索固化 2 条路线、并行复用统计回写、无匹配明确失败、worker 隔离/超时/回收、结果保序。
 
 真机冒烟（2026-12-27，Windows，Chromium headless）：

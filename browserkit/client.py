@@ -232,7 +232,7 @@ def api_pipeline(spec, workers=None, dry_run=False, timeout=None):
 
 
 def api_route(payload, timeout=None):
-    """Geodesic 路线记忆：POST /route（list/show/explain/run/distill/traces/remove/reset）。"""
+    """Geodesic 路线记忆【实验性】：POST /route（strategies/list/show/explain/run/distill/traces/remove/reset）。"""
     ensure_daemon()
     if timeout is None:
         from . import route as _route

@@ -137,7 +137,7 @@ ROUTE_TOP_KEYS = {
     "version", "mode", "name", "description", "intent", "workers", "workers_requested",
     "jobs", "steps", "verify", "route_id", "path_prefix", "no_learn", "source",
     "on_error", "compact", "max_seconds", "job_timeout_seconds", "max_steps",
-    "engine", "headless",
+    "engine", "headless", "strategy", "seed",
 }
 
 
@@ -240,6 +240,15 @@ def _validate_route_spec(raw: dict, *, workers: int | None = None) -> dict:
         _err(errors, "no_learn 必须是布尔值")
         no_learn = False
     source = _clean_label(spec.get("source"), 20) or "learned"
+    try:
+        strategy = route_mod.normalize_strategy(spec.get("strategy"))
+    except route_mod.RouteError as e:
+        _err(errors, f"strategy: {e.message}")
+        strategy = route_mod.DEFAULT_ROUTE_STRATEGY
+    seed = spec.get("seed")
+    if seed is not None and not (isinstance(seed, int) and not isinstance(seed, bool)):
+        _err(errors, "seed 必须是整数（可复现 thompson/epsilon_greedy）")
+        seed = None
 
     steps_present = "steps" in spec and spec.get("steps") is not None
     verify_explicit = spec.get("verify") is not None
@@ -368,7 +377,10 @@ def _validate_route_spec(raw: dict, *, workers: int | None = None) -> dict:
         "source": source,
         "engine": engine,
         "headless": bool(headless),
+        "strategy": strategy,
     }
+    if seed is not None:
+        norm["seed"] = seed
     if route_id:
         norm["route_id"] = route_id
     if path_prefix is not None:
@@ -402,8 +414,14 @@ def _validate_route_spec(raw: dict, *, workers: int | None = None) -> dict:
         },
         "route": {
             "route_id": route_id or ("auto" if explore else "selected_by_ucb"),
+            "strategy": strategy,
+            "explore": explore,
             "verify_auto": bool(explore and not verify_explicit),
         },
+        "strategy": strategy,
+        "experimental": True,
+        "stability": route_mod.ROUTE_LEARNING_STABILITY,
+        "experimental_note": route_mod.ROUTE_LEARNING_NOTE,
         "note": ("route 模式 dry-run 只校验结构；未读取/写入路线库、未打开浏览器，也不包含 job URL、"
                  "变量值或步骤参数值 / validation only."),
     }

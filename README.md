@@ -27,8 +27,8 @@
 - **机器的内核，稳定的执行力** — 常驻本地 daemon 管理会话，CLI / MCP / 本地 REST 共用同一套浏览器能力；动作、结果、错误全部结构化，适合接入 Agent、脚本与流水线，而不是靠人盯着截图点鼠标。  
   *Machine-grade core: a persistent local daemon, structured JSON receipts and one execution surface across CLI, MCP and local REST.*
 
-- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用；**`bk route` 把每一次成功交互炼成磁盘上的参数化路线，用成本感知 UCB 在线选出「成功且更短」的那条路**，重复任务不再把 Skill 塞满上下文；`bk crawl --workers 2..8` 复用隔离 worker 并行流水线。
-  *Shortest path: observe once, act on a stable ref, collapse repeated steps into batch/crawl calls, and learn reusable routes on disk with cost-aware UCB — no context-window stuffing; parallel workers for scale.*
+- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用；**`bk route`（实验性）把每一次成功交互炼成磁盘上的参数化路线，默认用成本感知 UCB 在线选出「成功且更短」的那条路，另提供 thompson / epsilon_greedy / linucb / greedy 实验性对比策略**，重复任务不再把 Skill 塞满上下文；`bk crawl --workers 2..8` 复用隔离 worker 并行流水线。
+  *Shortest path: observe once, act on a stable ref, collapse repeated steps into batch/crawl calls, and learn reusable routes on disk with cost-aware UCB by default plus experimental thompson / epsilon_greedy / linucb / greedy alternatives — no context-window stuffing; parallel workers for scale.*
 
 - **不绕路，也不假装成功** — 回执尊重事实：失效 ref 返回 `STALE_HANDLE`，加载失败页返回 `PAGE_LOAD_ERROR`，错误附 `code / hint / next_action` 和本机诊断包，让 Agent 立即修正，而不是在无效循环里打转。  
   *No detours, no false greens: explicit error codes, actionable next steps and local diagnostics instead of silent retries.*
@@ -119,7 +119,9 @@ bk data clean --dry-run
 
 **DeepSeek Harness (DSH)**：DSH 可直接用内置 MCP 客户端接入 `bk mcp`，也可安装 [`adapters/dsh-browserkit`](adapters/dsh-browserkit)（TypeScript Cordis 插件，只注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon、不自动启停 daemon、每次请求重读 token）。反过来，[`adapters/dsh-host`](adapters/dsh-host) 是一个无界面 DSH 兼容宿主原型：直接复用官方 Cordis/DSH 运行时加载热门 DSH 插件工具（已实测 4 个工具型插件可加载并执行），适合做“半个 DSH”；第三方插件是可执行 Node 代码，默认不自动发现、不做沙箱，运行前请读安全边界。三条路径的配置、错误码、兼容矩阵与验证记录见 [`docs/DSH.md`](docs/DSH.md)。
 
-### Route memory & online shortest-path learning / 路线记忆与在线最短路径学习
+### Route memory & online shortest-path learning / 路线记忆与在线最短路径学习（实验性功能 / experimental）
+
+> **实验性功能（Experimental）/ 暂不完善**：路线学习、轨迹蒸馏与多策略选择仍在迭代，策略参数、统计结构、回执字段与路线库格式可能调整；所有路线回执统一带 `experimental: true`、`stability: "experimental"` 与 `experimental_note`。**默认策略 `ucb` 当前最推荐**，其余策略仅建议对比实验。
 
 把「每次真实交互」变成「下一次更短的路」：
 
@@ -128,24 +130,29 @@ bk data clean --dry-run
 bk route run --intent pricecrawl --url https://shop.example/p/1 \
   --steps-file steps.json --verify '{"require_ok":true,"text_contains":["价格"],"min_text_chars":20}'
 
-# 后续：同 intent + 匹配 host 的 URL 直接复用；按成本感知 UCB 自动选择，失败自动降权
+# 后续：同 intent + 匹配 host 的 URL 直接复用；默认成本感知 UCB，失败自动降权
 bk route run --intent pricecrawl --url https://shop.example/p/2 --var sku=A1
+
+# 实验性：查看 5 种学习策略与推荐项（ucb/thompson/epsilon_greedy/linucb/greedy）
+bk route strategies
+# 实验性：切换策略 + seed 复现随机策略（其余策略仅建议对比实验）
+bk route run --intent pricecrawl --url https://shop.example/p/2 --strategy thompson --seed 7
 
 # 成功 batch/script 轨迹自动蒸馏 → 独立重放校验 → 固化（字面量输入/URL 转占位符，不落盘）
 bk route traces --profile work --limit 10
 bk route distill --intent pricecrawl --profile work --verify '{"text_contains":["价格"]}'
 
-# 只解释选路与 UCB 分数，不启动浏览器
-bk route explain --intent pricecrawl --url https://shop.example/p/2
+# 只解释选路与策略分数，不启动浏览器
+bk route explain --intent pricecrawl --url https://shop.example/p/2 --strategy greedy
 bk route list
 bk route show pricecrawl@shop.example
 ```
 
 - **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘；写临界区带进程内 + 跨进程文件锁。
 - **独立校验**：`verify` 支持 `require_ok / text_contains / text_regex / min_text_chars / url_contains / title_contains` 等；不盲信 `ok:true`。
-- **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版。
-- **daemon / MCP**：`POST /route`、MCP `browser_route`（run/distill/traces/list/show/explain/remove/reset）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
-- **路线并行**：`/pipeline` 的 `mode:"route"` 用多个隔离临时 worker 并行探索（带 `steps+verify`）或复用已有路线（省略 `steps`）；回执含每 job `route/verification/reward`。
+- **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；默认 UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版；其他策略（thompson / epsilon_greedy / linucb / greedy）为实验性对比路线，`bk route strategies` 查看详情。
+- **daemon / MCP**：`POST /route`、MCP `browser_route`（strategies/run/distill/traces/list/show/explain/remove/reset，支持 `strategy`/`seed` 并标注实验性）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
+- **路线并行（实验性）**：`/pipeline` 的 `mode:"route"` 用多个隔离临时 worker 并行探索（带 `steps+verify`）或复用已有路线（省略 `steps`）；可选 `strategy`/`seed`；回执含每 job `route/verification/reward`。
 - **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、蒸馏规则、边界见 [`docs/ROUTE.md`](docs/ROUTE.md)。
 
 **并行流水线（Geodesic Pipeline）**：`bk pipeline run pipeline.json`，或 `bk crawl <urls> --workers 2..8` 用多个隔离临时 profile worker 在一次 daemon 请求内并发抓取；`bk pipeline validate` 只校验不执行。`--workers 1` 保持原串行路径。
@@ -400,7 +407,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Lightpanda external fetch / 外部只读抓取 (v1.19)** `bk fetch <url> --engine lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]`；MCP `browser_fetch`；默认 `--engine http` 保持不变；不打包/不自动下载；`external_engines` 见 `bk engine health`
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
 - **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
-- **Geodesic Route Memory / 路线记忆** `route` (`run / list / show / explain / distill / traces / remove / reset`)；探索成功自动固化，成本感知 UCB 在线选最短路线，成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
+- **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  

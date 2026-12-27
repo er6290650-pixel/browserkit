@@ -1,4 +1,7 @@
-"""Geodesic Route Memory：把每一次真实交互炼成最短路径。
+"""Geodesic Route Memory（实验性功能 / experimental）：把每一次真实交互炼成最短路径。
+
+注意：路线学习、轨迹蒸馏与多策略选择暂不完善，策略参数/统计结构/回执字段可能调整；
+所有路线回执统一标注 ``experimental: true`` 与 ``stability: "experimental"``，默认策略为 ``ucb``。
 
 核心闭环 / Loop
 ---------------
@@ -7,14 +10,16 @@
    不进入 LLM 上下文，直接存磁盘。
 3. **结果**：执行后由独立校验器 ``verify`` 判定成功（不盲信单步 ok）。
 4. **成本/奖励**：按耗时与步数归一化成本，成功得 ``1 - COST_WEIGHT * cost_norm``，失败得 0。
-5. **在线学习**：每条路线维护成本感知 UCB 统计（平滑平均奖励 + 探索奖励 + 近期 EMA），
-   下次同上下文自动选期望收益最高的路线；失败路线自动降权，新路线获得探索机会。
+5. **在线学习（实验性）**：每条路线维护奖励/成本统计（平滑平均奖励 + 近期 EMA），
+   默认用成本感知 UCB 选路，也可切换 thompson / epsilon_greedy / linucb / greedy 对比策略；
+   失败路线自动降权，新路线获得探索机会；LinUCB 额外维护 6 维 URL 上下文线性统计。
 
 边界 / Boundaries
 -----------------
 - 纯标准库 + 本地 JSON 文件，原子写入；不保存用户变量值（``--var`` 不落盘），不保存页面正文。
 - 路线步骤不允许包含 ``open`` / ``close``（profile 生命周期由调用方管理）与 ``confirm``。
 - 路线步骤是用户显式提供的步骤模板；不要在其中写死凭据，运行时变量用 ``${var}`` 传入。
+- 路线学习整体标注为实验性功能，暂不保证跨版本参数/存储格式兼容。
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import secrets
 import tempfile
@@ -72,6 +78,77 @@ PRIOR_REWARD = 0.5           # 新路线的先验平均奖励
 PRIOR_WEIGHT = 2.0           # 先验伪样本数
 EMA_ALPHA = 0.25             # 近期奖励/耗时指数滑动平均
 LIFETIME_WEIGHT = 0.5        # 策略均值 = 0.5 * 长期均值 + 0.5 * EMA（适应站点漂移）
+
+# 路线学习整体仍是实验性功能；对外回执/文档统一标注，避免被当作稳定能力依赖
+ROUTE_LEARNING_EXPERIMENTAL = True
+ROUTE_LEARNING_STABILITY = "experimental"
+ROUTE_LEARNING_NOTE = (
+    "实验性功能（experimental）：路线学习与策略选择仍在迭代，统计/特征/探索参数可能调整；"
+    "默认 strategy=ucb，其余策略仅建议用于对比实验，暂不保证长期兼容。"
+)
+ENV_ROUTE_STRATEGY = "BK_ROUTE_STRATEGY"
+DEFAULT_ROUTE_STRATEGY = "ucb"
+STRATEGY_NAMES = ("ucb", "thompson", "epsilon_greedy", "linucb", "greedy")
+STRATEGY_ALIASES = {
+    "bandit": "ucb", "ucb1": "ucb", "cost_ucb": "ucb",
+    "ts": "thompson", "thompson_sampling": "thompson",
+    "eps": "epsilon_greedy", "epsilon": "epsilon_greedy", "epsilon-greedy": "epsilon_greedy",
+    "lin_ucb": "linucb", "linear_ucb": "linucb",
+    "best": "greedy", "exploit": "greedy",
+}
+EPSILON_EXPLORE = 0.10
+THOMPSON_PRIOR_ALPHA = 1.0
+THOMPSON_PRIOR_BETA = 1.0
+LINUCB_DIM = 6
+LINUCB_ALPHA = 0.30
+LINUCB_PRIOR_LAMBDA = 1.0
+STRATEGY_META = {
+    "ucb": {
+        "label": "成本感知 UCB",
+        "kind": "contextual_bandit",
+        "recommended": True,
+        "experimental": True,
+        "description": "奖励均值（长期+近期 EMA）加 UCB 探索奖励排序；失败降权，新路线自动获得探索机会。",
+        "best_for": "当前最推荐：样本稀疏、单步反馈的路线选择场景，稳定、可解释、无需调参。",
+    },
+    "thompson": {
+        "label": "Beta Thompson Sampling",
+        "kind": "bayesian_bandit",
+        "recommended": False,
+        "experimental": True,
+        "description": "用 Beta(成功+1, 失败+1) 采样成功率，再乘成本条件奖励；随机但探索更自然。",
+        "best_for": "小样本、成功率波动大或需要概率探索时；相同 seed 可复现。",
+    },
+    "epsilon_greedy": {
+        "label": "ε-Greedy",
+        "kind": "bandit",
+        "recommended": False,
+        "experimental": True,
+        "description": "以 1-ε 选当前奖励均值最高路线，以 ε（默认 10%）随机探索其他候选。",
+        "best_for": "需要简单基线/强利用对比时；探索可能随机选中较差路线。",
+    },
+    "linucb": {
+        "label": "LinUCB（URL 上下文特征）",
+        "kind": "contextual_bandit",
+        "recommended": False,
+        "experimental": True,
+        "description": "每条路线维护一个 6 维 URL/匹配特征线性 UCB 模型（λ=1.0, α=0.30），按上下文估计收益。",
+        "best_for": "同 intent 下多 URL 子路径表现差异明显且样本足够时；小样本容易过拟合，实验性最强。",
+    },
+    "greedy": {
+        "label": "Greedy（纯利用基线）",
+        "kind": "baseline",
+        "recommended": False,
+        "experimental": True,
+        "description": "始终选长期+近期奖励均值最高的路线，不做探索。",
+        "best_for": "离线对比/验证奖励统计是否正确；不推荐长期使用，容易锁死在旧路线。",
+    },
+}
+LEARNING_PATHS = [
+    {"id": "explore", "name": "显式步骤探索", "description": "bk route run --steps-file 执行并独立 verify，成功后固化/更新路线"},
+    {"id": "distill", "name": "成功轨迹蒸馏", "description": "bk route distill 从最近成功 batch/script 轨迹参数化并重放校验后固化"},
+    {"id": "replay", "name": "路线复用反馈", "description": "bk route run 不带 steps 按所选策略选路执行，按独立 verify 回写奖励统计"},
+]
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,%d}$" % MAX_ID_LEN)
 _VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TEMPLATE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -127,6 +204,51 @@ def _empty_doc() -> dict:
     return {"version": SCHEMA_VERSION, "routes": {}, "updated_at": _now_iso()}
 
 
+def _identity_matrix(dim: int, lam: float) -> list[list[float]]:
+    return [[float(lam) if i == j else 0.0 for j in range(dim)] for i in range(dim)]
+
+
+def _default_linucb() -> dict:
+    b = [0.0] * LINUCB_DIM
+    b[0] = float(LINUCB_PRIOR_LAMBDA) * float(PRIOR_REWARD)
+    return {"dim": LINUCB_DIM, "A": _identity_matrix(LINUCB_DIM, LINUCB_PRIOR_LAMBDA), "b": b}
+
+
+def _normalize_linucb(raw: Any) -> dict:
+    """归一化每条路线的 LinUCB 充分统计（A 矩阵 + b 向量）；损坏时回退默认先验。"""
+    default = _default_linucb()
+    if not isinstance(raw, dict):
+        return default
+    try:
+        dim = int(raw.get("dim") or 0)
+        if dim != LINUCB_DIM:
+            return default
+        A = raw.get("A")
+        b = raw.get("b")
+        if not (isinstance(A, list) and len(A) == dim and isinstance(b, list) and len(b) == dim):
+            return default
+        out_a: list[list[float]] = []
+        for row in A:
+            if not (isinstance(row, list) and len(row) == dim):
+                return default
+            vals = []
+            for v in row:
+                fv = float(v)
+                if not math.isfinite(fv):
+                    return default
+                vals.append(round(fv, 6))
+            out_a.append(vals)
+        out_b = []
+        for v in b:
+            fv = float(v)
+            if not math.isfinite(fv):
+                return default
+            out_b.append(round(fv, 6))
+        return {"dim": dim, "A": out_a, "b": out_b}
+    except Exception:  # noqa: BLE001
+        return default
+
+
 def _normalize_stats(raw: Any) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     trials = _as_int(raw.get("trials"), 0, 0, 10 ** 9)
@@ -150,6 +272,7 @@ def _normalize_stats(raw: Any) -> dict:
         "last_duration_ms": raw.get("last_duration_ms"),
         "last_steps": raw.get("last_steps"),
         "last_error": raw.get("last_error"),
+        "linucb": _normalize_linucb(raw.get("linucb")),
     }
     return stats
 
@@ -522,8 +645,145 @@ def matching_routes(doc: dict, intent: str, url: str) -> list[dict]:
     return out
 
 
-def policy_explain(route: dict, total_trials: int) -> dict:
-    """计算一条路线的成本感知 UCB 分数与可审计分解。"""
+def normalize_strategy(raw: Any = None, *, default: str | None = None) -> str:
+    """归一化路线学习策略名；请求 > default > 环境变量 BK_ROUTE_STRATEGY > ucb。"""
+    val = raw
+    if val is None or (isinstance(val, str) and not val.strip()):
+        val = default if default is not None else (os.environ.get(ENV_ROUTE_STRATEGY) or DEFAULT_ROUTE_STRATEGY)
+    key = str(val).strip().lower().replace(" ", "_")
+    key = STRATEGY_ALIASES.get(key, key)
+    if key not in STRATEGY_META:
+        raise RouteError(
+            "ROUTE_BAD_STRATEGY",
+            f"未知路线学习策略: {raw!r}",
+            "可用策略：ucb（默认，最推荐）/ thompson / epsilon_greedy / linucb / greedy；bk route strategies 查看说明。",
+        )
+    return key
+
+
+def strategies_info() -> dict:
+    """列出实验性路线学习策略与学习路径（供 CLI/MCP/daemon 自描述）。"""
+    items = []
+    for name in STRATEGY_NAMES:
+        meta = STRATEGY_META[name]
+        item = {"id": name, **meta}
+        if name == "epsilon_greedy":
+            item["params"] = {"epsilon": EPSILON_EXPLORE}
+        elif name == "thompson":
+            item["params"] = {"prior_alpha": THOMPSON_PRIOR_ALPHA, "prior_beta": THOMPSON_PRIOR_BETA}
+        elif name == "linucb":
+            item["params"] = {"dim": LINUCB_DIM, "alpha": LINUCB_ALPHA, "prior_lambda": LINUCB_PRIOR_LAMBDA}
+        items.append(item)
+    return {
+        "ok": True, "mode": "route", "action": "strategies",
+        "experimental": True, "stability": ROUTE_LEARNING_STABILITY,
+        "experimental_note": ROUTE_LEARNING_NOTE,
+        "default_strategy": DEFAULT_ROUTE_STRATEGY,
+        "recommended": DEFAULT_ROUTE_STRATEGY,
+        "strategy_names": list(STRATEGY_NAMES),
+        "strategies": items,
+        "learning_paths": copy.deepcopy(LEARNING_PATHS),
+        "hint": ("当前最推荐 ucb（成本感知 UCB，稳定可解释）；其余为实验性对比策略。"
+                 "用 bk route explain/run --strategy <name> 切换，同一请求可加 --seed 复现随机策略。"),
+    }
+
+
+def mark_experimental(out: Any, strategy: Any = None) -> Any:
+    """统一标注路线学习为实验性功能（不覆盖已有字段）。"""
+    if not isinstance(out, dict):
+        return out
+    out.setdefault("experimental", True)
+    out.setdefault("stability", ROUTE_LEARNING_STABILITY)
+    out.setdefault("experimental_note", ROUTE_LEARNING_NOTE)
+    if strategy is not None:
+        try:
+            out.setdefault("learning_strategy", normalize_strategy(strategy))
+        except RouteError:
+            pass
+    return out
+
+
+def _linucb_features(route_obj: dict, context: dict | None = None) -> list[float]:
+    """6 维上下文特征：偏置、匹配特异度、HTTPS、路径深度、host 长度、URL 长度。"""
+    ctx = context if isinstance(context, dict) else {}
+    url = str(ctx.get("url") or "")
+    parts = urlsplit(url)
+    spec = min(1.0, max(0.0, float(match_specificity(route_obj)) / 5.0))
+    https = 1.0 if parts.scheme.lower() == "https" else 0.0
+    path = parts.path or "/"
+    depth = min(1.0, max(0, path.count("/") - 1) / 4.0)
+    host_len = min(1.0, len(parts.hostname or "") / 40.0)
+    url_len = min(1.0, len(url) / 120.0)
+    return [1.0, spec, https, depth, host_len, url_len]
+
+
+def _solve_linear(a: list[list[float]], b: list[float]) -> list[float] | None:
+    """高斯消元求解 A x = b（纯标准库，矩阵很小）；奇异返回 None。"""
+    try:
+        n = len(b)
+        m = [[float(a[i][j]) for j in range(n)] + [float(b[i])] for i in range(n)]
+        for col in range(n):
+            pivot = max(range(col, n), key=lambda r: abs(m[r][col]))
+            if abs(m[pivot][col]) < 1e-12:
+                return None
+            if pivot != col:
+                m[col], m[pivot] = m[pivot], m[col]
+            pv = m[col][col]
+            for r in range(col + 1, n):
+                factor = m[r][col] / pv
+                if factor:
+                    for c in range(col, n + 1):
+                        m[r][c] -= factor * m[col][c]
+        x = [0.0] * n
+        for i in range(n - 1, -1, -1):
+            total = m[i][n] - sum(m[i][j] * x[j] for j in range(i + 1, n))
+            x[i] = total / m[i][i]
+        return x if all(math.isfinite(v) for v in x) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _linucb_eval(route_obj: dict, stats: dict, context: dict | None) -> dict:
+    x = _linucb_features(route_obj, context)
+    state = _normalize_linucb(stats.get("linucb"))
+    A = state["A"]
+    b = state["b"]
+    theta = _solve_linear(A, b)
+    if theta is None:
+        theta = [PRIOR_REWARD] + [0.0] * (LINUCB_DIM - 1)
+    mean = sum(theta[i] * x[i] for i in range(LINUCB_DIM))
+    inv_x = _solve_linear(A, x)
+    if inv_x is None:
+        inv_x = [v / max(1e-9, LINUCB_PRIOR_LAMBDA) for v in x]
+    var = max(0.0, sum(x[i] * inv_x[i] for i in range(LINUCB_DIM)))
+    bonus = LINUCB_ALPHA * math.sqrt(var)
+    return {
+        "score": round(mean + bonus, 6),
+        "linucb_mean": round(mean, 6),
+        "explore_bonus": round(bonus, 6),
+        "linucb_alpha": LINUCB_ALPHA,
+        "linucb_dim": LINUCB_DIM,
+        "linucb_features": [round(v, 6) for v in x],
+    }
+
+
+def _update_linucb_stats(stats: dict, route_obj: dict, context: dict | None, reward: float) -> None:
+    """用一次真实反馈更新该路线的 LinUCB 充分统计：A += x x^T, b += r x。"""
+    x = _linucb_features(route_obj, context)
+    state = _normalize_linucb(stats.get("linucb"))
+    A = [row[:] for row in state["A"]]
+    b = list(state["b"])
+    for i in range(LINUCB_DIM):
+        for j in range(LINUCB_DIM):
+            A[i][j] = round(A[i][j] + x[i] * x[j], 6)
+        b[i] = round(b[i] + float(reward) * x[i], 6)
+    stats["linucb"] = {"dim": LINUCB_DIM, "A": A, "b": b}
+
+
+def policy_explain(route: dict, total_trials: int, *, strategy: str | None = None,
+                   context: dict | None = None, rng: Any = None) -> dict:
+    """计算一条路线的策略分数与可审计分解（支持 ucb/thompson/epsilon_greedy/linucb/greedy）。"""
+    strat = normalize_strategy(strategy)
     s = _normalize_stats(route.get("stats"))
     n = s["trials"]
     lifetime = (s["sum_reward"] + PRIOR_REWARD * PRIOR_WEIGHT) / (n + PRIOR_WEIGHT)
@@ -531,18 +791,52 @@ def policy_explain(route: dict, total_trials: int) -> dict:
     mean_reward = LIFETIME_WEIGHT * lifetime + (1.0 - LIFETIME_WEIGHT) * recent
     mean_cost_norm = (s["sum_cost_norm"] + 0.5 * PRIOR_WEIGHT) / (n + PRIOR_WEIGHT)
     explore = UCB_C * math.sqrt(math.log(max(2, total_trials) + 2.0) / (n + 1.0))
-    score = mean_reward + explore
     success_rate = (s["successes"] + 1.0) / (n + 2.0)
-    return {
-        "score": round(score, 6),
+    out = {
+        "strategy": strat,
+        "strategy_label": STRATEGY_META[strat]["label"],
+        "experimental": True,
+        "score": round(mean_reward, 6),
         "mean_reward": round(mean_reward, 6),
         "lifetime_mean_reward": round(lifetime, 6),
         "recent_ema_reward": round(recent, 6),
-        "explore_bonus": round(explore, 6),
+        "explore_bonus": 0.0,
         "mean_cost_norm": round(mean_cost_norm, 6),
         "smoothed_success_rate": round(success_rate, 6),
         "total_trials_for_explore": int(total_trials),
     }
+    if strat == "ucb":
+        out["score"] = round(mean_reward + explore, 6)
+        out["explore_bonus"] = round(explore, 6)
+    elif strat == "greedy":
+        out["score"] = round(mean_reward, 6)
+        out["explore_bonus"] = 0.0
+    elif strat == "epsilon_greedy":
+        out["score"] = round(mean_reward, 6)
+        out["explore_bonus"] = 0.0
+        out["epsilon"] = EPSILON_EXPLORE
+        out["explore_choice"] = False
+    elif strat == "thompson":
+        rr = rng if rng is not None else random
+        alpha = s["successes"] + THOMPSON_PRIOR_ALPHA
+        beta = s["failures"] + THOMPSON_PRIOR_BETA
+        sampled = float(rr.betavariate(alpha, beta))
+        conditional = max(0.0, 1.0 - COST_WEIGHT * mean_cost_norm)
+        out["score"] = round(sampled * conditional, 6)
+        out["explore_bonus"] = 0.0
+        out["posterior_alpha"] = round(alpha, 6)
+        out["posterior_beta"] = round(beta, 6)
+        out["sampled_success_rate"] = round(sampled, 6)
+        out["conditional_reward"] = round(conditional, 6)
+    elif strat == "linucb":
+        lp = _linucb_eval(route, s, context)
+        out["score"] = lp["score"]
+        out["explore_bonus"] = lp["explore_bonus"]
+        out["linucb_mean"] = lp["linucb_mean"]
+        out["linucb_alpha"] = lp["linucb_alpha"]
+        out["linucb_dim"] = lp["linucb_dim"]
+        out["linucb_features"] = lp["linucb_features"]
+    return out
 
 
 def _domain_trials(doc: dict, intent: str) -> int:
@@ -554,10 +848,12 @@ def _domain_trials(doc: dict, intent: str) -> int:
     return total
 
 
-def route_summary(route: dict, total_trials: int | None = None, *, include_steps: bool = False) -> dict:
+def route_summary(route: dict, total_trials: int | None = None, *, include_steps: bool = False,
+                  strategy: str | None = None, context: dict | None = None) -> dict:
     intent = route.get("intent") or ""
     total = int(total_trials if total_trials is not None else 0)
-    policy = policy_explain(route, total)
+    strat = normalize_strategy(strategy)
+    policy = policy_explain(route, total, strategy=strat, context=context)
     stats = _normalize_stats(route.get("stats"))
     out: dict[str, Any] = {
         "id": route.get("id"),
@@ -572,6 +868,9 @@ def route_summary(route: dict, total_trials: int | None = None, *, include_steps
         "updated_at": route.get("updated_at"),
         "stats": stats,
         "policy": policy,
+        "experimental": True,
+        "stability": ROUTE_LEARNING_STABILITY,
+        "learning_strategy": strat,
     }
     if include_steps:
         out["steps"] = copy.deepcopy(route.get("steps") or [])
@@ -580,8 +879,12 @@ def route_summary(route: dict, total_trials: int | None = None, *, include_steps
     return out
 
 
-def select_route(doc: dict, intent: str, url: str, *, route_id: str | None = None) -> dict:
-    """按上下文选择最佳路线；返回选中路线与完整候选排序（可审计 UCB 分数）。"""
+def select_route(doc: dict, intent: str, url: str, *, route_id: str | None = None,
+                 strategy: str | None = None, seed: Any = None) -> dict:
+    """按上下文选择最佳路线；返回选中路线与完整候选排序（可审计策略分数）。"""
+    strat = normalize_strategy(strategy)
+    rng = random.Random(seed) if seed is not None else random
+    context = {"intent": intent, "url": url}
     all_routes = doc.get("routes") or {}
     if route_id:
         rid = normalize_id(route_id)
@@ -594,16 +897,28 @@ def select_route(doc: dict, intent: str, url: str, *, route_id: str | None = Non
                              f"路线 {rid} 的 intent 是 {route.get('intent')!r}，与请求的 {intent!r} 不一致",
                              "检查 --intent；或省略 --route-id。")
         total = _domain_trials(doc, intent)
-        ranked = [{"route": route, "policy": policy_explain(route, total)}]
+        ranked = [{"route": route, "policy": policy_explain(route, total, strategy=strat,
+                                                            context=context, rng=rng)}]
     else:
         candidates = matching_routes(doc, intent, url)
         total = _domain_trials(doc, intent)
-        ranked = [{"route": r, "policy": policy_explain(r, total)} for r in candidates]
+        ranked = [{"route": r, "policy": policy_explain(r, total, strategy=strat,
+                                                        context=context, rng=rng)} for r in candidates]
         ranked.sort(key=lambda x: (-x["policy"]["score"], -match_specificity(x["route"]),
                                    str(x["route"].get("id") or "")))
     if not ranked:
-        return {"selected": None, "route": None, "policy": None, "candidates": [], "url": url, "intent": intent}
+        return mark_experimental({"selected": None, "route": None, "policy": None, "candidates": [],
+                                  "url": url, "intent": intent, "strategy": strat}, strat)
+    explore_choice = False
+    if not route_id and strat == "epsilon_greedy":
+        if rng.random() < float(EPSILON_EXPLORE):
+            explore_choice = True
+            pick = rng.randrange(len(ranked))
+            ranked = [ranked[pick]] + [x for i, x in enumerate(ranked) if i != pick]
+        ranked[0]["policy"]["explore_choice"] = explore_choice
     top = ranked[0]
+    if strat == "epsilon_greedy":
+        top["policy"]["explore_choice"] = explore_choice
     cand_out = []
     for item in ranked[:10]:
         r = item["route"]
@@ -611,14 +926,17 @@ def select_route(doc: dict, intent: str, url: str, *, route_id: str | None = Non
             "id": r.get("id"), "name": r.get("name"), "source": r.get("source"),
             "specificity": match_specificity(r), "policy": item["policy"],
         })
-    return {
+    out = {
         "selected": top["route"].get("id"),
         "route": top["route"],
         "policy": top["policy"],
         "candidates": cand_out,
         "intent": intent,
         "url": url,
+        "strategy": strat,
+        "explore_choice": explore_choice if strat == "epsilon_greedy" else None,
     }
+    return mark_experimental(out, strat)
 
 
 def _result_url_title_text(res: dict) -> tuple[str, str, str]:
@@ -713,8 +1031,9 @@ def compute_cost(res: Any) -> dict:
     }
 
 
-def update_stats(route: dict, *, verified: bool, cost: dict, error: str | None = None) -> dict:
-    """把一次真实结果写入路线统计（原地修改并返回新 stats）。"""
+def update_stats(route: dict, *, verified: bool, cost: dict, error: str | None = None,
+                 context: dict | None = None) -> dict:
+    """把一次真实结果写入路线统计（原地修改并返回新 stats）；携带 context 时同步更新 LinUCB 充分统计。"""
     s = _normalize_stats(route.get("stats"))
     n = s["trials"]
     reward = float(cost.get("success_reward") or 0.0) if verified else 0.0
@@ -740,6 +1059,11 @@ def update_stats(route: dict, *, verified: bool, cost: dict, error: str | None =
     s["last_duration_ms"] = round(dur_ms, 1)
     s["last_steps"] = steps
     s["last_error"] = None if verified else _clean_str(error, 160) or "verification_failed"
+    if isinstance(context, dict):
+        try:
+            _update_linucb_stats(s, route, context, reward)
+        except Exception:  # noqa: BLE001
+            pass
     route["stats"] = s
     return s
 
@@ -845,15 +1169,22 @@ def _validate_run_url(value: Any) -> str:
 async def execute_request(req: dict, *, call_batch, path: str | None = None) -> dict:
     """执行一次路线请求（纯逻辑，不依赖 CLI/HTTP）。
 
-    ``req.action``：list / show / explain / run / remove / reset。
-    ``run``：提供 ``steps`` 为探索（成功后固化/更新）；省略 ``steps`` 为复用（UCB 选择 + 统计回写）。
+    ``req.action``：strategies / list / show / explain / run / remove / reset。
+    ``run``：提供 ``steps`` 为探索（成功后固化/更新）；省略 ``steps`` 为复用（按策略选择 + 统计回写）。
+    可选 ``strategy``（ucb/thompson/epsilon_greedy/linucb/greedy，默认 ucb）与 ``seed``（复现随机策略）。
     ``call_batch(normalized_spec) -> batch result dict`` 由调用方注入：daemon 直接调 ``handle_batch``，
     CLI 走 ``client.api_batch``。写路线库的临界区统一用 ``store_lock`` 串行化。
+    路线学习整体为实验性功能，所有回执统一带 experimental=true / stability="experimental"。
     """
     if not isinstance(req, dict):
         raise RouteError("ROUTE_INVALID", "请求必须是 JSON 对象")
     action = str(req.get("action") or "list").strip().lower()
+    strategy = normalize_strategy(req.get("strategy"))
+    seed = req.get("seed")
     p = path or store_path()
+
+    if action == "strategies":
+        return strategies_info()
 
     if action == "list":
         doc = load_store(p)
@@ -867,9 +1198,14 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
             if want and str(r.get("intent") or "").casefold() != str(want).strip().casefold():
                 continue
             total = total_by_intent.get(str(r.get("intent") or "").casefold(), 0)
-            routes_out.append(route_summary(r, total))
-        return {"ok": True, "mode": "route", "path": p, "count": len(routes_out), "routes": routes_out,
-                "hint": "首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；成功后自动固化，后续直接 bk route run。"}
+            routes_out.append(route_summary(r, total, strategy=strategy,
+                                             context={"intent": r.get("intent") or "", "url": ""}))
+        return mark_experimental({
+            "ok": True, "mode": "route", "path": p, "count": len(routes_out), "routes": routes_out,
+            "strategy": strategy,
+            "hint": ("首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；成功后自动固化，"
+                     "后续直接 bk route run。可用 --strategy 切换策略（bk route strategies 查看，全部为实验性功能）。"),
+        }, strategy)
 
     if action == "show":
         doc = load_store(p)
@@ -878,37 +1214,41 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
         if not r:
             raise RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
         total = _domain_trials(doc, r.get("intent") or "")
-        out = route_summary(r, total, include_steps=True)
-        out.update({"ok": True, "mode": "route", "path": p})
-        return out
+        out = route_summary(r, total, include_steps=True, strategy=strategy,
+                            context={"intent": r.get("intent") or "", "url": ""})
+        out.update({"ok": True, "mode": "route", "path": p, "strategy": strategy})
+        return mark_experimental(out, strategy)
 
     if action == "explain":
         doc = load_store(p)
         intent = normalize_intent(req.get("intent"))
         url = req.get("url") or ""
-        sel = select_route(doc, intent, url, route_id=req.get("route_id"))
+        sel = select_route(doc, intent, url, route_id=req.get("route_id"), strategy=strategy, seed=seed)
         out = {"ok": True, "mode": "route", "intent": intent, "url": url,
-               "selected": sel["selected"], "candidates": sel["candidates"]}
+               "selected": sel["selected"], "candidates": sel["candidates"],
+               "strategy": strategy, "explore_choice": sel.get("explore_choice")}
         if sel.get("policy"):
             out["policy"] = sel["policy"]
         if not sel["selected"]:
             out["hint"] = "当前上下文没有匹配路线；用 bk route run --steps-file 探索一次即可固化。"
-        return out
+        return mark_experimental(out, strategy)
 
     if action == "remove":
         if req.get("yes") is not True:
-            return {"ok": False, "code": "CONFIRM_REQUIRED",
-                    "error": "route remove 会删除路线及其统计；确认请加 yes=true / --yes"}
+            return mark_experimental({"ok": False, "code": "CONFIRM_REQUIRED",
+                                      "error": "route remove 会删除路线及其统计；确认请加 yes=true / --yes"}, strategy)
         with store_lock(p):
             doc = load_store(p)
             removed = remove_route(doc, req.get("route_id"))
             save_store(doc, p)
-        return {"ok": True, "mode": "route", "removed": route_summary(removed, 0), "path": p}
+        return mark_experimental({"ok": True, "mode": "route",
+                                  "removed": route_summary(removed, 0, strategy=strategy),
+                                  "path": p}, strategy)
 
     if action == "reset":
         if req.get("yes") is not True:
-            return {"ok": False, "code": "CONFIRM_REQUIRED",
-                    "error": "route reset 会清零该路线的学习统计；确认请加 yes=true / --yes"}
+            return mark_experimental({"ok": False, "code": "CONFIRM_REQUIRED",
+                                      "error": "route reset 会清零该路线的学习统计；确认请加 yes=true / --yes"}, strategy)
         with store_lock(p):
             doc = load_store(p)
             rid = normalize_id(req.get("route_id"))
@@ -918,12 +1258,13 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
             reset_stats(r)
             save_store(doc, p)
             total = _domain_trials(doc, r.get("intent") or "")
-            out = {"ok": True, "mode": "route", "route": route_summary(r, total), "path": p}
-        return out
+            out = {"ok": True, "mode": "route",
+                   "route": route_summary(r, total, strategy=strategy), "path": p}
+        return mark_experimental(out, strategy)
 
     if action != "run":
-        return {"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}",
-                "hint": "list/show/explain/run/distill/traces/remove/reset"}
+        return mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}",
+                                  "hint": "strategies/list/show/explain/run/distill/traces/remove/reset"}, strategy)
 
     intent = normalize_intent(req.get("intent"))
     url = _validate_run_url(req.get("url"))
@@ -931,6 +1272,7 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
     profile = str(req.get("profile") or "default")
     compact = bool(req.get("compact", True))
     dry_run = bool(req.get("dry_run", False))
+    context = {"intent": intent, "url": url}
     steps_in = req.get("steps")
     if isinstance(steps_in, dict) and isinstance(steps_in.get("steps"), list):
         steps_in = steps_in.get("steps")
@@ -973,13 +1315,14 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
         if dry_run:
             v = validate_batch_spec(spec)
             if not v.get("ok"):
-                return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+                return mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID",
+                                          "errors": v.get("errors") or []}, strategy)
             plan = dict(v["plan"])
             plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True,
                          "route": {"id": rid, "intent": intent, "match": route_obj["match"],
                                    "verify": route_obj["verify"]},
-                         "would_create": existing is None})
-            return plan
+                         "would_create": existing is None, "strategy": strategy})
+            return mark_experimental(plan, strategy)
         res, _ = await _run_route_batch(route_obj, url=url, profile=profile, extra_vars=extra_vars,
                                         compact=compact, call_batch=call_batch)
         verification = verify_result(route_obj["verify"], res)
@@ -991,7 +1334,7 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
                 doc2 = load_store(p)
                 existing2 = doc2["routes"].get(rid)
                 saved_route = normalize_route(cand, existing=existing2)
-                update_stats(saved_route, verified=True, cost=cost)
+                update_stats(saved_route, verified=True, cost=cost, context=context)
                 doc2["routes"][rid] = saved_route
                 save_store(doc2, p)
             doc2 = load_store(p)
@@ -1000,10 +1343,12 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
         total = _domain_trials(doc2, intent)
         out = dict(res)
         out["mode"] = "route"
+        out["strategy"] = strategy
         out["route"] = {"id": rid, "intent": intent, "name": saved_route["name"], "source": saved_route.get("source"),
                         "match": saved_route["match"], "verify": saved_route["verify"],
                         "revision": saved_route["revision"],
-                        "policy": policy_explain(saved_route, total), "stats": _normalize_stats(saved_route.get("stats"))}
+                        "policy": policy_explain(saved_route, total, strategy=strategy, context=context),
+                        "stats": _normalize_stats(saved_route.get("stats"))}
         out["verification"] = verification
         out["cost"] = cost
         out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
@@ -1022,31 +1367,36 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
             out["hint"] = (f"已学习并固化路线 {rid}；后续同上下文直接运行 bk route run --intent {intent} --url <url> 即可复用。")
         else:
             out["hint"] = "步骤已通过独立校验；no_learn=true：本次未写入路线库。"
-        return out
+        return mark_experimental(out, strategy)
 
-    # 复用模式：从路线库按成本感知 UCB 选择
+    # 复用模式：从路线库按所选策略选择（默认成本感知 UCB）
     doc = load_store(p)
-    sel = select_route(doc, intent, url, route_id=req.get("route_id"))
+    sel = select_route(doc, intent, url, route_id=req.get("route_id"), strategy=strategy, seed=seed)
     if not sel.get("route"):
-        return {"ok": False, "code": "ROUTE_NOT_FOUND",
-                "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
-                "intent": intent, "url": url,
-                "hint": ("首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
-                         "或确认 --intent / --route-id / 目标 host。")}
+        return mark_experimental({
+            "ok": False, "code": "ROUTE_NOT_FOUND",
+            "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
+            "intent": intent, "url": url, "strategy": strategy,
+            "hint": ("首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
+                     "或确认 --intent / --route-id / 目标 host。"),
+        }, strategy)
     route_obj = copy.deepcopy(sel["route"])
     rid = route_obj["id"]
     spec = batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars, compact=compact)
     if dry_run:
         v = validate_batch_spec(spec)
         if not v.get("ok"):
-            return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+            return mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID",
+                                      "errors": v.get("errors") or []}, strategy)
         plan = dict(v["plan"])
         plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False,
+                     "strategy": strategy,
                      "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"),
                                "verify": route_obj.get("verify")},
                      "selection": {"selected": sel["selected"], "policy": sel["policy"],
-                                   "candidates": sel["candidates"]}})
-        return plan
+                                   "candidates": sel["candidates"], "strategy": strategy,
+                                   "explore_choice": sel.get("explore_choice")}})
+        return mark_experimental(plan, strategy)
     res, _ = await _run_route_batch(route_obj, url=url, profile=profile, extra_vars=extra_vars,
                                     compact=compact, call_batch=call_batch)
     verification = verify_result(route_obj["verify"], res)
@@ -1063,7 +1413,7 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
                 target["stats"] = _normalize_stats(target.get("stats"))
                 doc2["routes"][rid] = target
             update_stats(target, verified=bool(verification["ok"]), cost=cost,
-                         error=None if verification["ok"] else verification["reason"])
+                         error=None if verification["ok"] else verification["reason"], context=context)
             save_store(doc2, p)
             saved_route = target
         doc2 = load_store(p)
@@ -1072,13 +1422,15 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
     total = _domain_trials(doc2, intent)
     out = dict(res)
     out["mode"] = "route"
+    out["strategy"] = strategy
     out["route"] = {"id": rid, "intent": saved_route["intent"], "name": saved_route["name"],
                     "source": saved_route.get("source"), "match": saved_route.get("match"),
                     "verify": saved_route.get("verify"), "revision": saved_route.get("revision"),
                     "policy_before": sel["policy"],
-                    "policy_after": policy_explain(saved_route, total),
+                    "policy_after": policy_explain(saved_route, total, strategy=strategy, context=context),
                     "stats": _normalize_stats(saved_route.get("stats"))}
-    out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"]}
+    out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"],
+                        "strategy": strategy, "explore_choice": sel.get("explore_choice")}
     out["verification"] = verification
     out["cost"] = cost
     out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
@@ -1099,8 +1451,8 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
                            "bk route run --intent ... --url ... --steps-file 重新探索更新路线，或 bk route explain 查看候选。")
     else:
         out["hint"] = (f"路线 {rid} 执行成功并通过独立校验；已更新奖励统计"
-                       f"（cost_norm={cost['cost_norm']}, reward={out['reward']}）。")
-    return out
+                       f"（cost_norm={cost['cost_norm']}, reward={out['reward']}，strategy={strategy}）。")
+    return mark_experimental(out, strategy)
 
 
 # ---------------------------------------------------------------------------

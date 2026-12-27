@@ -605,15 +605,22 @@ def _cmd_route(args):
     from .url_guard import validate_navigation_url
     sub = getattr(args, "route_cmd", None) or "list"
     try:
+        strategy = route.normalize_strategy(getattr(args, "strategy", None))
+        seed = getattr(args, "seed", None)
         if sub == "traces":
             payload = {"action": "traces"}
             if getattr(args, "profile", None):
                 payload["profile"] = args.profile
             if getattr(args, "limit", None) is not None:
                 payload["limit"] = args.limit
-            return client.api_route(payload)
+            return route.mark_experimental(client.api_route(payload), strategy)
+        if sub == "strategies":
+            return route.strategies_info()
         if sub == "distill":
-            payload = {"action": "distill", "intent": route.normalize_intent(args.intent)}
+            payload = {"action": "distill", "intent": route.normalize_intent(args.intent),
+                       "strategy": strategy}
+            if seed is not None:
+                payload["seed"] = seed
             for k in ("trace_id", "url", "route_id", "host", "path_prefix", "name", "profile"):
                 v = getattr(args, k, None)
                 if v is not None:
@@ -648,7 +655,7 @@ def _cmd_route(args):
             for k in ("no_learn", "dry_run", "compact"):
                 if getattr(args, k, False):
                     payload[k] = True
-            return client.api_route(payload, timeout=None)
+            return route.mark_experimental(client.api_route(payload, timeout=None), strategy)
         if sub == "list":
             doc = route.load_store()
             total_by_intent: dict[str, int] = {}
@@ -661,10 +668,15 @@ def _cmd_route(args):
                 if want and str(r.get("intent") or "").casefold() != str(want).strip().casefold():
                     continue
                 total = total_by_intent.get(str(r.get("intent") or "").casefold(), 0)
-                routes_out.append(route.route_summary(r, total))
-            return {"ok": True, "mode": "route", "path": route.store_path(), "count": len(routes_out),
-                    "routes": routes_out,
-                    "hint": "首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；成功后自动固化，后续直接 bk route run。"}
+                routes_out.append(route.route_summary(r, total, strategy=strategy,
+                                                      context={"intent": r.get("intent") or "", "url": ""}))
+            return route.mark_experimental({
+                "ok": True, "mode": "route", "path": route.store_path(), "count": len(routes_out),
+                "routes": routes_out, "strategy": strategy,
+                "hint": ("首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；"
+                         "成功后自动固化，后续直接 bk route run。全部路线学习能力为实验性功能，"
+                         "可用 --strategy 切换（bk route strategies 查看）。"),
+            }, strategy)
         if sub == "show":
             doc = route.load_store()
             rid = route.normalize_id(args.route_id)
@@ -672,34 +684,38 @@ def _cmd_route(args):
             if not r:
                 raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
             total = route._domain_trials(doc, r.get("intent") or "")
-            out = route.route_summary(r, total, include_steps=True)
-            out.update({"ok": True, "mode": "route", "path": route.store_path()})
-            return out
+            out = route.route_summary(r, total, include_steps=True, strategy=strategy,
+                                      context={"intent": r.get("intent") or "", "url": ""})
+            out.update({"ok": True, "mode": "route", "path": route.store_path(), "strategy": strategy})
+            return route.mark_experimental(out, strategy)
         if sub == "explain":
             doc = route.load_store()
             intent = route.normalize_intent(args.intent)
-            sel = route.select_route(doc, intent, args.url or "", route_id=getattr(args, "route_id", None))
+            sel = route.select_route(doc, intent, args.url or "", route_id=getattr(args, "route_id", None),
+                                     strategy=strategy, seed=seed)
             out = {"ok": True, "mode": "route", "intent": intent, "url": args.url,
-                   "selected": sel["selected"], "candidates": sel["candidates"]}
+                   "selected": sel["selected"], "candidates": sel["candidates"],
+                   "strategy": strategy, "explore_choice": sel.get("explore_choice")}
             if sel.get("policy"):
                 out["policy"] = sel["policy"]
             if not sel["selected"]:
                 out["hint"] = "当前上下文没有匹配路线；用 bk route run --steps-file 探索一次即可固化。"
-            return out
+            return route.mark_experimental(out, strategy)
         if sub == "remove":
             if not getattr(args, "yes", False):
-                return {"ok": False, "code": "CONFIRM_REQUIRED",
-                        "error": "route remove 会删除路线及其统计；确认请加 --yes"}
+                return route.mark_experimental({"ok": False, "code": "CONFIRM_REQUIRED",
+                                                "error": "route remove 会删除路线及其统计；确认请加 --yes"}, strategy)
             with route.store_lock():
                 doc = route.load_store()
                 removed = route.remove_route(doc, args.route_id)
                 route.save_store(doc)
-            return {"ok": True, "mode": "route", "removed": route.route_summary(removed, 0),
-                    "path": route.store_path()}
+            return route.mark_experimental({"ok": True, "mode": "route",
+                                            "removed": route.route_summary(removed, 0, strategy=strategy),
+                                            "path": route.store_path()}, strategy)
         if sub == "reset":
             if not getattr(args, "yes", False):
-                return {"ok": False, "code": "CONFIRM_REQUIRED",
-                        "error": "route reset 会清零该路线的学习统计；确认请加 --yes"}
+                return route.mark_experimental({"ok": False, "code": "CONFIRM_REQUIRED",
+                                                "error": "route reset 会清零该路线的学习统计；确认请加 --yes"}, strategy)
             with route.store_lock():
                 doc = route.load_store()
                 rid = route.normalize_id(args.route_id)
@@ -708,12 +724,14 @@ def _cmd_route(args):
                     raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
                 route.reset_stats(r)
                 route.save_store(doc)
-            return {"ok": True, "mode": "route", "route": route.route_summary(r, route._domain_trials(doc, r.get("intent") or "")),
-                    "path": route.store_path()}
+            return route.mark_experimental({"ok": True, "mode": "route",
+                                            "route": route.route_summary(r, route._domain_trials(doc, r.get("intent") or ""),
+                                                                         strategy=strategy),
+                                            "path": route.store_path()}, strategy)
         if sub != "run":
-            return {"ok": False, "code": "USAGE",
-                    "error": f"未知 route 子命令: {sub}",
-                    "hint": "bk route list/show/explain/run/remove/reset"}
+            return route.mark_experimental({"ok": False, "code": "USAGE",
+                                            "error": f"未知 route 子命令: {sub}",
+                                            "hint": "bk route strategies/list/show/explain/run/distill/traces/remove/reset"}, strategy)
         intent = route.normalize_intent(args.intent)
         try:
             url = validate_navigation_url(str(args.url).strip(), allow_local_file=False)
@@ -728,6 +746,7 @@ def _cmd_route(args):
         dry_run = bool(getattr(args, "dry_run", False))
         steps_file = getattr(args, "steps_file", None)
         doc = route.load_store()
+        context = {"intent": intent, "url": url}
 
         if steps_file:
             # 探索模式：用本次显式步骤执行；独立校验通过且非 --no-learn 时固化/更新路线。
@@ -781,12 +800,13 @@ def _cmd_route(args):
             if dry_run:
                 v = route.validate_batch_spec(spec)
                 if not v.get("ok"):
-                    return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+                    return route.mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID",
+                                                    "errors": v.get("errors") or []}, strategy)
                 plan = dict(v["plan"])
                 plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True,
                              "route": {"id": rid, "intent": intent, "match": route_obj["match"], "verify": route_obj["verify"]},
-                             "would_create": existing is None})
-                return plan
+                             "would_create": existing is None, "strategy": strategy})
+                return route.mark_experimental(plan, strategy)
             res, _ = _route_run_once(route_obj, url=url, profile=profile, extra_vars=extra_vars)
             verification = route.verify_result(route_obj["verify"], res)
             cost = route.compute_cost(res)
@@ -795,15 +815,17 @@ def _cmd_route(args):
                 with route.store_lock():
                     doc = route.load_store()
                     route_obj = route.normalize_route(cand, existing=doc["routes"].get(rid))
-                    route.update_stats(route_obj, verified=True, cost=cost)
+                    route.update_stats(route_obj, verified=True, cost=cost, context=context)
                     doc["routes"][rid] = route_obj
                     route.save_store(doc)
             out = dict(res)
             total = route._domain_trials(doc, intent)
             out["mode"] = "route"
+            out["strategy"] = strategy
             out["route"] = {"id": rid, "intent": intent, "name": route_obj["name"], "source": route_obj["source"],
                             "match": route_obj["match"], "verify": route_obj["verify"], "revision": route_obj["revision"],
-                            "policy": route.policy_explain(route_obj, total), "stats": route._normalize_stats(route_obj["stats"])}
+                            "policy": route.policy_explain(route_obj, total, strategy=strategy, context=context),
+                            "stats": route._normalize_stats(route_obj["stats"])}
             out["verification"] = verification
             out["cost"] = cost
             out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
@@ -820,30 +842,34 @@ def _cmd_route(args):
             else:
                 out["hint"] = (f"已学习并固化路线 {rid}；后续同上下文直接运行 bk route run --intent {intent} --url <url> 即可复用。"
                                + ("（--no-learn：本次未保存）" if getattr(args, "no_learn", False) else ""))
-            return out
+            return route.mark_experimental(out, strategy)
 
-        # 复用模式：从路线库按成本感知 UCB 选择
-        sel = route.select_route(doc, intent, url, route_id=getattr(args, "route_id", None))
+        # 复用模式：从路线库按所选策略选择（默认成本感知 UCB）
+        sel = route.select_route(doc, intent, url, route_id=getattr(args, "route_id", None),
+                                 strategy=strategy, seed=seed)
         if not sel.get("route"):
-            return {"ok": False, "code": "ROUTE_NOT_FOUND",
-                    "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
-                    "intent": intent, "url": url,
-                    "hint": "首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
-                            "或确认 --intent / --route-id / 目标 host。"}
+            return route.mark_experimental({"ok": False, "code": "ROUTE_NOT_FOUND",
+                                            "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
+                                            "intent": intent, "url": url, "strategy": strategy,
+                                            "hint": "首次先探索并固化：bk route run --intent <意图> --url <url> --steps-file <steps.json>；"
+                                                    "或确认 --intent / --route-id / 目标 host。"}, strategy)
         route_obj = sel["route"]
         rid = route_obj["id"]
         spec = route.batch_spec_for_route(route_obj, profile=profile, url=url, extra_vars=extra_vars)
         if dry_run:
             v = route.validate_batch_spec(spec)
             if not v.get("ok"):
-                return {"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}
+                return route.mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID",
+                                                "errors": v.get("errors") or []}, strategy)
             plan = dict(v["plan"])
             plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False,
+                         "strategy": strategy,
                          "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"),
                                    "verify": route_obj.get("verify")},
                          "selection": {"selected": sel["selected"], "policy": sel["policy"],
-                                       "candidates": sel["candidates"]}})
-            return plan
+                                       "candidates": sel["candidates"], "strategy": strategy,
+                                       "explore_choice": sel.get("explore_choice")}})
+            return route.mark_experimental(plan, strategy)
         res, _ = _route_run_once(route_obj, url=url, profile=profile, extra_vars=extra_vars)
         verification = route.verify_result(route_obj["verify"], res)
         cost = route.compute_cost(res)
@@ -857,19 +883,21 @@ def _cmd_route(args):
                     target = route_obj
                     doc["routes"][rid] = target
                 route.update_stats(target, verified=bool(verification["ok"]), cost=cost,
-                                   error=None if verification["ok"] else verification["reason"])
+                                   error=None if verification["ok"] else verification["reason"], context=context)
                 route.save_store(doc)
                 route_obj = target
         total = route._domain_trials(doc, intent)
         out = dict(res)
         out["mode"] = "route"
+        out["strategy"] = strategy
         out["route"] = {"id": rid, "intent": route_obj["intent"], "name": route_obj["name"],
                         "source": route_obj.get("source"), "match": route_obj.get("match"),
                         "verify": route_obj.get("verify"), "revision": route_obj.get("revision"),
                         "policy_before": sel["policy"],
-                        "policy_after": route.policy_explain(route_obj, total),
+                        "policy_after": route.policy_explain(route_obj, total, strategy=strategy, context=context),
                         "stats": route._normalize_stats(route_obj["stats"])}
-        out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"]}
+        out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"],
+                            "strategy": strategy, "explore_choice": sel.get("explore_choice")}
         out["verification"] = verification
         out["cost"] = cost
         out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
@@ -889,13 +917,14 @@ def _cmd_route(args):
                 out["hint"] = ("查看 verification.checks 与 batch 步骤回执；站点变更时用 "
                                "bk route run --intent ... --url ... --steps-file 重新探索更新路线，或 bk route explain 查看候选。")
         else:
-            out["hint"] = f"路线 {rid} 执行成功并通过独立校验；已更新奖励统计（cost_norm={cost['cost_norm']}, reward={out['reward']}）。"
-        return out
+            out["hint"] = (f"路线 {rid} 执行成功并通过独立校验；已更新奖励统计"
+                           f"（cost_norm={cost['cost_norm']}, reward={out['reward']}，strategy={strategy}）。")
+        return route.mark_experimental(out, strategy)
     except route.RouteError as e:
-        return _route_error_dict(e)
+        return route.mark_experimental(_route_error_dict(e))
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "ROUTE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
-                "hint": "bk route list / bk route explain 排查；详见 docs/ROUTE.md"}
+        return route.mark_experimental({"ok": False, "code": "ROUTE_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
+                                        "hint": "bk route list / bk route explain 排查；详见 docs/ROUTE.md"})
 
 
 def _doctor():
@@ -1706,20 +1735,27 @@ def build_parser():
     q = pps.add_parser("validate", help="只校验 pipeline JSON 规格，不调用浏览器")
     q.add_argument("file", help="pipeline 规格 JSON 文件路径；- 表示从 stdin 读")
 
-    # Geodesic Route Memory：把成功交互炼成参数化最短路线，成本感知 UCB 在线选择
-    rp = sub.add_parser("route", help="Geodesic 路线记忆：探索一次→独立校验→固化路线；后续按成本感知 UCB 自动复用最短路径")
+    # Geodesic Route Memory（实验性功能）：把成功交互炼成参数化最短路线，多种策略在线选择
+    rp = sub.add_parser("route", help="Geodesic 路线记忆【实验性功能】：探索一次→独立校验→固化路线；后续按策略选择最短路径")
     rps = rp.add_subparsers(dest="route_cmd")
+    rps.add_parser("strategies", help="列出实验性路线学习策略（ucb/thompson/epsilon_greedy/linucb/greedy）与推荐项")
     q = rps.add_parser("list", help="列出路线库与学习统计（含 policy 分数）")
     q.add_argument("--intent", default=None, help="只列该 intent 的路线")
+    q.add_argument("--strategy", default=None, help="实验性评分策略：ucb（默认）/thompson/epsilon_greedy/linucb/greedy")
     q = rps.add_parser("show", help="查看单条路线的完整步骤、校验器与统计")
     q.add_argument("route_id")
-    q = rps.add_parser("explain", help="只解释路线选择与 UCB 分数，不执行浏览器")
+    q.add_argument("--strategy", default=None, help="实验性评分策略（默认 ucb）")
+    q = rps.add_parser("explain", help="只解释路线选择与策略分数，不执行浏览器")
+    q.add_argument("--strategy", default=None, help="实验性策略：ucb（默认，最推荐）/thompson/epsilon_greedy/linucb/greedy")
+    q.add_argument("--seed", type=int, default=None, help="随机整数种子（thompson/epsilon_greedy 可复现）")
     q.add_argument("--intent", required=True, help="任务意图（如 pricecrawl / read-text）")
     q.add_argument("--url", required=True, help="目标 URL（用于 host/path 匹配与上下文）")
     q.add_argument("--route-id", default=None, help="强制查看指定路线")
-    q = rps.add_parser("run", help="运行路线：不带 --steps-file 时复用学习到的最佳路线；带 --steps-file 时探索并在成功后固化")
+    q = rps.add_parser("run", help="运行路线【实验性】：不带 --steps-file 时复用学习到的最佳路线；带 --steps-file 时探索并在成功后固化")
     q.add_argument("--intent", required=True, help="任务意图（如 pricecrawl / read-text）")
     q.add_argument("--url", required=True, help="目标 http/https URL")
+    q.add_argument("--strategy", default=None, help="实验性选择策略：ucb（默认，最推荐）/thompson/epsilon_greedy/linucb/greedy")
+    q.add_argument("--seed", type=int, default=None, help="随机整数种子（thompson/epsilon_greedy 可复现）")
     q = _add_profile_opt(q)
     q.add_argument("--steps-file", default=None, help="探索步骤 JSON（数组或 {steps} 对象；- 从 stdin 读）；成功后自动固化路线")
     q.add_argument("--route-id", default=None, help="指定路线 id（复用或更新）；省略时自动生成或由 UCB 选择")
@@ -1742,8 +1778,10 @@ def build_parser():
     q = rps.add_parser("traces", help="列出 daemon 内存中最近成功的 batch/script 轨迹（仅元数据；供 distill 使用）")
     q.add_argument("-p", "--profile", default=None, help="只列该 profile 的轨迹")
     q.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20）")
-    q = rps.add_parser("distill", help="把最近一次成功轨迹自动参数化并独立重放校验，通过后固化为路线")
+    q = rps.add_parser("distill", help="把最近一次成功轨迹自动参数化并独立重放校验，通过后固化为路线【实验性】")
     q.add_argument("--intent", required=True, help="要固化的任务意图（如 pricecrawl）")
+    q.add_argument("--strategy", default=None, help="实验性策略（随蒸馏后的重放/统计回写透传）")
+    q.add_argument("--seed", type=int, default=None, help="随机整数种子（thompson/epsilon_greedy 可复现）")
     q.add_argument("--trace-id", default="last", help="轨迹 id（默认 last=该 profile 最近一次成功轨迹）")
     q.add_argument("--url", default=None, help="目标 URL（省略时用轨迹起始 URL）")
     q = _add_profile_opt(q)

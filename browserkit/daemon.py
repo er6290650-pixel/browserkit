@@ -1854,6 +1854,10 @@ async def _run_pipeline_job(profile, job, norm):
         }
         if norm.get("route_id"):
             req["route_id"] = norm["route_id"]
+        if norm.get("strategy"):
+            req["strategy"] = norm["strategy"]
+        if norm.get("seed") is not None:
+            req["seed"] = norm["seed"]
         if norm.get("steps") is not None:
             req.update({
                 "steps": norm["steps"],
@@ -1904,10 +1908,10 @@ async def handle_route(payload):
                 limit = 20
             items = [route.trace_summary(t) for t in list(ROUTE_TRACES)[-limit:]]
             items.reverse()  # 最新在前
-            return {"ok": True, "mode": "route", "action": "traces",
-                    "count": len(items), "max": route.TRACE_BUFFER_MAX,
-                    "stats": route.trace_stats(ROUTE_TRACES), "traces": items,
-                    "hint": "只返回元数据，不返回步骤/变量/URL/正文；成功 batch/script 自动进入内存，daemon 重启后清空。"}
+            return route.mark_experimental({"ok": True, "mode": "route", "action": "traces",
+                                            "count": len(items), "max": route.TRACE_BUFFER_MAX,
+                                            "stats": route.trace_stats(ROUTE_TRACES), "traces": items,
+                                            "hint": "只返回元数据，不返回步骤/变量/URL/正文；成功 batch/script 自动进入内存，daemon 重启后清空。"})
 
         if action == "distill":
             trace = route.pick_trace(ROUTE_TRACES, trace_id=payload.get("trace_id"),
@@ -1936,7 +1940,7 @@ async def handle_route(payload):
                 "dry_run": bool(payload.get("dry_run")),
                 "no_learn": bool(payload.get("no_learn")),
             }
-            for k in ("route_id", "name", "max_seconds", "max_steps"):
+            for k in ("route_id", "name", "max_seconds", "max_steps", "strategy", "seed"):
                 if payload.get(k) is not None:
                     run_req[k] = payload[k]
             if cand.get("path_prefix") is not None:
@@ -1955,13 +1959,13 @@ async def handle_route(payload):
         res = await route.execute_request(req, call_batch=_route_call_batch)
         return res
     except route.RouteError as e:
-        out = {"ok": False, "code": e.code, "error": e.message, "mode": "route"}
+        out = route.mark_experimental({"ok": False, "code": e.code, "error": e.message, "mode": "route"})
         if e.hint:
             out["hint"] = e.hint
         return out
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "ROUTE_DAEMON_ERROR", "error": f"{type(e).__name__}: {e}"[:300],
-                "mode": "route", "hint": "bk route list / bk route traces 排查；详见 docs/ROUTE.md"}
+        return route.mark_experimental({"ok": False, "code": "ROUTE_DAEMON_ERROR", "error": f"{type(e).__name__}: {e}"[:300],
+                                        "mode": "route", "hint": "bk route list / bk route traces 排查；详见 docs/ROUTE.md"})
     finally:
         if trace_to_drop:
             route.drop_trace(ROUTE_TRACES, trace_to_drop)
