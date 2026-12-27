@@ -109,7 +109,23 @@ _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
 _WINPATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s\"'<>]+")
 _UNIXPATH_RE = re.compile(r"(?<!\w)/(?:home|Users|root|var|etc|tmp)/[^\s\"'<>]+")
-_SECRETISH_RE = re.compile(r"(?i)\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+\S{12,})\b")
+_SECRETISH_RE = re.compile(
+    r"(?i)(?:"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\bsk-[A-Za-z0-9_-]{12,}"
+    r"|\bsk_(?:live|test)_[A-Za-z0-9]{12,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
+    r"|\bAKIA[0-9A-Z]{16}"
+    r"|\bAIza[0-9A-Za-z_-]{20,}"
+    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}"
+    r"|\bhf_[A-Za-z0-9]{20,}"
+    r"|\bglpat-[A-Za-z0-9_-]{16,}"
+    r"|\bnpm_[A-Za-z0-9]{20,}"
+    r"|\bpypi-[A-Za-z0-9_-]{20,}"
+    r"|\bBearer\s+\S{12,}"
+    r"|\bBasic\s+[A-Za-z0-9+/=]{12,}"
+    r"|\b(?:api[_-]?key|secret|password|passwd|token|access[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9_\-./+]{12,}"
+    r")")
 _LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 
 _WRITE_LOCK = None
@@ -719,8 +735,8 @@ def _norm_header_tech(value: str, known: tuple[str, ...]) -> str:
     for k in known:
         if k in s:
             return k
-    tok = _safe_token(s, 24).lower()
-    return tok or "other"
+    # 隐私优先：已知软件名归一化；未知 Server/X-Powered-By 不落原文，统一记为 other
+    return "other"
 
 
 def _parse_cert_summary(cert: dict | None) -> dict:

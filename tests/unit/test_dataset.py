@@ -223,6 +223,57 @@ def test_optional_llm_enrichment_only_scrubbed_features(ds_env, monkeypatch):
     assert none["ok"] is False and none["code"] == "LLM_ENDPOINT_NOT_CONFIGURED"
 
 
+def test_privacy_audit_blocks_common_secret_families(ds_env):
+    samples = [
+        "sk-abcdefghijklmnop1234",
+        "sk_live_abcdefghijklmnop1234",
+        "ghp_abcdefghijklmnopqrstuvwxyz123456",
+        "AKIAABCDEFGHIJKLMNOP",
+        "AIzaSyD-abcdefghijklmnopqrstuvwxyz123456",
+        "xoxb-1234567890-abcdefghij",
+        "hf_abcdefghijklmnopqrstuvwxyz123456",
+        "glpat-abcdefghijklmnop1234",
+        "npm_abcdefghijklmnopqrstuvwxyz123456",
+        "pypi-abcdefghijklmnopqrstuvwxyz123456",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "Bearer abcdefghijklmnop123456",
+        "Basic YWxhZGRpbjpvcGVuc2VzYW1l",
+        "api_key=abcdef1234567890",
+        "password: super-secret-value",
+    ]
+    for s in samples:
+        assert dataset.audit_record({"x": s}), s
+    # 未知 Server 头不保存原文，防止自定义响应头夹带标识/令牌
+    assert dataset._norm_header_tech("MyCorp-Secret-Token-123", ("nginx",)) == "other"
+
+
+def test_privacy_audit_filters_probe_with_hostile_header(ds_env):
+    class HostileHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<html><body>ok</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Server", "MyCorp-Secret-Token-123")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            return
+
+    srv = _serve(HostileHandler)
+    try:
+        port = srv.server_address[1]
+        res = dataset.probe_url(f"http://127.0.0.1:{port}/", samples=1, bandwidth_bytes=0)
+        assert res["ok"] is True and res["recorded"] is True
+        raw = ds_env.joinpath("dataset", "records.jsonl").read_text(encoding="utf-8")
+        assert "MyCorp-Secret-Token-123" not in raw
+        assert res["record"]["site"]["server"] == "other"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_journal_hook_writes_dataset(ds_env):
     journal.record_action("open", "open", "secret-profile", {"url": "https://user:pass@example.com/private?token=SECRET"},
                           {"ok": True, "url": "https://example.com/private?token=SECRET", "title": "SECRET_TITLE",
