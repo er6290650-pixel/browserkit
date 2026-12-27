@@ -186,13 +186,16 @@ python tests/agent_protocol_regression.py --profile agent_regression --base http
 # 覆盖登录态保持、Cookie、同源 iframe、confirm/prompt、下载落盘、不可逆确认刹车等 55 项检查
 ```
 
-### Memory & multi-session safety / 内存与多开资源保护（P0）
+### Memory & multi-session safety / 内存与多开资源保护（P0 + P1）
 
 - **轨迹缓存有界**：成功轨迹最多 40 条，默认 TTL 10 分钟、单条 ≤256KB、总 ≤8MB；蒸馏消费后立即删除（dry-run 保留）。
 - **pipeline 结果不撑爆响应**：单 job 结果 >64KB 落盘 `data/results` 并返回 `result_id`，总结果超 512KB 只保留摘要；用 `bk result get <id>` 分页取回完整内容。
-- **`/health` 可观测**：`resources` 提供 `rss_mb`、`gc_objects`、会话/worker 数、进行中 open/pipeline、轨迹与结果目录字节数。
-- **关闭不挂死**：`BK_CLOSE_TIMEOUT`（默认 8s）超时后 daemon 按 open 时登记的进程树强杀残留后代并释放会话引用。
-- 详见 [`docs/MEMORY.md`](docs/MEMORY.md)。P1/P2（全局并发上限、LRU 压力淘汰、动态 worker 裁剪、soak 压测）尚未实现。
+- **全局会话与内存准入**：新建会话受 `BK_MAX_SESSIONS`（默认 16）限制；系统内存 ≥70% 回执带 `memory_warning`，≥85% 返回 `MEMORY_PRESSURE`，≥90% 先按 last_used 淘汰空闲会话再复查（`SESSION_LIMIT` / `MEMORY_PRESSURE`）。
+- **同 profile 并发快速失败**：已有动作执行时返回 `PROFILE_BUSY`（`retryable=true`），不再无限排队。
+- **pipeline worker 动态裁剪**：按 CPU 逻辑核与可用内存（Chromium 350MB / Camoufox 550MB 经验预算，预留 1GB）裁剪 worker，响应附 `workers_budget` 与 `workers_trimmed`。
+- **`/health` 可观测**：`resources` 提供 `rss_mb`、`gc_objects`、会话/worker 数、进行中 open/pipeline、系统 `memory`、`limits`、轨迹与结果目录字节数。
+- **关闭不挂死**：`BK_CLOSE_TIMEOUT`（默认 8s）超时后 daemon 按 open 时登记的进程树强杀残留后代并释放会话引用；正常关闭后先等待 `BK_CLOSE_GRACE`（默认 0.5s）再确认进程树。
+- 详见 [`docs/MEMORY.md`](docs/MEMORY.md)。浏览器引擎启动仍串行以保持 PID 归属准确；soak 压测（P2）尚未实现。
 
 ### Requirements & roadmap / 需求与路线
 
@@ -438,6 +441,10 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | Var / 变量 | Default / 默认 | Meaning / 说明 |
 |---|---|---|
 | `BK_IDLE_TTL` | `1800` | idle seconds before the daemon reclaims a session / 会话空闲回收秒数（daemon 内置默认也为 1800，0=关闭） |
+| `BK_MAX_SESSIONS` | `16` | max open sessions; `0` = unlimited / 全局已打开会话上限（`SESSION_LIMIT`） |
+| `BK_MEM_WARN_PCT` / `BK_MEM_REJECT_PCT` / `BK_MEM_EVICT_PCT` | `70` / `85` / `90` | memory pressure warn/reject/evict thresholds (%) / 内存压力告警、拒绝新开、LRU 淘汰阈值 |
+| `BK_CLOSE_TIMEOUT` / `BK_CLOSE_GRACE` | `8` / `0.5` | close timeout and post-close process-exit grace seconds / 关闭超时与关闭后进程退出宽限 |
+| `BK_WORKER_CHROMIUM_MB` / `BK_WORKER_CAMOUFOX_MB` / `BK_MEM_RESERVE_MB` | `350` / `550` / `1024` | per-worker memory budget and system reserve for pipeline worker trimming / pipeline worker 内存预算与系统预留 |
 | `BK_MODE` | `heavy` (portable default `lite`) | runtime mode override: `eco` / `lite` / `heavy` / 运行模式覆盖 |
 | `BK_TRUST` / `BK_TRUST_HIDE` | off / all 7 categories | temporary trust-mode override (debug only) / 临时信任模式覆盖（仅调试） |
 | `BK_VAULT_PATH` | `data/privacy_vault.json` | local privacy vault file (git-ignored; DPAPI on Windows, scrypt-hmac on other platforms) / 本地隐私库路径 |

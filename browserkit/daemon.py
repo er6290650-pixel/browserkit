@@ -57,6 +57,28 @@ DAEMON_TOKEN = ""
 TOKEN_FILENAME = "daemon.token"
 TOKEN_HEADER = "X-BK-Token"
 MAX_BODY_BYTES = 8 * 1024 * 1024
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        v = os.environ.get(name)
+        return default if v in (None, "") else int(v)
+    except Exception:  # noqa: BLE001
+        return default
+
+# P1 多开资源治理：全局会话上限 + 系统内存压力阈值 + pipeline worker 经验内存预算
+MAX_SESSIONS = max(0, _env_int("BK_MAX_SESSIONS", 16))  # 0 = 不限制会话数
+MEM_WARN_PCT = max(0, _env_int("BK_MEM_WARN_PCT", 70))
+MEM_REJECT_PCT = max(0, _env_int("BK_MEM_REJECT_PCT", 85))
+MEM_EVICT_PCT = max(0, _env_int("BK_MEM_EVICT_PCT", 90))
+EVICT_MAX_PER_OPEN = max(0, _env_int("BK_EVICT_MAX_PER_OPEN", 3))
+WORKER_CHROMIUM_MB = max(50, _env_int("BK_WORKER_CHROMIUM_MB", 350))
+WORKER_CAMOUFOX_MB = max(50, _env_int("BK_WORKER_CAMOUFOX_MB", 550))
+MEM_RESERVE_MB = max(0, _env_int("BK_MEM_RESERVE_MB", 1024))
+try:
+    CLOSE_GRACE_SECONDS = max(0.0, float(os.environ.get("BK_CLOSE_GRACE", "0.5") or 0.5))
+except Exception:  # noqa: BLE001
+    CLOSE_GRACE_SECONDS = 0.5
+
 # Geodesic Route Memory：仅存本进程内存的成功 batch/script 轨迹（不落盘、不含正文，进程退出即消失）
 ROUTE_TRACES = deque(maxlen=route.TRACE_BUFFER_MAX)
 # P0 资源指标：当前正在执行的 open / pipeline 数量（仅事件循环线程更新，health 只读）
@@ -144,16 +166,263 @@ def _health_resources() -> dict:
         results = result_store.stats()
     except Exception:  # noqa: BLE001
         results = {}
+    mem = _memory_info()
     return {
         "rss_mb": _rss_mb(),
         "gc_objects": _gc_objects(),
         "sessions": len(names),
+        "max_sessions": MAX_SESSIONS,
         "pipeline_worker_sessions": sum(1 for n in names if str(n).startswith("geo_")),
         "open_in_progress": OPEN_IN_PROGRESS,
         "pipeline_runs_active": PIPELINE_RUNS_ACTIVE,
+        "memory": {**mem, "level": _memory_level(mem.get("used_pct")),
+                   "warn_pct": MEM_WARN_PCT, "reject_pct": MEM_REJECT_PCT, "evict_pct": MEM_EVICT_PCT},
+        "limits": {
+            "max_sessions": MAX_SESSIONS,
+            "mem_warn_pct": MEM_WARN_PCT,
+            "mem_reject_pct": MEM_REJECT_PCT,
+            "mem_evict_pct": MEM_EVICT_PCT,
+            "evict_max_per_open": EVICT_MAX_PER_OPEN,
+            "worker_chromium_mb": WORKER_CHROMIUM_MB,
+            "worker_camoufox_mb": WORKER_CAMOUFOX_MB,
+            "mem_reserve_mb": MEM_RESERVE_MB,
+            "close_grace_seconds": CLOSE_GRACE_SECONDS,
+        },
         "route_traces": traces,
         "results": results,
     }
+
+
+def _memory_info() -> dict:
+    """系统物理内存使用情况（用于多开准入与 pipeline worker 裁剪）；失败时 unavailable，不阻断主流程。"""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return {"total_mb": None, "available_mb": None, "used_pct": None, "source": "unavailable"}
+            total_mb = round(st.ullTotalPhys / 1048576.0, 1)
+            avail_mb = round(st.ullAvailPhys / 1048576.0, 1)
+            pct = round((1.0 - st.ullAvailPhys / max(1.0, float(st.ullTotalPhys))) * 100.0, 1)
+            return {"total_mb": total_mb, "available_mb": avail_mb, "used_pct": pct, "source": "windows"}
+        total_kb = avail_kb = None
+        fields = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                fields[k.strip()] = v.strip()
+        total_kb = int(str(fields.get("MemTotal", "0")).split()[0]) if fields.get("MemTotal") else 0
+        if fields.get("MemAvailable"):
+            avail_kb = int(fields["MemAvailable"].split()[0])
+        elif total_kb:
+            def _kb(name):
+                return int(str(fields.get(name, "0")).split()[0] or 0)
+            avail_kb = _kb("MemFree") + _kb("Buffers") + _kb("Cached")
+        if not total_kb or avail_kb is None:
+            return {"total_mb": None, "available_mb": None, "used_pct": None, "source": "unavailable"}
+        total_mb = round(total_kb / 1024.0, 1)
+        avail_mb = round(avail_kb / 1024.0, 1)
+        pct = round((1.0 - avail_kb / max(1.0, float(total_kb))) * 100.0, 1)
+        return {"total_mb": total_mb, "available_mb": avail_mb, "used_pct": pct, "source": "linux"}
+    except Exception:  # noqa: BLE001
+        return {"total_mb": None, "available_mb": None, "used_pct": None, "source": "unavailable"}
+
+
+def _memory_level(pct) -> str:
+    if pct is None:
+        return "unknown"
+    try:
+        p = float(pct)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    if MEM_EVICT_PCT > 0 and p >= MEM_EVICT_PCT:
+        return "evict"
+    if MEM_REJECT_PCT > 0 and p >= MEM_REJECT_PCT:
+        return "reject"
+    if MEM_WARN_PCT > 0 and p >= MEM_WARN_PCT:
+        return "warn"
+    return "normal"
+
+
+class _ProfileBusy(Exception):
+    """同一 profile 已有动作在执行（非阻塞会话锁）。"""
+
+
+class _NonBlockingSessionGuard:
+    """动作入口专用：拿不到会话锁立即 PROFILE_BUSY，不排队等待。"""
+
+    def __init__(self, s):
+        self.s = s
+        self.acquired = False
+        self._legacy_entered = False
+
+    async def __aenter__(self):
+        lock = self.s.lock
+        locked_fn = getattr(lock, "locked", None)
+        acquire_fn = getattr(lock, "acquire", None)
+        if callable(locked_fn) and callable(acquire_fn):
+            if locked_fn():
+                raise _ProfileBusy()
+            await acquire_fn()
+            self.acquired = True
+        else:
+            # 兼容仅实现 async with 的轻量锁/测试假锁
+            await lock.__aenter__()
+            self._legacy_entered = True
+        return self.s
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self.acquired:
+            self.acquired = False
+            self.s.lock.release()
+            return False
+        if self._legacy_entered:
+            self._legacy_entered = False
+            return await self.s.lock.__aexit__(exc_type, exc, tb)
+        return False
+
+
+def _nonblocking_session_guard(s):
+    return _NonBlockingSessionGuard(s)
+
+
+async def _evict_lru_sessions(max_count: int = 3, exclude=()) -> list[str]:
+    """按 last_used 最旧优先淘汰空闲会话（跳过正持有动作锁的会话）；返回被淘汰 profile 名。"""
+    excluded = set(exclude or ())
+    evicted: list[str] = []
+    candidates = []
+    for name, s in list(SESSIONS.items()):
+        if name in excluded:
+            continue
+        candidates.append((getattr(s, "last_used", 0) or 0, name, s))
+    candidates.sort(key=lambda item: item[0])
+    for _, name, s in candidates:
+        if len(evicted) >= max(0, int(max_count)):
+            break
+        lock = getattr(s, "lock", None)
+        if lock is not None and lock.locked():
+            continue
+        try:
+            if lock is not None:
+                async with lock:
+                    if SESSIONS.get(name) is not s:
+                        continue
+                    SESSIONS.pop(name, None)
+                    await _close_evicted(name, s)
+                    evicted.append(name)
+            else:
+                if SESSIONS.get(name) is not s:
+                    continue
+                SESSIONS.pop(name, None)
+                await _close_evicted(name, s)
+                evicted.append(name)
+        except Exception as e:  # noqa: BLE001
+            _warn_swallow(f"evict session {name}", e)
+    return evicted
+
+
+async def _close_evicted(name: str, s) -> None:
+    try:
+        journal.record_session_end(s, "memory_pressure")
+    except Exception:  # noqa: BLE001
+        pass
+    warnings = await _close_session_safe(s)
+    if warnings:
+        _warn_swallow(f"memory eviction close warnings {name}: {warnings}")
+    if ephemeral.is_ephemeral(name):
+        _cleanup_ephemeral(name)
+    print(f"[evict] lru session closed (memory_pressure): {name}", flush=True)
+
+
+async def _admission_check(profile: str) -> tuple[dict | None, list[str]]:
+    """新开浏览器前的准入：会话上限 + 系统内存压力（高压力先 LRU 淘汰，仍高则拒绝）。"""
+    warnings: list[str] = []
+    if MAX_SESSIONS > 0 and profile not in SESSIONS and len(SESSIONS) >= MAX_SESSIONS:
+        return {
+            "ok": False, "code": "SESSION_LIMIT", "profile": profile,
+            "sessions": len(SESSIONS), "max_sessions": MAX_SESSIONS,
+            "error": f"已打开会话数达到上限 {MAX_SESSIONS}（当前 {len(SESSIONS)}），拒绝新开 profile '{profile}'",
+            "retryable": False,
+            "hint": (f"先关闭不用的会话（bk close -p <profile>），可把 bk status 查看已打开列表；"
+                     "或调高环境变量 BK_MAX_SESSIONS（0=不限制）后重启 daemon。"),
+        }, warnings
+    info = _memory_info()
+    pct = info.get("used_pct")
+    evicted: list[str] = []
+    if pct is not None and MEM_EVICT_PCT > 0 and pct >= MEM_EVICT_PCT and EVICT_MAX_PER_OPEN > 0:
+        evicted = await _evict_lru_sessions(max_count=EVICT_MAX_PER_OPEN, exclude=(profile,))
+        if evicted:
+            warnings.append(f"memory_pressure_evicted={','.join(evicted)}")
+            info = _memory_info()
+            pct = info.get("used_pct")
+    if pct is not None and MEM_REJECT_PCT > 0 and pct >= MEM_REJECT_PCT:
+        detail = {
+            "ok": False, "code": "MEMORY_PRESSURE", "profile": profile,
+            "memory": {**info, "level": _memory_level(pct),
+                       "warn_pct": MEM_WARN_PCT, "reject_pct": MEM_REJECT_PCT, "evict_pct": MEM_EVICT_PCT},
+            "evicted": evicted or None,
+            "error": f"系统内存使用率 {pct}% 达到拒绝阈值 {MEM_REJECT_PCT}%，拒绝新开浏览器",
+            "retryable": True,
+            "hint": (f"先关闭空闲会话或释放系统内存后重试；可调高 BK_MEM_REJECT_PCT（当前 {MEM_REJECT_PCT}，0=关闭）"
+                     "或降低 BK_MEM_EVICT_PCT 让压力更早触发淘汰（需重启 daemon）。"),
+        }
+        return detail, warnings
+    if pct is not None and MEM_WARN_PCT > 0 and pct >= MEM_WARN_PCT:
+        warnings.append(f"system memory {pct}% >= warn {MEM_WARN_PCT}%")
+    return None, warnings
+
+
+def _worker_budget(norm: dict) -> tuple[int, dict]:
+    """按 CPU 与可用内存裁剪 pipeline worker 数（至少 1；MAX_WORKERS/任务数仍为硬上限）。"""
+    jobs_n = len(norm.get("jobs") or []) or 1
+    validated = max(1, int(norm.get("workers") or 1))
+    requested = max(validated, int(norm.get("workers_requested") or validated))
+    engine = str(norm.get("engine") or "camoufox").strip().lower()
+    per_worker = WORKER_CHROMIUM_MB if engine == "chromium" else WORKER_CAMOUFOX_MB
+    cpu = max(1, int(os.cpu_count() or 1))
+    cpu_slots = cpu
+    mem = _memory_info()
+    avail = mem.get("available_mb")
+    memory_slots = None
+    if avail is not None:
+        try:
+            memory_slots = max(1, int(max(0.0, float(avail) - MEM_RESERVE_MB) // per_worker))
+        except Exception:  # noqa: BLE001
+            memory_slots = None
+    limits = [validated, jobs_n, pipeline.MAX_WORKERS, cpu_slots]
+    if memory_slots is not None:
+        limits.append(memory_slots)
+    effective = max(1, min(limits))
+    budget = {
+        "requested": requested,
+        "validated_workers": validated,
+        "effective": effective,
+        "trimmed": effective < validated,
+        "engine": engine,
+        "per_worker_mb": per_worker,
+        "reserve_mb": MEM_RESERVE_MB,
+        "available_mb": avail,
+        "system_used_pct": mem.get("used_pct"),
+        "cpu_count": cpu,
+        "cpu_slots": cpu_slots,
+        "memory_slots": memory_slots,
+        "jobs": len(norm.get("jobs") or []),
+    }
+    return effective, budget
 
 
 def _kill_session_children(s) -> dict:
@@ -178,10 +447,12 @@ async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
         tmo = 8.0
     tmo = max(0.2, tmo)
     out: list[str] = []
+    timed_out = False
     task = asyncio.create_task(s.close())
     try:
         done, pending = await asyncio.wait({task}, timeout=tmo)
         if pending:
+            timed_out = True
             task.cancel()
             try:
                 await asyncio.wait({task}, timeout=1.0)
@@ -199,6 +470,22 @@ async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
     except asyncio.CancelledError:
         task.cancel()
         raise
+    # 正常关闭后给浏览器进程短暂退出窗口，减少对刚退出进程的误杀；超时则立即清理
+    if not timed_out and CLOSE_GRACE_SECONDS > 0:
+        pids = [p for p in (getattr(s, "_child_pids", []) or []) if isinstance(p, int)]
+        if pids:
+            deadline = time.time() + CLOSE_GRACE_SECONDS
+            while time.time() < deadline:
+                alive_now = []
+                for pid in pids:
+                    try:
+                        if proctree.pid_alive(pid):
+                            alive_now.append(pid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if not alive_now:
+                    break
+                await asyncio.sleep(0.05)
     killed = _kill_session_children(s)
     k_n = len(killed.get("killed") or [])
     f_n = len(killed.get("failed") or [])
@@ -509,6 +796,12 @@ async def _handle_open_inner(payload):
                 except Exception:
                     pass
             return {"ok": True, "already_open": True, "run_id": _run_id(s), **s.info(), **snap}
+        # P1 准入：全局会话上限 + 系统内存压力（高压力先淘汰最旧空闲会话，仍高压则拒绝新开）
+        admission_err, admission_warnings = await _admission_check(profile)
+        if admission_err is not None:
+            if ephemeral_created:
+                _cleanup_ephemeral(profile)
+            return enrich_failure(admission_err)
         try:
             before_children = proctree.descendant_pids()
         except Exception:  # noqa: BLE001
@@ -581,6 +874,12 @@ async def _handle_open_inner(payload):
         except Exception:
             pass
         out = {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
+        if admission_warnings:
+            out["memory_warning"] = {
+                "level": "warn", "messages": admission_warnings,
+                "memory": {**_memory_info(), "level": _memory_level(_memory_info().get("used_pct")),
+                           "warn_pct": MEM_WARN_PCT, "reject_pct": MEM_REJECT_PCT, "evict_pct": MEM_EVICT_PCT},
+            }
         if profile_created:
             out["profile_created"] = True
             if ephemeral.is_ephemeral(profile):
@@ -1064,7 +1363,7 @@ async def _handle_action_inner(payload):
         # 在拿 s.lock 之前走 handle_close（其内部会拿 CTRL_LOCK → s.lock，避免锁顺序反转）
         payload["profile"] = profile
         return await handle_close(payload)
-    async with s.lock:
+    async with _nonblocking_session_guard(s):
         if SESSIONS.get(profile) is not s:
             return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
                     "error": "会话已被关闭或替换，请重新 open / browser_open 后再操作"})
@@ -1230,6 +1529,17 @@ async def handle_action(payload):
                     pass
             res = _fire_plugin_hooks(res, "after_action", profile, t0, action=action)
         return res
+    except _ProfileBusy:
+        res = enrich_failure({
+            "ok": False, "code": "PROFILE_BUSY", "profile": profile, "action": action,
+            "retryable": True,
+            "error": f"profile '{profile}' 正在执行其他动作，本次 {action} 未执行",
+            "hint": ("同一 profile 的动作串行执行；请等待当前动作完成（bk status 可看是否仍有动作）后重试，"
+                     "不要并发向同一 profile 发送动作。"),
+            "next_action": {"action": "status", "params": {"profile": profile},
+                            "why": "确认该 profile 是否仍有动作在执行，稍后重试"},
+        })
+        return res
     except Exception as e:  # noqa: BLE001
         err = e
         out = exception_guidance(e, context="/action")
@@ -1291,7 +1601,7 @@ async def _handle_v1_inner(kind, payload):
                 "code": "NOT_OPEN",
                 "error": {"code": "NOT_OPEN", "message": f"profile '{profile}' 未打开，请先 open"},
                 "sessions": list(SESSIONS.keys())}
-    async with s.lock:
+    async with _nonblocking_session_guard(s):
         if not _alive(s):
             SESSIONS.pop(profile, None)
             await _close_session_safe(s)
@@ -1345,6 +1655,13 @@ async def handle_v1(kind, payload):
                 res = attach_next_command(res, profile)
             except Exception:
                 pass
+        return res
+    except _ProfileBusy:
+        res = {"schema_version": "agent-browser/v1", "status": "busy", "ok": False,
+               "code": "PROFILE_BUSY",
+               "error": {"code": "PROFILE_BUSY",
+                         "message": f"profile '{profile}' 正在执行其他动作，本次 /v1/{kind} 未执行，请稍后重试"},
+               "retryable": True}
         return res
     finally:
         dur = (time.time() - t0) * 1000
@@ -1691,11 +2008,15 @@ async def handle_pipeline(payload):
             }
             return res
         norm = ev["spec"]
+        # P1：按本机 CPU/可用内存动态裁剪 worker 数，避免多开浏览器把系统内存打满
+        effective_workers, workers_budget = _worker_budget(norm)
         if dry_run:
             res = dict(ev["plan"])
             res["dry_run"] = True
             res["ok"] = True
+            res["workers_budget"] = workers_budget
             return res
+        norm["workers"] = effective_workers
 
         run_id = secrets.token_hex(4)
         PIPELINE_RUNS_ACTIVE += 1
@@ -1730,6 +2051,10 @@ async def handle_pipeline(payload):
         )
         res["engine"] = norm.get("engine")
         res["headless"] = norm.get("headless")
+        if isinstance(res, dict):
+            res["workers_budget"] = workers_budget
+            res["workers_requested"] = int(norm.get("workers_requested") or workers_budget.get("requested") or effective_workers)
+            res["workers_trimmed"] = bool(workers_budget.get("trimmed"))
         return res
     finally:
         if pipeline_active_inc:
