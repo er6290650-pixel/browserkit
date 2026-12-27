@@ -10,7 +10,7 @@
 
 [⬇ Windows 绿色版 v1.27.1](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
 
-> 🤖 **第一次进入本仓库的 Agent：请先完整阅读根目录 [`AGENTS.md`](AGENTS.md) —— Geodesic 一次拆封流程**（项目全景、阅读路线、工具拆封、开发与验收护栏）。
+> 🤖 **第一次进入本仓库的 Agent：请先完整阅读根目录 [`AGENTS.md`](AGENTS.md) —— Geodesic 项目门面与一次拆封流程**（项目实力、阅读路线、工具拆封、开发与验收护栏）。
 
 ![Geodesic demo](docs/media/demo.gif)
 

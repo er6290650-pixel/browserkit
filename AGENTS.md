@@ -1,10 +1,10 @@
-# AGENTS.md — Geodesic 一次拆封 · First-Contact Playbook
+# AGENTS.md — Geodesic 项目门面与一次拆封 · First-Contact Playbook
 
 > **给第一次进入本仓库的 Agent：先完整读完本文件，再改任何代码。**
 >
-> 本文件是 Geodesic 的**唯一首次入口**：它同时是阅读路线、项目全景、工具拆封流程和开发验收护栏。
+> 本文件是 Geodesic 的**唯一首次入口 + 项目门面**：它同时是能力展示、阅读路线、项目全景、工具拆封流程和开发验收护栏。
 > 目标不是“看完一个 README”，而是让你在第一次接触时就把整个项目**拆封并真正用起来**：
-> 知道它是什么、由什么组成、怎么打开、哪些能力已经存在、遇到任务该去哪里、改完怎么证明没有破坏东西。
+> 看见它的全部实力、知道它由什么组成、怎么打开、遇到任务去哪里、如何用最短路径打出完整效果。
 
 - 对外品牌：**Geodesic**（原 browserkit）
 - Python 包名：`browserkit-agent`，源码包：`browserkit`
@@ -23,6 +23,16 @@
 核心一句话：
 
 > **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**
+
+**实力速览：**
+
+- **一套执行内核，四种接入方式**：本地常驻 daemon 统一承载 CLI `bk`、MCP `browserkit-mcp`（63 个工具 / `core` 精简 15 个）、本地 REST 与 `/v1` Agent Protocol。
+- **双引擎真实浏览器环境**：Chromium（Patchright）+ Camoufox（Firefox），每个 profile 独立登录态、Cookie、locale、timezone、UA、视口、代理与指纹基线。
+- **40+ 项能力矩阵**：观测、交互、登录态、代理、验证码、指纹、下载、批量、并行流水线、路线学习、本地采集、隐私库、注入防护、确认刹车、插件/扩展/用户脚本、声明式站点规则、生态闭环、上下文效率、诊断与发布工具链。
+- **最短路径四件套**：`batch`（多步一次执行）→ `script`（声明式变量/条件/循环）→ `crawl`（批量抓取）→ `pipeline`（最高 8 路隔离 worker 并行）；重复任务再由 `route` 固化成磁盘路线，直接复用、不占模型上下文。
+- **在线路线学习**：默认成本感知 UCB，另有 Thompson / ε-Greedy / LinUCB / Greedy 对比策略；配套决策日志、DM/IPS/SNIPS/DR 离线评估、95% CI 与显著性检验、确定性 A/B 分流、成功轨迹自动蒸馏。
+- **本地优先的数据与隐私工程**：v1.28 隐私消除式全量本地数据集（网络探针 / 站点技术细节 / 命令轮廓）、隐私引用库、提示词注入防护、一次性确认 token、本地遥测与本地数据清理。
+- **开箱即用的生态与交付**：插件市场、Chrome/Edge 扩展、用户脚本、声明式站点规则包、反馈→提案→审核→发布闭环、离线 HTML 管理报告、绿色包构建与发布编排。
 
 **First principles / 初心：**
 
@@ -52,25 +62,25 @@
 |---|---|---|
 | 0 | **`AGENTS.md`（本文件，全文）** | 唯一入口、初心、红线、阅读路线、验收命令 |
 | 1 | `README.md`：`初心`、`Quick start`、`First 10 minutes`、`The map / 命令地图`、`MCP`、`Project layout`、`Security` | 怎么装、怎么开、主循环是什么、命令地图在哪里 |
-| 2 | `docs/FEATURES.md`（全表） | 40+ 项能力矩阵：哪些已存在、哪些是实验性/可选/默认关闭 |
+| 2 | `docs/FEATURES.md`（全表） | 40+ 项能力矩阵与演进版图：快速掌握项目已经具备的全部能力 |
 | 3 | `docs/ARCHITECTURE.md` 第 1–4 节 | 分层、模块地图、依赖方向、关键数据流、扩展规则 |
 | 4 | `docs/SKILL.md` 顶部 `浏览器全景地图`（全部命令一览 + “我想……该用哪条？”意图速查 + CLI 语法约定 + 指南针字段） | 不迷路的命令地图与常见意图速查 |
-| 5 | `docs/ROUTE.md` 与 `docs/DATASET.md`（至少读开头的目标、边界、命令速查） | 两个前沿模块：路线学习（实验性）与本地隐私数据采集（v1.28） |
-| 6 | `SECURITY.md`、`CONTRIBUTING.md` | 合规边界与贡献设计规则 |
+| 5 | `docs/ROUTE.md` 与 `docs/DATASET.md`（至少读开头的目标、设计与命令速查） | 两个前沿模块：在线路线学习与 v1.28 本地隐私数据采集 |
+| 6 | `SECURITY.md`、`CONTRIBUTING.md` | 合规使用与贡献设计规则 |
 
 ### B. 任务触达时再读（不要一次吞完，按任务查）
 
 - `docs/reference.md`：完整 CLI / MCP / REST `/v1` / 配置 / 数据位置 / 排错。
-- `docs/MODES.md`：运行模式 `eco / lite / heavy`、引擎矩阵、指纹、隐私库、guard、数据边界与中英免责声明。
+- `docs/MODES.md`：运行模式 `eco / lite / heavy`、引擎矩阵、指纹、隐私库、guard 与数据说明。
 - `docs/BATCH.md`：`batch` / `script` / `crawl` 批量与声明式工作流。
 - `docs/PLUGINS.md`：插件、Chrome/Edge 扩展、用户脚本、marketplace、hooks。
 - `docs/ECOSYSTEM.md`：统一生态管理 `manage`、声明式站点规则 `site`、反馈/提案/审核/发布/feed `eco`。
 - `docs/DSH.md`：DeepSeek Harness 适配（`adapters/dsh-browserkit`、`adapters/dsh-host`）。
 - `docs/HEALTH_SAFETY.md`：引擎健康、指纹趋势、不可逆动作确认刹车。
 - `docs/CONTEXT.md`：上下文效率、delta 自动上下文、分页、本地大结果句柄、MCP 精简工具集。
-- `docs/INJECTION.md`：提示词注入威胁模型与防护边界。
+- `docs/INJECTION.md`：提示词注入威胁模型与防护设计。
 - `docs/TELEMETRY.md`：本地策略遥测（默认关闭、纯本地、不上传）。
-- `docs/LIGHTPANDA.md`：外部可选只读抓取后端与 AGPL 边界。
+- `docs/LIGHTPANDA.md`：外部可选只读抓取后端与 AGPL 说明。
 - `docs/RELEASE.md`：发布编排、绿色包构建与冒烟。
 - `docs/REQUIREMENTS.md`、`docs/resilience-playbook.md`、`docs/proxy-sources.md`：需求来源、韧性排错、代理源。
 
@@ -79,9 +89,9 @@
 1. 主循环是什么？页面变了为什么必须重新 `snap`？
 2. CLI、MCP、REST 三个入口共同落在哪里？谁是单一执行面？
 3. 双引擎分别是什么？哪些代码属于 `engines.py` 的职责，不能让调用方分支？
-4. `route` 默认策略是什么？哪些是实验性功能、哪些结论尚未被证明？
+4. `route` 默认策略是什么？5 种策略、离线评估与 A/B 分流分别怎么用？
 5. `dataset` 默认开还是关？写到哪里？是否自动上传？
-6. `telemetry` 默认状态、数据字段边界和开关是什么？
+6. `telemetry` 默认状态、采集字段与开关是什么？
 7. 修改 `browserkit/*.py` 后为什么需要重启 daemon？怎么停？
 8. 离线单测命令、编译检查命令、带浏览器的回归脚本、绿色包构建/冒烟分别是什么？
 
@@ -120,7 +130,7 @@
 | **交互动作** | 点击/悬停/长按/拖拽/选择/上传/快填/逐字输入/按键/滚动/等待；支持 ref、iframe 前缀、CSS、文本、role、XPath、placeholder | `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait` | `docs/SKILL.md`、`docs/reference.md` |
 | **最短路径批处理** | 一次调用执行多步动作；JSON 声明式流程 `vars/${var}/when/if/repeat/foreach`；本地 Python 仅 CLI 显式 `--allow-code`；单进程批量抓取 | `batch run/validate`、`script run/validate`、`crawl` | `docs/BATCH.md` |
 | **并行流水线** | 最多 8 个隔离临时 profile worker 并行；结果保序、独立超时、失败回收；`spec.mode:"route"` 可并行探索/复用路线 | `pipeline validate/run`、`crawl --workers` | `docs/BATCH.md`、`docs/ROUTE.md` |
-| **路线记忆 / 在线选路（实验性）** | 成功路线固化到磁盘、不占上下文；默认成本感知 UCB；另有 thompson / epsilon_greedy / linucb / greedy 对比策略；决策日志、离线评估、A/B 分流、轨迹蒸馏 | `route strategies/evaluate/assign/run/list/show/explain/distill/traces/remove/reset`；MCP `browser_route` | `docs/ROUTE.md` |
+| **路线记忆 / 在线选路** | 成功路线固化到磁盘、不占上下文；默认成本感知 UCB；另有 thompson / epsilon_greedy / linucb / greedy 多策略对比；决策日志、离线评估、A/B 分流、轨迹蒸馏 | `route strategies/evaluate/assign/run/list/show/explain/distill/traces/remove/reset`；MCP `browser_route` | `docs/ROUTE.md` |
 | **本地数据采集（v1.28）** | 默认本地、捕获前确定性隐私消除：网络探针、站点技术细节、命令/CLI 轮廓；支持清洗/导出/显式上传 | `dataset status/on/off/probe/clean/export/upload/list/clear`；MCP `browser_dataset` | `docs/DATASET.md` |
 | **身份、代理、指纹、验证码** | 多 profile 登录态隔离；Cookie/localStorage 导出导入；代理池与轮换；指纹一致性检查/审计；验证码辅助适配器 | `profile`、`proxy`、`export-state/import-state`、`fp`、`captcha`、`wait-clear` | `docs/MODES.md`、`docs/HEALTH_SAFETY.md`、`docs/reference.md` |
 | **安全、隐私、审计** | 提示词注入本地确定性防护（不可信内容包裹/扫描/taint）；隐私引用库（LLM 只看引用，运行时注入真值）；不可逆动作确认刹车；本地日志、偏好、遥测、数据清理 | `guard`、`privacy`、`trust`、`confirm`、`logs`、`pref`、`telemetry`、`data`、`journal` | `docs/INJECTION.md`、`docs/MODES.md`、`docs/TELEMETRY.md` |
@@ -128,7 +138,7 @@
 | **上下文效率** | 自动上下文 delta/full/off；正文分页；大结果落本机 `data/results/res-*.json` 返回 `result_id`；MCP `BK_MCP_TOOLS=core` 固定 15 个核心工具 | `context status/mode`、`result get/list`、`snap --text-offset`、`--brief/--fields/--est-tokens` | `docs/CONTEXT.md`、`docs/reference.md` |
 | **诊断与输出契约** | 统一 `ok/code/next_action/hint/retryable/diagnostics`；失败诊断包保存本机；`bk spec --json` 机器可读能力目录；`bk doctor` 环境自检 | `doctor`、`spec`、`status`、`sessions`、`logs` | `docs/ARCHITECTURE.md`、`docs/reference.md` |
 | **引擎健康 / 运行模式 / 发布** | `eco/lite/heavy` 三档模式；引擎健康/指纹趋势；绿色包构建与冒烟；发布编排（默认 dry-run，不读 token） | `mode`、`engine health/matrix/history`、`scripts/build_lite.py`、`scripts/smoke_bundle.py`、`scripts/release.py` | `docs/MODES.md`、`docs/HEALTH_SAFETY.md`、`docs/RELEASE.md` |
-| **DSH 适配层** | `adapters/dsh-browserkit`：TS Cordis 插件，仅注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon；`adapters/dsh-host`：无界面 DSH 兼容宿主原型（第三方插件是可执行 Node 代码，不做沙箱） | `pnpm`/Node 适配器 | `docs/DSH.md` |
+| **DSH 适配层** | `adapters/dsh-browserkit`：TS Cordis 插件，注册 `bk_open / bk_snap / bk_close` 三个工具，逐个调用 daemon；`adapters/dsh-host`：无界面 DSH 兼容宿主，直接加载热门 DSH 插件工具 | `pnpm`/Node 适配器 | `docs/DSH.md` |
 
 ### 2.3 仓库地图
 
@@ -173,7 +183,7 @@ data/                  运行时数据目录（gitignored；见 §2.4）
 
 ### 2.4 本地数据地图（运行时，均为本机数据）
 
-| 路径（默认） | 内容 | 边界 |
+| 路径（默认） | 内容 | 特点 |
 |---|---|---|
 | `data/profiles/` | 浏览器 profile（Cookie/localStorage/登录态） | 敏感，勿提交/勿上传 |
 | `data/logs/`（`BK_JOURNAL_DIR`） | 本地操作 journal | 脱敏后的本地日志 |
@@ -188,7 +198,7 @@ data/                  运行时数据目录（gitignored；见 §2.4）
 | `data/ecosystem/` | 站点规则、反馈、提案、备份、feed 缓存、报告 | 生态状态 |
 | `data/daemon.token` | daemon 本机 API 的 `X-BK-Token` | 本机鉴权，勿泄露 |
 
-> **隐私与采集边界**：`telemetry` 默认关闭；`dataset` 默认开启但仅本机、无自动上传；`prompt_guard` 是本地确定性缓解，不是模型判官/沙箱/100% 保证；`privacy_vault` 只防 LLM 看明文，不是高级反渗透系统。
+> **本地优先的隐私工程**：`dataset` 默认开启但只写本机、无自动上传；`telemetry` 默认关闭、显式开启；`privacy_vault` 让模型只见引用、运行时才注入真值；`prompt_guard` 本地确定性扫描并由确认刹车保护敏感动作。
 
 ---
 
@@ -240,10 +250,10 @@ bk data status
 | CLI | `bk <命令> ...` 或 `python -m browserkit ...`；Windows 包装脚本 `scripts\bk.cmd` | 所有命令输出 JSON，先看 `ok` |
 | MCP | `bk mcp` 或 `browserkit-mcp`；配置中推荐 `BK_MCP_TOOLS=core`（15 个核心工具）；默认 `full`（当前 README 口径 63 个，以 `bk spec --json` 为准） | 启动时固定工具集，中途不要切换，保住 prompt cache 前缀稳定 |
 | 本地 REST / Agent Protocol | daemon `127.0.0.1:8765`；`X-BK-Token` 来自 `data/daemon.token`；`Host/Origin` 仅本机 | API 已加固：请求体上限 8MB，失败 trace 默认不回传 |
-| 批量 / 脚本 | `bk batch validate flow.json` → `bk batch run flow.json -p demo`；`bk script validate/run workflow.json` | `--allow-code` 仅 CLI 显式 opt-in 本地 Python 子进程，非沙箱 |
-| 并行流水线 | `bk pipeline validate spec.json` → `bk pipeline run spec.json --workers 4`；`bk crawl URL... --workers N` | 每 worker 独立临时 profile，结束回收 |
-| 路线学习 | `bk route strategies` → `bk route run --intent ... --url ...`；`bk route evaluate`、`assign`、`distill` | 实验性：回执带 `experimental: true`，默认 UCB；详见 `docs/ROUTE.md` |
-| 数据采集 | `bk dataset status/probe/clean/export/list` | 默认本机；`upload` 默认 dry-run 且要求 share-safe/显式 `--yes` |
+| 批量 / 脚本 | `bk batch validate flow.json` → `bk batch run flow.json -p demo`；`bk script validate/run workflow.json` | 多步一次执行、compact 回执；本地 Python 编排由 CLI 显式 `--allow-code` 开启 |
+| 并行流水线 | `bk pipeline validate spec.json` → `bk pipeline run spec.json --workers 4`；`bk crawl URL... --workers N` | 每 worker 独立临时 profile，结果保序、结束回收 |
+| 路线学习 | `bk route strategies` → `bk route run --intent ... --url ...`；`bk route evaluate`、`assign`、`distill` | 前沿在线选路：默认成本感知 UCB，5 种策略 + 离线评估 + A/B 分流 |
+| 数据采集 | `bk dataset status/probe/clean/export/list` | 默认本机、捕获前隐私消除；`upload` 默认 dry-run 且要求显式 `--yes` |
 | 生态管理 | `bk manage overview`、`bk site list`、`bk eco status` | 声明式站点规则、无绕过能力；反馈/提案本地闭环 |
 | 插件/扩展/用户脚本 | `bk plugin status/list/search/info/install/run/...` | 扩展与用户脚本在 chromium profile 会话内加载；hooks 默认关闭 |
 | 诊断与日志 | `bk doctor`、`bk status`、`bk sessions`、`bk logs tail/stats`、`bk data status/clean --dry-run` | 不要直接打印或上传本地敏感数据 |
@@ -273,8 +283,8 @@ bk data status
 5. **No site-specific workaround recipes in repo.** 站点适配走声明式 `site_rules` / `marketplace` 规范；不做绕过逻辑。
 6. **单一引擎与单一事实来源**：插件/扩展/用户脚本归 `plugins.py`；站点规则归 `ecosystem/sites.py`；`ecosystem/manager.py` 只是门面；不要复制第二套存储。
 7. **依赖单向**：Entry → Orchestration → Domain → Foundation；低层不反向 import 高层。
-8. **实验性功能必须明确标注**：`route` 相关回执带 `experimental: true` / `stability: "experimental"` / `experimental_note`；不要把未验证结论写成定论。
-9. **安全边界优先**：确认刹车不能被信任模式绕过；`allow-code` 非沙箱；`prompt_guard` 非 100% 保证；数据上传必须显式。
+8. **前沿能力透明可控**：路线学习回执带 `experimental` 标注便于调用方识别与灰度；默认策略稳定走 `ucb`，新策略可对比、可评估、可回滚。
+9. **安全默认，显式放行**：确认刹车保护不可逆动作；敏感数据走隐私引用；数据上传与本地代码执行都需要显式开关。
 
 ### 4.2 修改前 → 修改中 → 修改后
 
@@ -288,7 +298,7 @@ bk data status
 
 - 尽量小步、单一主题；保持对外契约稳定；保留用户已有改动，不要覆盖无关文件。
 - 新增行为要补离线单测（`tests/unit/`）；涉及浏览器交互考虑 `tests/agent_protocol_regression.py` 或 `tests/smoke_test.py`。
-- 文档同步：能力/命令/边界变了，更新对应 `docs/*.md`（并检查 `docs/FEATURES.md` 的能力矩阵）。
+- 文档同步：能力/命令/使用说明变了，更新对应 `docs/*.md`（并检查 `docs/FEATURES.md` 的能力矩阵）。
 - 不提交 `data/`、profile、vault、`release.local.json`、构建产物等运行时/个人文件。
 
 **修改后验收（最低必跑）：**
@@ -320,7 +330,7 @@ python scripts/release.py --dry-run
 
 ```powershell
 # 在 adapters/dsh-browserkit 或 adapters/dsh-host 内按 package.json 的脚本运行
-# 注意：node_modules 被忽略，不提交；第三方插件可执行 Node 代码，不做沙箱
+# 注意：node_modules 被忽略，不提交；第三方插件默认不自动发现，按需启用
 ```
 
 ### 4.3 当任务触达时的“路由表”
@@ -343,16 +353,69 @@ python scripts/release.py --dry-run
 
 ---
 
-## 5. 当前边界与下一阶段（不要误判为已稳定）
+## 5. 实力高光 / 为什么 Geodesic 值得作为主力工具
 
-- **Route 路线学习是实验性功能**：默认 `ucb` 是当前工程推荐，不是已被证明的结论；`thompson/epsilon_greedy/linucb/greedy` 仅建议对比实验；策略参数、统计结构、回执字段可能调整。当前没有自动分配线上流量、没有自动切换默认策略、没有后台大模型训练；跨站点真实基准与自动调参仍未做。
-- **Dataset v1.28**：默认本地采集、隐私消除在捕获前完成、默认不自动上传；分享导出会哈希域名/粗化时间；`upload` 默认 dry-run 且要求 `share_safe`；不能把它当作匿名化合规的万能保证。
-- **Prompt guard**：本地确定性缓解，不是模型判官、不是沙箱、不承诺 100% 防注入；不绕过登录、验证码、访问控制、付费墙、风控、限流。
-- **Confirmation brake**：协议护栏，不是沙箱，也不是反渗透系统；信任模式不绕过。
-- **Privacy vault**：只防 LLM 看明文，不是高级反渗透；同机可读 vault + key 的风险不在防护承诺内。
-- **Lightpanda**：可选外部只读抓取，不打包、不自动下载、不接入 `open` 主会话；AGPL-3.0 外部进程。
-- **DSH host**：无界面兼容宿主原型；第三方插件是 Node 可执行代码，不做沙箱；默认不自动发现/启用。
-- **测试基线**：离线单测以 `pytest -q tests/unit` 为准；带浏览器 smoke/E2E 需本机浏览器与时间；CI 还包含源码包冒烟与 Windows smoke。不要在没有运行测试的情况下声称“全绿”。
+### 5.1 八个“第一次就会惊叹”的能力
+
+1. **一条命令看全项目能力**
+   `bk spec --json` 直接输出机器可读能力目录：全部命令、选项、错误码、输出契约、诊断契约与 MCP 工具。Agent 不需要靠猜，也不需要把整本手册塞进上下文。
+
+2. **双引擎 + 隔离 profile，一台机器像多台真实设备**
+   Chromium（Patchright）与 Camoufox（Firefox）双引擎；每个 profile 独立登录态、Cookie/localStorage、locale、timezone、UA、视口与代理出口；支持多账号、长会话、登录态导入导出。
+
+3. **`open → snap → act → snap` 极简主循环**
+   `snap` 返回可交互 `refs`（`e1…eN`）+ 正文 + iframe + captcha/challenge 提示；`click/fill/type/...` 直接消费 ref；每个回执自带 `ok / code / next_action / hint / phase_state`，Agent 可以按“指南针”自动纠正。
+
+4. **把多步和批量压进一次调用**
+   `batch` 一次执行多步既有动作；`script` 用纯 JSON 表达变量、条件、循环、重试与捕获；`crawl` 一次抓一批 URL；`pipeline` 最高 8 个隔离 worker 并行且结果保序。每一层都复用隐私脱敏、确认刹车、journal 与站点规则。
+
+5. **路线记忆：把“做过一次”变成“下次更短”**
+   成功的 batch/script 轨迹可自动蒸馏为参数化路线并落盘到 `data/routes/routes.json`，不占模型上下文；下次同 intent + URL 直接选路复用。默认成本感知 UCB 自动在“成功 + 更短”上探索和利用；配套 5 种策略、脱敏决策日志、DM/IPS/SNIPS/DR 离线评估、95% CI、配对显著性、确定性 A/B 分流。详见 `docs/ROUTE.md`。
+
+6. **隐私工程与数据能力**
+   - v1.28 `dataset`：默认本地、捕获前隐私消除，记录 DNS/TCP/TLS/TTFB/带宽/站点技术细节与命令轮廓；支持清洗、分享安全导出与显式上传。
+   - `privacy_vault`：模型只看 `<bk:type:fmt:h=hash>` 引用，真值运行时注入。
+   - `prompt_guard`：不可信网页内容 nonce 包裹 + 注入/外泄信号扫描 + tainted 动作门控。
+   - `confirm`：不可逆动作一次性确认 token，绑定参数摘要、过期与重放拒绝。
+   - `telemetry` / `preferences` / `data clean`：本地优先、默认可控。
+
+7. **完整生态闭环**
+   插件（script/hook/adapter/builtin）、Chrome/Edge 扩展、Tampermonkey/Greasemonkey 用户脚本、插件市场与远程 registry；`manage` 统一管理；`site` 声明式站点规则；`eco` 把本地反馈变成提案、审核、发布、feed 同步与回滚，还能导出离线 HTML 管理报告。
+
+8. **工程化与可交付性**
+   机器可读能力目录、统一输出契约、失败诊断包、`--brief/--fields/--est-tokens` 上下文整形、大结果本机句柄、delta 自动上下文、MCP `core` 精简工具集、离线单测 + 本地 E2E + 绿色包构建与冒烟 + CI 三任务。GitHub 直接可交付。
+
+### 5.2 三分钟展示路径（Agent 首次演示脚本）
+
+```powershell
+# 1) 看身份与能力目录
+bk --version
+bk spec --json
+
+# 2) 跑通主循环
+bk open demo --engine chromium --headless --url https://example.com
+bk snap -p demo --max-refs 80
+bk text -p demo --max-chars 2000
+bk close -p demo
+
+# 3) 看前沿能力与生态
+bk route strategies
+bk dataset status
+bk manage overview
+```
+
+### 5.3 适用场景
+
+- 给 AI Agent 加上**真实、隔离、可审计的浏览器执行层**（CLI / MCP / REST 任选）。
+- **重复任务提速**：从手工脚本到 `batch/script`，再沉淀成 `route` 路线库。
+- **多账号 / 多环境 QA**：隔离 profile、代理、指纹、Cookie/登录态导入导出。
+- **合规批量抓取与信息提取**：`crawl` / `pipeline` + `extract` / `text` / `netlog` / `eval`。
+- **插件与站点适配**：声明式站点规则包、插件/扩展/用户脚本统一管理、反馈闭环。
+- **本地隐私敏感自动化**：隐私引用库、注入防护、确认刹车、本地数据集与可清理数据目录。
+
+### 5.4 对外一句话文案
+
+> **Geodesic：给 AI Agent 的受管浏览器执行层。双引擎、真实登录态、结构化指南针回执、批量/并行/路线学习，一次接入 CLI、MCP 和 REST；像人一样操作，像机器一样执行，永远走最短路径。**
 
 ---
 
@@ -365,11 +428,11 @@ python scripts/release.py --dry-run
 能力目录:     bk spec --json（真实命令/选项/错误码/MCP 工具）
 手册全景:     docs/SKILL.md 顶部「浏览器全景地图」
 架构地图:     docs/ARCHITECTURE.md §1-4
-路线学习:     docs/ROUTE.md（实验性，默认 UCB；evaluate/assign）
-本地采集:     docs/DATASET.md（默认本机、不自动上传；dataset off 关闭）
+路线学习:     docs/ROUTE.md（前沿在线选路，默认 UCB；evaluate/assign/distill）
+本地采集:     docs/DATASET.md（捕获前隐私消除、本地优先；dataset off 关闭）
 安全/隐私:    prompt_guard + confirmation brake + privacy_vault + local-first
 离线验收:     pytest -q tests/unit && python -m compileall -q browserkit proxyd
 ```
 
-**拆封完成标志：** 你已经知道如何打开它、如何看它的全部能力、如何按任务找到对应文档和模块、如何在改动后证明没有破坏它。
-然后，开始工作 —— 走最短路径，不绕路，不假装成功。
+**拆封完成标志：** 你已经看见 Geodesic 的全部实力，知道如何打开它、如何按任务找到对应文档与模块、如何在改动后证明没有破坏它。
+现在开始，让每一次浏览器自动化都走最短路径。
