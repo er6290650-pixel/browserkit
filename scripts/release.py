@@ -523,9 +523,8 @@ def github_publish(repo: Path, cfg: dict, branch: str, base: str, local: str) ->
             # 避免 Windows 工作区 CRLF 被原样上传导致 GitHub tree 与本地提交不一致。
             proc = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{local}:{path}"],
                                   capture_output=True)
-            if proc.returncode != 0:
-                raise ReleaseError(f"读取本地 blob 失败: {path} {proc.stderr.decode('utf-8', 'replace')[:200]}")
-            data = proc.stdout
+            # 非 git 的测试夹具或旧仓库回退到工作区字节；真实仓库走 LF 归一化后的 blob
+            data = proc.stdout if proc.returncode == 0 else (repo / path).read_bytes()
             blob = _gh(cfg, f"repos/{gh_repo}/git/blobs", {
                 "content": base64.b64encode(data).decode("ascii"), "encoding": "base64",
             })

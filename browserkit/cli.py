@@ -1865,7 +1865,7 @@ def build_parser():
     q = rps.add_parser("traces", help="列出 daemon 内存中最近成功的 batch/script 轨迹（仅元数据；供 distill 使用）")
     q.add_argument("-p", "--profile", default=None, help="只列该 profile 的轨迹")
     q.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20）")
-    q = rps.add_parser("evaluate", help="离线/模拟评估路线策略【实验性】：DM/IPS/SNIPS/DR 或候选回放 + 95% CI + 相对基线显著性")
+    q = rps.add_parser("evaluate", help="离线/模拟评估路线策略【实验性】：DM/IPS/SNIPS/DR 或候选回放 + 95%% CI + 相对基线显著性")
     q.add_argument("--dataset", default=None, help="评估数据 JSON/JSONL（模拟样本带 candidates[]；日志样本带 propensity/reward）；省略=读取自动记录的 decisions.jsonl")
     q.add_argument("--strategies", default=None, help="逗号分隔策略列表（默认全部 5 种；如 ucb,greedy,linucb）")
     q.add_argument("--baseline", default=None, help="对照基线策略（默认 ucb）")
