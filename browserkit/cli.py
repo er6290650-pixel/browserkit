@@ -605,6 +605,19 @@ def _cmd_route(args):
     from .url_guard import validate_navigation_url
     sub = getattr(args, "route_cmd", None) or "list"
     try:
+        if sub == "evaluate":
+            req = {"action": "evaluate", "dataset": getattr(args, "dataset", None),
+                   "baseline": getattr(args, "baseline", None),
+                   "bootstrap": getattr(args, "bootstrap", None),
+                   "seed": getattr(args, "seed", None)}
+            raw_strats = getattr(args, "strategies", None)
+            if raw_strats:
+                req["strategies"] = [x.strip() for x in str(raw_strats).split(",") if x.strip()]
+            return route.evaluate_routes(req)
+        if sub == "assign":
+            return route.assign_variant({"unit": getattr(args, "unit", None),
+                                         "variants": getattr(args, "variants", None),
+                                         "salt": getattr(args, "salt", None)})
         strategy = route.normalize_strategy(getattr(args, "strategy", None))
         seed = getattr(args, "seed", None)
         if sub == "traces":
@@ -731,7 +744,7 @@ def _cmd_route(args):
         if sub != "run":
             return route.mark_experimental({"ok": False, "code": "USAGE",
                                             "error": f"未知 route 子命令: {sub}",
-                                            "hint": "bk route strategies/list/show/explain/run/distill/traces/remove/reset"}, strategy)
+                                            "hint": "bk route strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset"}, strategy)
         intent = route.normalize_intent(args.intent)
         try:
             url = validate_navigation_url(str(args.url).strip(), allow_local_file=False)
@@ -904,6 +917,15 @@ def _cmd_route(args):
         out["learned"] = False
         out["stats_updated"] = not skip_stats
         out["path"] = route.store_path()
+        if not skip_stats:
+            info = route.log_run_decision(route.store_path(), intent=intent, url=url, route_id=rid,
+                                          strategy=strategy, verified=bool(verification["ok"]),
+                                          reward=out["reward"], cost=cost, selection=out["selection"],
+                                          route_id_forced=bool(getattr(args, "route_id", None)))
+            out["decision_logged"] = bool(info)
+            if info:
+                out["decision_log"] = {"path": info["path"], "propensity": info["propensity"],
+                                       "propensity_method": info["propensity_method"]}
         if not verification["ok"]:
             out["ok"] = False
             out["code"] = "ROUTE_VERIFY_FAILED" if res.get("ok") else (res.get("code") or "ROUTE_EXEC_FAILED")
@@ -1778,6 +1800,16 @@ def build_parser():
     q = rps.add_parser("traces", help="列出 daemon 内存中最近成功的 batch/script 轨迹（仅元数据；供 distill 使用）")
     q.add_argument("-p", "--profile", default=None, help="只列该 profile 的轨迹")
     q.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20）")
+    q = rps.add_parser("evaluate", help="离线/模拟评估路线策略【实验性】：DM/IPS/SNIPS/DR 或候选回放 + 95% CI + 相对基线显著性")
+    q.add_argument("--dataset", default=None, help="评估数据 JSON/JSONL（模拟样本带 candidates[]；日志样本带 propensity/reward）；省略=读取自动记录的 decisions.jsonl")
+    q.add_argument("--strategies", default=None, help="逗号分隔策略列表（默认全部 5 种；如 ucb,greedy,linucb）")
+    q.add_argument("--baseline", default=None, help="对照基线策略（默认 ucb）")
+    q.add_argument("--bootstrap", type=int, default=None, help="bootstrap 次数 0–2000（默认 500）")
+    q.add_argument("--seed", type=int, default=None, help="评估随机种子（默认 42）")
+    q = rps.add_parser("assign", help="在线 A/B 确定性分流【实验性】：按 unit 哈希稳定分配到策略")
+    q.add_argument("--unit", required=True, help="分流单元（如 host / 任务 id）")
+    q.add_argument("--variants", default="ucb,greedy", help="变体：ucb,greedy 或 ucb:50,greedy:50")
+    q.add_argument("--salt", default=None, help="分流盐值（默认 default）")
     q = rps.add_parser("distill", help="把最近一次成功轨迹自动参数化并独立重放校验，通过后固化为路线【实验性】")
     q.add_argument("--intent", required=True, help="要固化的任务意图（如 pricecrawl）")
     q.add_argument("--strategy", default=None, help="实验性策略（随蒸馏后的重放/统计回写透传）")

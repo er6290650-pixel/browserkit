@@ -684,8 +684,35 @@ def strategies_info() -> dict:
         "strategies": items,
         "learning_paths": copy.deepcopy(LEARNING_PATHS),
         "hint": ("当前最推荐 ucb（成本感知 UCB，稳定可解释）；其余为实验性对比策略。"
-                 "用 bk route explain/run --strategy <name> 切换，同一请求可加 --seed 复现随机策略。"),
+                 "用 bk route explain/run --strategy <name> 切换，同一请求可加 --seed 复现随机策略；"
+                 "用 bk route evaluate 做离线/模拟评估，用 bk route assign 做确定性在线 A/B 分流。"),
     }
+
+
+def evaluate_routes(req: dict | None = None, *, path: str | None = None) -> dict:
+    """实验性路线策略离线评估（DM/IPS/SNIPS/DR 或候选结果模拟回放 + CI/显著性）。"""
+    from . import route_eval
+    return route_eval.evaluate(req or {}, store_path=path)
+
+
+def assign_variant(req: dict | None = None) -> dict:
+    """实验性在线 A/B 确定性分流：按 unit 哈希稳定分配策略。"""
+    from . import route_eval
+    return route_eval.assign_variant(req or {})
+
+
+def log_run_decision(store_path: str | None, *, intent: str, url: str, route_id: str,
+                     strategy: str, verified: bool, reward: float, cost: dict | None,
+                     selection: dict | None = None, route_id_forced: bool = False) -> dict | None:
+    """route run 复用后记录决策日志（best-effort；日志失败不影响执行结果）。"""
+    try:
+        from . import route_eval
+        return route_eval.record_decision(
+            store_path=store_path, intent=intent, url=url, route_id=route_id,
+            strategy=strategy, verified=verified, reward=reward, cost=cost,
+            selection=selection, route_id_forced=route_id_forced)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def mark_experimental(out: Any, strategy: Any = None) -> Any:
@@ -1179,12 +1206,16 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
     if not isinstance(req, dict):
         raise RouteError("ROUTE_INVALID", "请求必须是 JSON 对象")
     action = str(req.get("action") or "list").strip().lower()
-    strategy = normalize_strategy(req.get("strategy"))
     seed = req.get("seed")
     p = path or store_path()
 
     if action == "strategies":
         return strategies_info()
+    if action == "evaluate":
+        return evaluate_routes(req, path=p)
+    if action == "assign":
+        return assign_variant(req)
+    strategy = normalize_strategy(req.get("strategy"))
 
     if action == "list":
         doc = load_store(p)
@@ -1264,7 +1295,7 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
 
     if action != "run":
         return mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}",
-                                  "hint": "strategies/list/show/explain/run/distill/traces/remove/reset"}, strategy)
+                                  "hint": "strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset"}, strategy)
 
     intent = normalize_intent(req.get("intent"))
     url = _validate_run_url(req.get("url"))
@@ -1437,6 +1468,15 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
     out["learned"] = False
     out["stats_updated"] = not skip_stats
     out["path"] = p
+    if not skip_stats:
+        info = log_run_decision(p, intent=intent, url=url, route_id=rid, strategy=strategy,
+                                verified=bool(verification["ok"]), reward=out["reward"],
+                                cost=cost, selection=out["selection"],
+                                route_id_forced=bool(req.get("route_id")))
+        out["decision_logged"] = bool(info)
+        if info:
+            out["decision_log"] = {"path": info["path"], "propensity": info["propensity"],
+                                   "propensity_method": info["propensity_method"]}
     if not verification["ok"]:
         out["ok"] = False
         out["code"] = "ROUTE_VERIFY_FAILED" if res.get("ok") else (res.get("code") or "ROUTE_EXEC_FAILED")

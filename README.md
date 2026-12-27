@@ -27,8 +27,8 @@
 - **机器的内核，稳定的执行力** — 常驻本地 daemon 管理会话，CLI / MCP / 本地 REST 共用同一套浏览器能力；动作、结果、错误全部结构化，适合接入 Agent、脚本与流水线，而不是靠人盯着截图点鼠标。  
   *Machine-grade core: a persistent local daemon, structured JSON receipts and one execution surface across CLI, MCP and local REST.*
 
-- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用；**`bk route`（实验性）把每一次成功交互炼成磁盘上的参数化路线，默认用成本感知 UCB 在线选出「成功且更短」的那条路，另提供 thompson / epsilon_greedy / linucb / greedy 实验性对比策略**，重复任务不再把 Skill 塞满上下文；`bk crawl --workers 2..8` 复用隔离 worker 并行流水线。
-  *Shortest path: observe once, act on a stable ref, collapse repeated steps into batch/crawl calls, and learn reusable routes on disk with cost-aware UCB by default plus experimental thompson / epsilon_greedy / linucb / greedy alternatives — no context-window stuffing; parallel workers for scale.*
+- **走最短路径，用最少交互** — `open → snap → act(ref)` 只做有目标的观测，配合增量上下文与文本分页减少往返；`bk batch` / `bk crawl` 把多步动作和批量抓取压进一次调用；**`bk route`（实验性）把每一次成功交互炼成磁盘上的参数化路线，默认用成本感知 UCB 在线选出「成功且更短」的那条路，另提供 thompson / epsilon_greedy / linucb / greedy 实验性对比策略，并配决策日志、`route evaluate` 离线/模拟评估（CI/显著性）与 `route assign` 确定性 A/B 分流**，重复任务不再把 Skill 塞满上下文；`bk crawl --workers 2..8` 复用隔离 worker 并行流水线。
+  *Shortest path: observe once, act on a stable ref, collapse repeated steps into batch/crawl calls, and learn reusable routes on disk with cost-aware UCB by default plus experimental thompson / epsilon_greedy / linucb / greedy alternatives, decision logs, offline evaluation (CI/significance) and deterministic A/B assignment — no context-window stuffing; parallel workers for scale.*
 
 - **不绕路，也不假装成功** — 回执尊重事实：失效 ref 返回 `STALE_HANDLE`，加载失败页返回 `PAGE_LOAD_ERROR`，错误附 `code / hint / next_action` 和本机诊断包，让 Agent 立即修正，而不是在无效循环里打转。  
   *No detours, no false greens: explicit error codes, actionable next steps and local diagnostics instead of silent retries.*
@@ -138,6 +138,12 @@ bk route strategies
 # 实验性：切换策略 + seed 复现随机策略（其余策略仅建议对比实验）
 bk route run --intent pricecrawl --url https://shop.example/p/2 --strategy thompson --seed 7
 
+# 实验性：离线/模拟评估策略（DM/IPS/SNIPS/DR 或候选回放 + 95% CI + 配对显著性；默认读 decisions.jsonl）
+bk route evaluate --dataset sim.json --strategies ucb,greedy,thompson --bootstrap 500 --seed 42
+bk route evaluate --bootstrap 500
+# 实验性：按 unit+salt 哈希稳定分流，做在线 A/B
+bk route assign --unit shop.example --variants ucb:50,greedy:50 --salt pricecrawl-ab
+
 # 成功 batch/script 轨迹自动蒸馏 → 独立重放校验 → 固化（字面量输入/URL 转占位符，不落盘）
 bk route traces --profile work --limit 10
 bk route distill --intent pricecrawl --profile work --verify '{"text_contains":["价格"]}'
@@ -151,7 +157,8 @@ bk route show pricecrawl@shop.example
 - **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘；写临界区带进程内 + 跨进程文件锁。
 - **独立校验**：`verify` 支持 `require_ok / text_contains / text_regex / min_text_chars / url_contains / title_contains` 等；不盲信 `ok:true`。
 - **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；默认 UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版；其他策略（thompson / epsilon_greedy / linucb / greedy）为实验性对比路线，`bk route strategies` 查看详情。
-- **daemon / MCP**：`POST /route`、MCP `browser_route`（strategies/run/distill/traces/list/show/explain/remove/reset，支持 `strategy`/`seed` 并标注实验性）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
+- **科学评估（实验性）**：每次复用追加脱敏 `decisions.jsonl`（含 `propensity`/`verified`/`reward`）；`bk route evaluate` 支持候选回放模拟与日志离线评估（DM/IPS/SNIPS/DR），输出 95% CI、配对 bootstrap p 值、Bonferroni 与漂移提示；`bk route assign` 提供确定性 A/B 分流。**“UCB 最推荐”仍需真实数据检验，不是已证明结论。**
+- **daemon / MCP**：`POST /route`、MCP `browser_route`（strategies/evaluate/assign/run/distill/traces/list/show/explain/remove/reset，支持 `strategy`/`seed`/`strategies`/`baseline`/`bootstrap`/`unit`/`variants` 等并标注实验性）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
 - **路线并行（实验性）**：`/pipeline` 的 `mode:"route"` 用多个隔离临时 worker 并行探索（带 `steps+verify`）或复用已有路线（省略 `steps`）；可选 `strategy`/`seed`；回执含每 job `route/verification/reward`。
 - **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、蒸馏规则、边界见 [`docs/ROUTE.md`](docs/ROUTE.md)。
 
@@ -407,7 +414,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Lightpanda external fetch / 外部只读抓取 (v1.19)** `bk fetch <url> --engine lightpanda [--wait-until load|domcontentloaded|networkidle|done] [--wait-ms N] [--obey-robots]`；MCP `browser_fetch`；默认 `--engine http` 保持不变；不打包/不自动下载；`external_engines` 见 `bk engine health`
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
 - **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
-- **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
+- **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / evaluate / assign / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`/`--dataset`/`--strategies`/`--baseline`/`--bootstrap`/`--unit`/`--variants`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；决策日志 + 离线/模拟评估 + CI/显著性 + 确定性 A/B 分流；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
