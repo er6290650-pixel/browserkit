@@ -70,19 +70,11 @@
 
 ### B. 任务触达时再读（不要一次吞完，按任务查）
 
-- `docs/reference.md`：完整 CLI / MCP / REST `/v1` / 配置 / 数据位置 / 排错。
-- `docs/MODES.md`：运行模式 `eco / lite / heavy`、引擎矩阵、指纹、隐私库、guard 与数据说明。
-- `docs/BATCH.md`：`batch` / `script` / `crawl` 批量与声明式工作流。
-- `docs/PLUGINS.md`：插件、Chrome/Edge 扩展、用户脚本、marketplace、hooks。
-- `docs/ECOSYSTEM.md`：统一生态管理 `manage`、声明式站点规则 `site`、反馈/提案/审核/发布/feed `eco`。
-- `docs/DSH.md`：DeepSeek Harness 适配（`adapters/dsh-browserkit`、`adapters/dsh-host`）。
-- `docs/HEALTH_SAFETY.md`：引擎健康、指纹趋势、不可逆动作确认刹车。
-- `docs/CONTEXT.md`：上下文效率、delta 自动上下文、分页、本地大结果句柄、MCP 精简工具集。
-- `docs/INJECTION.md`：提示词注入威胁模型与防护设计。
-- `docs/TELEMETRY.md`：本地策略遥测（默认关闭、纯本地、不上传）。
-- `docs/LIGHTPANDA.md`：外部可选只读抓取后端与 AGPL 说明。
-- `docs/RELEASE.md`：发布编排、绿色包构建与冒烟。
-- `docs/REQUIREMENTS.md`、`docs/resilience-playbook.md`、`docs/proxy-sources.md`：需求来源、韧性排错、代理源。
+- **运行与接口**：`docs/reference.md`（CLI/MCP/REST/配置/排错）、`docs/MODES.md`（eco/lite/heavy、引擎矩阵、指纹、隐私库、guard）、`docs/HEALTH_SAFETY.md`（引擎健康、确认刹车）。
+- **批量与上下文**：`docs/BATCH.md`（batch/script/crawl）、`docs/CONTEXT.md`（delta 上下文、分页、大结果句柄、MCP 精简工具集）。
+- **生态与适配**：`docs/PLUGINS.md`、`docs/ECOSYSTEM.md`、`docs/DSH.md`、`docs/LIGHTPANDA.md`。
+- **安全与发布**：`docs/INJECTION.md`、`docs/TELEMETRY.md`、`docs/RELEASE.md`。
+- **其他**：`docs/REQUIREMENTS.md`、`docs/resilience-playbook.md`、`docs/proxy-sources.md`。
 
 ### C. 拆封后的自检问题（答得出来才算读懂）
 
@@ -143,42 +135,20 @@
 ### 2.3 仓库地图
 
 ```text
-browserkit/            核心 Python 包
-  cli.py               argparse 命令注册 + 分发（唯一 CLI 入口）
-  mcp_server.py        MCP JSON-RPC stdio 服务、工具 schema、call_tool
-  mcp_launcher.py      MCP 启动器
-  daemon.py            本地常驻 HTTP daemon、会话生命周期、/batch、/v1
-  session.py           浏览器会话抽象：导航/观测/动作/上下文/下载/网络/站点规则挂点
-  engines.py           双引擎启动与差异隔离（Camoufox / Patchright Chromium）
+browserkit/            核心 Python 包：cli.py / mcp_server.py / mcp_launcher.py / daemon.py / session.py / engines.py
   agent/               Agent 协议实现（contract、observe、act、candidates、captcha_auto）
-  batch.py             批量与声明式脚本执行引擎（纯 stdlib，步骤执行由注入器回调）
-  pipeline.py          并行流水线（隔离 worker、结果保序、内存预算）
-  route.py             路线库、匹配、策略选择（UCB 等）、轨迹蒸馏、决策日志
-  route_eval.py        离线/模拟评估、DM/IPS/SNIPS/DR、置信区间、A/B 分流
-  dataset.py           本地隐私消除数据采集（probe / command / cli）
-  journal.py           本地操作日志（JSONL）
-  preferences.py       本地非隐私偏好画像
-  telemetry.py         本地策略遥测（默认关闭、本地、白名单）
-  prompt_guard.py      提示词注入防护（不可信内容包裹、扫描、taint、确认门控）
-  privacy_vault.py     隐私引用库；vault_crypto.py 跨平台加密原语
-  safety.py            不可逆动作启发式 + 一次性确认 token
-  modes.py             运行模式 eco/lite/heavy
-  fingerprint.py / fp_audit.py / engine_health.py / hostinfo.py   指纹与环境健康
-  downloader.py / captcha.py / adaptive.py / axtree.py / humanize.py  基础能力
+  batch.py / pipeline.py / route.py / route_eval.py / dataset.py   最短路径、在线学习与数据层
+  journal.py / preferences.py / telemetry.py / safety.py / prompt_guard.py / privacy_vault.py / vault_crypto.py   本地安全与审计
+  modes.py / fingerprint.py / fp_audit.py / engine_health.py / hostinfo.py / downloader.py / captcha.py / adaptive.py / axtree.py   基础能力
   config.py / paths.py / result_store.py / output.py / diagnostics.py / data_clean.py / url_guard.py / ...
   ecosystem/           统一生态层：common / sites / feedback / manager / cli
-  *.json               包内配置/数据（package-data）
 proxyd/                内置代理池 daemon（sticky rotation，默认 :8766）
-plugins/               内置插件示例（action-audit hook）
-marketplace/           插件市场 index / schema / 投稿规范
-site_rules/            内置声明式站点规则包 / schema / 投稿规范
+plugins/ marketplace/ site_rules/   插件示例、插件市场、声明式站点规则包
 docs/                  项目手册（见 §1 阅读路线）+ media/
-tests/                 unit/ 离线单测；smoke_test.py、agent_protocol_regression.py（需浏览器）；site/ 本地 fixture
+tests/                 unit/ 离线单测；smoke_test.py、agent_protocol_regression.py；site/
 adapters/              dsh-browserkit / dsh-host（TypeScript/Node）
-scripts/               bk.cmd / bk.ps1 / bk.sh、browserkit-mcp.cmd、build_lite.py、release.py、smoke_bundle.py、install.sh
-tools/                 bootstrap_fpgen.py、fix_fpgen_model.py 等工具脚本
-config/                本地配置（勿提交运行时私密内容）
-data/                  运行时数据目录（gitignored；见 §2.4）
+scripts/               bk 启动包装、build_lite.py、release.py、smoke_bundle.py、install.sh
+tools/ config/ data/   工具脚本、本地配置、gitignored 运行时数据（见 §2.4）
 ```
 
 ### 2.4 本地数据地图（运行时，均为本机数据）
