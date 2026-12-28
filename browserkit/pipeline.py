@@ -784,29 +784,8 @@ def compact_results(out: dict) -> dict:
     return out
 
 
-async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
-              run_job: Callable[[int, str, dict], Awaitable[dict]],
-              close_worker: Callable[[int, str], Awaitable[Any]],
-              clock: Callable[[], float] | None = None) -> dict:
-    """在隔离 worker 上并发执行归一化后的 pipeline 规格。
-
-    依赖注入（由 daemon 提供真实实现，单测提供假实现）：
-    - ``open_worker(worker_index) -> {"ok": bool, "profile": str, ...}``
-    - ``run_job(worker_index, profile, job) -> batch 结果对象``
-    - ``close_worker(worker_index, profile) -> Any``（必须可重复调用/失败不阻断回收）
-    """
-    clock = clock or time.monotonic
-    t0 = clock()
-    jobs: list[dict] = list(norm["jobs"])
-    n = len(jobs)
-    n_workers = min(int(norm["workers"]), max(1, n))
-    max_seconds = float(norm["max_seconds"])
-    job_timeout = float(norm["job_timeout_seconds"])
-    on_error = norm["on_error"]
-    deadline = t0 + max_seconds
-    queue: deque[int] = deque(range(n))
-    results: list[dict | None] = [None] * n
-    reports: dict[int, dict] = {}
+async def _run_workers(jobs, n_workers, max_seconds, job_timeout, on_error, deadline, clock,
+                       queue, results, reports, open_worker, run_job, close_worker):
     stop_requested = False
     timed_out = False
 
@@ -832,15 +811,12 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
         report["closed"] = False
         try:
             while True:
-                if stop_requested or clock() >= deadline:
-                    break
-                if not queue:
+                if stop_requested or clock() >= deadline or not queue:
                     break
                 job_i = queue.popleft()
                 job = jobs[job_i]
                 jt0 = clock()
-                remaining = max(0.001, deadline - jt0)
-                timeout = min(job_timeout, remaining)
+                timeout = min(job_timeout, max(0.001, deadline - jt0))
                 try:
                     res = await asyncio.wait_for(run_job(idx, profile, job), timeout=timeout)
                 except asyncio.TimeoutError:
@@ -851,8 +827,7 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
                 except Exception as e:  # noqa: BLE001
                     res = {"ok": False, "code": "JOB_FAILED", "status": "failed",
                            "error": f"{type(e).__name__}: {e}"[:300]}
-                dur_ms = max(0.0, (clock() - jt0) * 1000.0)
-                entry = _job_entry(job, idx, res, dur_ms)
+                entry = _job_entry(job, idx, res, max(0.0, (clock() - jt0) * 1000.0))
                 results[job_i] = entry
                 report["jobs"] = int(report.get("jobs") or 0) + 1
                 if not entry["ok"] and on_error == "stop":
@@ -866,26 +841,21 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
                 raise
             except Exception as e:  # noqa: BLE001
                 report["close_error"] = f"{type(e).__name__}: {e}"[:200]
-
-    if n and n_workers:
+    if jobs and n_workers:
         tasks = [asyncio.create_task(_worker(i)) for i in range(n_workers)]
-        # 正常路径由 worker 内部的 deadline 收口；外层超时是最后一道保险（防 open/close 卡死）。
+        # 正常路径由 worker 内部 deadline 收口；外层超时是最后一道保险（防 open/close 卡死）。
         try:
-            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True),
-                                   timeout=max_seconds + 2.0)
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=max_seconds + 2.0)
         except asyncio.TimeoutError:
             timed_out = True
             for t in tasks:
                 if not t.done():
                     t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+    return stop_requested, timed_out
 
-    wall_ms = max(0.0, (clock() - t0) * 1000.0)
-    opened_workers = [r for r in reports.values() if r.get("ok")]
-    all_failed = len(opened_workers) == 0
-    overall_expired = timed_out or (clock() >= deadline)
 
-    # 为没有执行的 job 填充明确原因（保持输入顺序）
+def _fill_unrun_results(jobs, results, all_failed, overall_expired, stop_requested):
     for i, job in enumerate(jobs):
         if results[i] is not None:
             continue
@@ -897,42 +867,27 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
             results[i] = _not_run_entry(job, "PIPELINE_STOPPED_ON_ERROR", "stopped_on_error")
         else:
             results[i] = _not_run_entry(job, "PIPELINE_NOT_RUN", "not_scheduled")
+    return [r for r in results if r is not None]
 
-    final_results = [r for r in results if r is not None]
-    ran = [r for r in final_results if r.get("ran")]
-    succeeded = sum(1 for r in ran if r.get("ok"))
-    failed = sum(1 for r in ran if not r.get("ok"))
-    unprocessed = n - len(ran)
 
-    steps_all: list[dict] = []
-    for r in ran:
-        for st in r.get("steps") or []:
-            if isinstance(st, dict):
-                steps_all.append(st)
-    steps_executed = sum(1 for st in steps_all if not st.get("skipped"))
-    steps_skipped = sum(1 for st in steps_all if st.get("skipped"))
-    observations = sum(1 for st in steps_all if st.get("action") in OBSERVATION_ACTIONS
-                       and not st.get("skipped"))
-
+def _pipeline_status(unprocessed, failed, succeeded, all_failed, overall_expired, stop_requested):
     if unprocessed:
         if all_failed:
-            status, code, ok = "failed", "PIPELINE_WORKER_OPEN_FAILED", False
-        elif overall_expired:
-            status, code, ok = "timeout", "PIPELINE_TIMEOUT", False
-        elif stop_requested:
-            status, code, ok = "stopped", "PIPELINE_STOPPED_ON_ERROR", False
-        else:
-            status, code, ok = "failed", "PIPELINE_INCOMPLETE", False
-    elif failed == 0:
-        status, code, ok = "completed", "OK", True
-    elif succeeded:
-        status, code, ok = "partial", "PIPELINE_PARTIAL_FAILURE", False
-    else:
-        status, code, ok = "failed", "PIPELINE_FAILED", False
+            return "failed", "PIPELINE_WORKER_OPEN_FAILED", False
+        if overall_expired:
+            return "timeout", "PIPELINE_TIMEOUT", False
+        if stop_requested:
+            return "stopped", "PIPELINE_STOPPED_ON_ERROR", False
+        return "failed", "PIPELINE_INCOMPLETE", False
+    if failed == 0:
+        return "completed", "OK", True
+    if succeeded:
+        return "partial", "PIPELINE_PARTIAL_FAILURE", False
+    return "failed", "PIPELINE_FAILED", False
 
-    sum_job_ms = sum(float(r.get("duration_ms") or 0) for r in ran)
-    avg_concurrency = round(sum_job_ms / wall_ms, 2) if wall_ms > 0 and ran else 0.0
-    worker_reports = []
+
+def _worker_report_rows(reports: dict[int, dict]) -> list[dict]:
+    rows = []
     for idx in sorted(reports):
         rep = reports[idx]
         item = {"worker": idx, "ok": bool(rep.get("ok")), "jobs": int(rep.get("jobs") or 0),
@@ -940,57 +895,97 @@ async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
         for k in ("code", "error", "close_error"):
             if rep.get(k) is not None:
                 item[k] = rep[k]
-        worker_reports.append(item)
+        rows.append(item)
+    return rows
 
+
+def _run_hint(all_failed: bool, status: str, max_seconds: float):
+    if all_failed:
+        return ("所有 pipeline worker 打开失败",
+                "先 bk doctor 检查引擎/浏览器；或降低 workers，必要时在规格中显式设置 engine 与 headless。")
+    if status == "timeout":
+        return (f"pipeline 超出总预算 {max_seconds:.1f}s，未执行 job 已标记为未处理",
+                "提高 max_seconds 或 workers，或缩小单 job 的步骤/等待时间后重试未处理 job。")
+    if status == "stopped":
+        return None, "on_error=stop：首个 job 失败后已停止派发新 job；修复失败原因后重试未处理 job。"
+    if status == "partial":
+        return None, "部分 job 失败（on_error=continue 已继续执行）；查看 results[] 中 failed job 的 code/hint。"
+    if status == "failed":
+        return None, "所有已执行 job 均失败；查看 results[] 中首个错误与步骤回执。"
+    return None, None
+
+
+def _finalize_run(norm, jobs, results, reports, n_workers, t0, clock, deadline, max_seconds,
+                  job_timeout, on_error, stop_requested, timed_out):
+    wall_ms = max(0.0, (clock() - t0) * 1000.0)
+    opened_workers = [r for r in reports.values() if r.get("ok")]
+    all_failed = len(opened_workers) == 0
+    overall_expired = timed_out or (clock() >= deadline)
+    final_results = _fill_unrun_results(jobs, results, all_failed, overall_expired, stop_requested)
+    ran = [r for r in final_results if r.get("ran")]
+    succeeded = sum(1 for r in ran if r.get("ok"))
+    failed = sum(1 for r in ran if not r.get("ok"))
+    unprocessed = len(jobs) - len(ran)
+    steps_all = [st for r in ran for st in (r.get("steps") or []) if isinstance(st, dict)]
+    steps_executed = sum(1 for st in steps_all if not st.get("skipped"))
+    steps_skipped = sum(1 for st in steps_all if st.get("skipped"))
+    observations = sum(1 for st in steps_all if st.get("action") in OBSERVATION_ACTIONS
+                       and not st.get("skipped"))
+    status, code, ok = _pipeline_status(unprocessed, failed, succeeded, all_failed, overall_expired, stop_requested)
+    sum_job_ms = sum(float(r.get("duration_ms") or 0) for r in ran)
+    avg_concurrency = round(sum_job_ms / wall_ms, 2) if wall_ms > 0 and ran else 0.0
     out: dict[str, Any] = {
-        "ok": ok,
-        "code": code,
-        "status": status,
-        "mode": norm.get("mode") or MODE_PIPELINE,
-        "dry_run": False,
-        "name": norm.get("name"),
-        "workers": n_workers,
-        "workers_requested": int(norm.get("workers_requested") or n_workers),
-        "workers_opened": len(opened_workers),
-        "jobs": n,
-        "processed": len(ran),
-        "succeeded": succeeded,
-        "failed": failed,
-        "unprocessed": unprocessed,
-        "max_seconds": max_seconds,
-        "job_timeout_seconds": job_timeout,
-        "on_error": on_error,
-        "roundtrips": 1,
-        "duration_ms": round(wall_ms, 1),
-        "steps_executed": steps_executed,
-        "observations": observations,
-        "metrics": {
-            "roundtrips": 1,
-            "wall_ms": round(wall_ms, 1),
-            "sum_job_ms": round(sum_job_ms, 1),
-            "avg_concurrency": avg_concurrency,
-            "steps_executed": steps_executed,
-            "steps_skipped": steps_skipped,
-            "observations": observations,
-        },
-        "workers_detail": worker_reports,
-        "results": final_results,
+        "ok": ok, "code": code, "status": status,
+        "mode": norm.get("mode") or MODE_PIPELINE, "dry_run": False, "name": norm.get("name"),
+        "workers": n_workers, "workers_requested": int(norm.get("workers_requested") or n_workers),
+        "workers_opened": len(opened_workers), "jobs": len(jobs), "processed": len(ran),
+        "succeeded": succeeded, "failed": failed, "unprocessed": unprocessed,
+        "max_seconds": max_seconds, "job_timeout_seconds": job_timeout, "on_error": on_error,
+        "roundtrips": 1, "duration_ms": round(wall_ms, 1),
+        "steps_executed": steps_executed, "observations": observations,
+        "metrics": {"roundtrips": 1, "wall_ms": round(wall_ms, 1), "sum_job_ms": round(sum_job_ms, 1),
+                    "avg_concurrency": avg_concurrency, "steps_executed": steps_executed,
+                    "steps_skipped": steps_skipped, "observations": observations},
+        "workers_detail": _worker_report_rows(reports), "results": final_results,
     }
     if norm.get("mode") == MODE_ROUTE:
         out["intent"] = norm.get("intent")
         out["explore"] = norm.get("steps") is not None
     if norm.get("name"):
         out["name"] = norm["name"]
-    if all_failed:
-        out["error"] = "所有 pipeline worker 打开失败"
-        out["hint"] = "先 bk doctor 检查引擎/浏览器；或降低 workers，必要时在规格中显式设置 engine 与 headless。"
-    elif status == "timeout":
-        out["error"] = f"pipeline 超出总预算 {max_seconds:.1f}s，未执行 job 已标记为未处理"
-        out["hint"] = "提高 max_seconds 或 workers，或缩小单 job 的步骤/等待时间后重试未处理 job。"
-    elif status == "stopped":
-        out["hint"] = "on_error=stop：首个 job 失败后已停止派发新 job；修复失败原因后重试未处理 job。"
-    elif status == "partial":
-        out["hint"] = "部分 job 失败（on_error=continue 已继续执行）；查看 results[] 中 failed job 的 code/hint。"
-    elif status == "failed":
-        out["hint"] = "所有已执行 job 均失败；查看 results[] 中首个错误与步骤回执。"
+    error, hint = _run_hint(all_failed, status, max_seconds)
+    if error:
+        out["error"] = error
+    if hint:
+        out["hint"] = hint
     return compact_results(out)
+
+
+async def run(norm: dict, *, open_worker: Callable[[int], Awaitable[dict]],
+              run_job: Callable[[int, str, dict], Awaitable[dict]],
+              close_worker: Callable[[int, str], Awaitable[Any]],
+              clock: Callable[[], float] | None = None) -> dict:
+    """在隔离 worker 上并发执行归一化后的 pipeline 规格。
+
+    依赖注入（由 daemon 提供真实实现，单测提供假实现）：
+    - ``open_worker(worker_index) -> {"ok": bool, "profile": str, ...}``
+    - ``run_job(worker_index, profile, job) -> batch 结果对象``
+    - ``close_worker(worker_index, profile) -> Any``（必须可重复调用/失败不阻断回收）
+    """
+    clock = clock or time.monotonic
+    t0 = clock()
+    jobs = list(norm["jobs"])
+    n = len(jobs)
+    n_workers = min(int(norm["workers"]), max(1, n))
+    max_seconds = float(norm["max_seconds"])
+    job_timeout = float(norm["job_timeout_seconds"])
+    on_error = norm["on_error"]
+    deadline = t0 + max_seconds
+    queue: deque[int] = deque(range(n))
+    results: list[dict | None] = [None] * n
+    reports: dict[int, dict] = {}
+    stop_requested, timed_out = await _run_workers(
+        jobs, n_workers, max_seconds, job_timeout, on_error, deadline, clock,
+        queue, results, reports, open_worker, run_job, close_worker)
+    return _finalize_run(norm, jobs, results, reports, n_workers, t0, clock, deadline,
+                         max_seconds, job_timeout, on_error, stop_requested, timed_out)

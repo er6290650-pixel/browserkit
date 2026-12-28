@@ -18,7 +18,7 @@
     "browserkit/journal.py": 956,
     "browserkit/mcp_handlers.py": 600,
     "browserkit/mcp_server.py": 403,
-    "browserkit/pipeline.py": 996,
+    "browserkit/pipeline.py": 991,
     "browserkit/plugins/_base.py": 1206,
     "browserkit/plugins/_extensions.py": 597,
     "browserkit/privacy.py": 592,
@@ -28,14 +28,14 @@
     "browserkit/route_community.py": 679,
     "browserkit/route_eval.py": 946,
     "browserkit/session.py": 2179,
-    "browserkit/telemetry.py": 865,
+    "browserkit/telemetry.py": 645,
     "browserkit/textml.py": 1419
   },
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 725,
-    "lines": 42069,
-    "long_funcs": 35,
+    "lines": 42063,
+    "long_funcs": 33,
     "max_nesting": 10,
     "swallowed_except": 0
   }
