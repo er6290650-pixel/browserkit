@@ -15,7 +15,8 @@
     "browserkit/journal.py": 956,
     "browserkit/mcp_server.py": 1071,
     "browserkit/pipeline.py": 1072,
-    "browserkit/plugins.py": 2503,
+    "browserkit/plugins/_base.py": 1208,
+    "browserkit/plugins/_extensions.py": 600,
     "browserkit/privacy.py": 592,
     "browserkit/privacy_vault.py": 671,
     "browserkit/prompt_guard.py": 871,
@@ -28,7 +29,7 @@
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 833,
-    "lines": 40050,
+    "lines": 40188,
     "long_funcs": 47,
     "max_nesting": 15,
     "swallowed_except": 309
