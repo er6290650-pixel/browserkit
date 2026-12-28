@@ -268,7 +268,7 @@ def mode_fetch_html(req):
 
 
 def mode_fetch(req):
-    from scrapling import Fetcher, Selector
+    from scrapling import Fetcher
 
     method = (req.get("method") or "GET").upper()
     kw = {"impersonate": req.get("impersonate") or "chrome",

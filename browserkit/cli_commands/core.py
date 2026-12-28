@@ -5,7 +5,11 @@ import os
 from .common import add_confirm_opts as _add_confirm_opts, add_profile_opt as _add_profile_opt
 
 
-def register(sub):
+
+
+
+def _register_session(sub):
+    """注册会话生命周期相关 CLI 参数。"""
     # --- 会话生命周期 ---
     p = sub.add_parser("open", help="打开浏览器会话（自动拉起守护进程）")
     p.add_argument("profile_pos", nargs="?", help="profile 名称（默认 default）")
@@ -30,6 +34,9 @@ def register(sub):
     p.add_argument("--port", type=int, default=int(os.environ.get("BK_PORT", "8765")))
     sub.add_parser("stop", help="停止守护进程并关闭所有浏览器")
 
+
+def _register_page_core(sub):
+    """注册页面核心动作相关 CLI 参数。"""
     # --- 页面动作 ---
     p = _add_profile_opt(sub.add_parser("goto", help="打开网址（命中访问验证页时自动等待其通过，默认最多 12 秒）"))
     p.add_argument("url")
@@ -121,6 +128,9 @@ def register(sub):
     p.add_argument("--file", "-f", dest="script_file", help="从 UTF-8 文件读取 JS 脚本；'-' 表示从标准输入读")
     _add_confirm_opts(p)
 
+
+def _register_page_aux(sub):
+    """注册页面辅助动作相关 CLI 参数。"""
     p = _add_profile_opt(sub.add_parser("wait-clear", help="等待访问验证页（Cloudflare 盾等）自动通过；超时会建议换新 profile"))
     p.add_argument("--timeout", type=float, default=25, help="最长等待秒数（默认 25，上限 120）")
     p.add_argument("--interval", type=float, default=2.0, help="轮询间隔秒数（默认 2）")
@@ -168,6 +178,9 @@ def register(sub):
     p.add_argument("--http-only", action="store_true", default=None)
     p.add_argument("--secure", action="store_true", default=None)
 
+
+def _register_captcha_state(sub):
+    """注册验证码与登录态相关 CLI 参数。"""
     # --- 验证码（验证码辅助服务：超级鹰免费 + YesCaptcha） ---
     p = _add_profile_opt(sub.add_parser("captcha", help="验证码辅助服务：scan 检测（不扣点）/ solve 出 token 并注入（YesCaptcha）/ image 图片识别并可选填入（默认先试超级鹰免费接口，失败回退 YesCaptcha）"))
     p.add_argument("action", nargs="?", default="scan", choices=["scan", "solve", "image"])
@@ -197,6 +210,9 @@ def register(sub):
     p.add_argument("path", nargs="?")
     p.add_argument("--format", default="netscape", choices=["netscape", "header"])
 
+
+def _register_adapt_fetch(sub):
+    """注册体感注入、无障碍与抓取相关 CLI 参数。"""
     # --- v1.7：体感 / 注入 / 无障碍树 / 自适应定位 ---
     _add_profile_opt(sub.add_parser("ack", help="确认环境关键变更并解除自动刹车（恢复会话，刷新环境基线）"))
 
@@ -260,6 +276,9 @@ def register(sub):
     p.add_argument("--show-html", action="store_true", help="回执里带 html 预览（默认不返回，避免刷屏）")
     p.add_argument("--max-chars", type=int, default=20000, help="--show-html 时最多返回字符数")
 
+
+def _register_download(sub):
+    """注册下载工具相关 CLI 参数。"""
     # --- v1.8.0 下载工具（包装 agent gjb 的 yt-dlp/bbdown/lux/gallery-dl/xhs/N_m3u8DL-RE/streamlink/aria2） ---
     p = sub.add_parser("download", aliases=["dl"],
                        help="下载：视频/图库/小红书/流/直播/直链磁力（agent gjb 下载工具统一包装；auto 按 URL 路由；sniff 嗅探已打开页面资源）")
@@ -290,6 +309,9 @@ def register(sub):
     p.add_argument("--dry-run", action="store_true", help="只返回将要执行的引擎与参数，不实际下载")
     p.add_argument("--timeout", type=float, default=None, help="超时秒数（默认不限；record/watch 阻塞到流结束或停进程）")
 
+
+def _register_logs(sub):
+    """注册操作日志相关 CLI 参数。"""
     # --- v1.7.2 全量操作日志（本地 JSONL 落盘 + 复盘） ---
     p = sub.add_parser("logs", help="全量操作日志（本地 JSONL）：tail 查看 / stats 统计 / export 导出复盘 / note 写备注 / path 路径 / clear 清理")
     p.add_argument("logs_cmd", nargs="?", default="tail", choices=["tail", "stats", "export", "note", "path", "clear"],
@@ -310,3 +332,14 @@ def register(sub):
     p.add_argument("--all", action="store_true", help="clear：清空全部日志（配 --older-than 不用）")
     p.add_argument("--no-cli", action="store_true", help="统计/查询时不包含 CLI 本地命令日志")
     p.add_argument("text", nargs="*", help="note 的备注文字")
+
+
+def register(sub):
+    """注册 core CLI 参数组。"""
+    _register_session(sub)
+    _register_page_core(sub)
+    _register_page_aux(sub)
+    _register_captcha_state(sub)
+    _register_adapt_fetch(sub)
+    _register_download(sub)
+    _register_logs(sub)

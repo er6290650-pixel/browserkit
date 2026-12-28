@@ -110,7 +110,6 @@ def _profile(args):
 
 
 from .cli_commands import register_all as _register_cli_commands  # noqa: E402
-from .cli_commands.common import add_confirm_opts as _add_confirm_opts, add_profile_opt as _add_profile_opt  # noqa: E402
 
 def _doctor():
     mode = modes.get_mode()

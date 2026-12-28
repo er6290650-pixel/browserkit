@@ -2,7 +2,7 @@
 from ..log_utils import ignore as _log_ignore
 import json, os, sys
 from pathlib import Path
-from .. import (client, config, data_clean, dataset, downloader, ephemeral, modes, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, session, spec, telemetry)
+from .. import (client, config, data_clean, downloader, ephemeral, modes, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources, result_store, session, spec)
 from ..agent.contract import enrich_failure
 from .diag import _cmd_confirm, _cmd_dataset, _cmd_engine, _cmd_logs, _cmd_telemetry
 from .ml import _cmd_humanity, _cmd_textml

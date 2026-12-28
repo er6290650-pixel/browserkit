@@ -16,7 +16,7 @@ import html
 import time
 from pathlib import Path
 
-from .. import __version__, config, paths, plugins
+from .. import __version__, config, plugins
 from . import common as C
 from . import feedback, sites
 

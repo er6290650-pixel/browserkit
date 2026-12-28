@@ -6,17 +6,12 @@ import json
 import os
 import re
 import shutil
-import subprocess
-import sys
-import tempfile
-import time
 import urllib.parse
 import urllib.request
-import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from .. import __version__, paths
+from .. import __version__
 
 from ._base import (
     ID_RE, MAX_USERSCRIPT_BYTES, SCHEMA, _clean_text, _compact, _installed_for,

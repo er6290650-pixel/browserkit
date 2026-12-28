@@ -2,11 +2,9 @@
 from __future__ import annotations
 from ..log_utils import ignore as _log_ignore
 
-import time
-from pathlib import Path
 
 from .. import paths
-from .contract import SCHEMA_VERSION, SUPPORTED_CAPTCHA_FAMILIES
+from .contract import SCHEMA_VERSION
 
 OBSERVE_JS = r"""
 (args) => {

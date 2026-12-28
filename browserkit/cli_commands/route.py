@@ -1,7 +1,6 @@
 """CLI route memory commands."""
 import json
 from .. import batch, client, route
-from .workflows import _read_flow_text
 
 
 def _route_error_dict(e):

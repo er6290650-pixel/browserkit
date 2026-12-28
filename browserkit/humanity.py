@@ -36,7 +36,7 @@ LOOKBACK_S = 1800.0
 BASELINE_MAX_AGE_S = 30 * 86400.0
 MIN_EVENTS = 1
 WARMUP_EVENTS = 3
-from .humanity_history import (HISTORY_MAX, history, append_history as _append_history,
+from .humanity_history import (HISTORY_MAX, history as history, append_history as _append_history,
                                labels_compact as _labels_compact, label_sig as _label_sig)
 SITE_MIN_EVENTS = 8
 SITE_MIN_INTERVALS = 4

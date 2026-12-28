@@ -1,21 +1,12 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
-import time
 import urllib.parse
 import urllib.request
-import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from .. import __version__, paths
+from .. import __version__
 
 from ._base import ID_RE, PERMISSIONS, _load_json_file, cache_path, load_config, save_config
 

@@ -2,20 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import re
 import shutil
-import subprocess
-import sys
 import tempfile
-import time
-import urllib.parse
-import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from .. import __version__, paths
 
 from ._base import (
     _catalog_records, _download_bytes, _extract_zip, _install_from_dir, _write_adapter_manifest,

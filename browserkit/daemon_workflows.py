@@ -4,7 +4,6 @@
 通过模块级惰性 `_daemon()` 访问，避免 import 期循环依赖。
 """
 from .log_utils import ignore as _log_ignore
-import asyncio
 import secrets
 import time
 

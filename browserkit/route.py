@@ -30,7 +30,6 @@ import math
 import os
 import random
 import re
-import secrets
 import tempfile
 import threading
 import time
@@ -1714,7 +1713,7 @@ def distill_trace(trace: dict, req: dict | None = None) -> dict:
     }
     return {"intent": intent, "url": url, "host": host, "path_prefix": path_prefix,
             "steps": steps, "verify": verify, "runtime_vars": runtime_vars, "info": info}
-from .route_traces import (  # noqa: E402
+from .route_traces import (  # noqa: E402,F401
     _trace_bytes, _trace_ts, drop_trace, pick_trace, prune_traces, record_trace, trace_stats, trace_summary,
 )
 

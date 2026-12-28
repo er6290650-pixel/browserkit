@@ -86,7 +86,7 @@ python scripts/build_lite.py --no-embed --out dist/browserkit-lite-ci.zip
 
 `.github/workflows/ci.yml` 现有四个 job（v1.33.0 调整）：
 
-- `unit`：维护性门禁 + `ruff` 致命错误门禁（E9/F63/F7/F82/F811）+ 覆盖率门禁单测（`pytest-cov`，`--cov-fail-under=60`）；
+- `unit`：维护性门禁 + `ruff` 致命错误门禁（E9/F63/F7/F82/F811/F401）+ 覆盖率门禁单测（`pytest-cov`，`--cov-fail-under=60`）；
 - `import-smoke`：仅全模块 `compileall` + 入口 import 冒烟（不再重复跑单测）；
 - `windows-smoke`：Windows runner 上构建 **`--no-embed`** 源码绿色包、执行 `smoke_bundle.py` 冒烟与跨平台单元测试；
 - `textml-optional-backends`：安装 `scikit-learn` / `jieba` / `rank-bm25` 跑 TextML 真实可选后端回归（对应测试本地缺失时自动 skip）。

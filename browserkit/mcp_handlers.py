@@ -1,5 +1,4 @@
 """MCP tool handler groups (split from mcp_server.call_tool for maintainability)."""
-import json
 import os
 
 from . import (client, config, dataset, downloader, engine_health, modes, plugins, preferences, privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry, textml)

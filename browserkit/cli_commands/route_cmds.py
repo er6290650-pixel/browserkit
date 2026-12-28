@@ -40,7 +40,8 @@ def _route_policy_cmd(args):
 
 
 def _route_eval_assign(args, sub):
-    req = {"action": "evaluate", "dataset": getattr(args, "dataset", None), "baseline": getattr(args, "baseline", None), "bootstrap": getattr(args, "bootstrap", None), "seed": getattr(args, "seed", None)}
+    req = {"action": "evaluate", "dataset": getattr(args, "dataset", None), "baseline": getattr(args, "baseline",
+        None), "bootstrap": getattr(args, "bootstrap", None), "seed": getattr(args, "seed", None)}
     raw = getattr(args, "strategies", None)
     if raw:
         req["strategies"] = [x.strip() for x in str(raw).split(",") if x.strip()]
@@ -118,7 +119,8 @@ def _route_list(args, strategy):
         total = total_by_intent.get(str(r.get("intent") or "").casefold(), 0)
         routes_out.append(route.route_summary(r, total, strategy=strategy, context={"intent": r.get("intent") or "", "url": ""}))
     return route.mark_experimental({ "ok": True, "mode": "route", "path": route.store_path(), "count": len(routes_out),
-        "routes": routes_out, "strategy": strategy, "hint": ("首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；" "成功后自动固化，后续直接 bk route run。全部路线学习能力为实验性功能，" "可用 --strategy 切换（bk route strategies 查看）。"), }, strategy)
+        "routes": routes_out, "strategy": strategy, "hint": ("首次用 bk route run --intent <意图> --url <url> --steps-file <steps.json> 探索；" "成功后自动固化，后续直接 bk route run。全部路线学习能力为实验性功能，" "可用 --strategy 切换（bk route strategies 查看）。"),
+            }, strategy)
 
 
 def _route_show(args, strategy):
@@ -137,7 +139,8 @@ def _route_explain(args, strategy, seed):
     doc = route.load_store()
     intent = route.normalize_intent(args.intent)
     sel = route.select_route(doc, intent, args.url or "", route_id=getattr(args, "route_id", None), strategy=strategy, seed=seed)
-    out = {"ok": True, "mode": "route", "intent": intent, "url": args.url, "selected": sel["selected"], "candidates": sel["candidates"], "strategy": strategy, "explore_choice": sel.get("explore_choice")}
+    out = {"ok": True, "mode": "route", "intent": intent, "url": args.url, "selected": sel["selected"],
+        "candidates": sel["candidates"], "strategy": strategy, "explore_choice": sel.get("explore_choice")}
     if sel.get("policy"):
         out["policy"] = sel["policy"]
     if not sel["selected"]:
@@ -161,7 +164,8 @@ def _route_remove_reset(args, sub, strategy):
             raise route.RouteError("ROUTE_NOT_FOUND", f"找不到路线: {rid}", "bk route list 查看已有路线。")
         route.reset_stats(r)
         route.save_store(doc)
-    return route.mark_experimental({"ok": True, "mode": "route", "route": route.route_summary(r, route._domain_trials(doc, r.get("intent") or ""), strategy=strategy), "path": route.store_path()}, strategy)
+    return route.mark_experimental({"ok": True, "mode": "route", "route": route.route_summary(r, route._domain_trials(doc,
+        r.get("intent") or ""), strategy=strategy), "path": route.store_path()}, strategy)
 
 
 def _route_read_steps(args):
@@ -220,7 +224,8 @@ def _route_explore_dry_run(spec, rid, intent, route_obj, existing, strategy):
     if not v.get("ok"):
         return route.mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}, strategy)
     plan = dict(v["plan"])
-    plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True, "route": {"id": rid, "intent": intent, "match": route_obj["match"], "verify": route_obj["verify"]}, "would_create": existing is None, "strategy": strategy})
+    plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": True, "route": {"id": rid, "intent": intent,
+        "match": route_obj["match"], "verify": route_obj["verify"]}, "would_create": existing is None, "strategy": strategy})
     return route.mark_experimental(plan, strategy)
 
 
@@ -281,7 +286,8 @@ def _route_reuse_dry_run(spec, rid, route_obj, sel, community_meta, strategy):
     if not v.get("ok"):
         return route.mark_experimental({"ok": False, "code": "ROUTE_STEPS_INVALID", "errors": v.get("errors") or []}, strategy)
     plan = dict(v["plan"])
-    plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False, "strategy": strategy, "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"), "verify": route_obj.get("verify")},
+    plan.update({"ok": True, "mode": "route", "dry_run": True, "learn": False, "strategy": strategy, "route": {"id": rid,
+        "name": route_obj.get("name"), "match": route_obj.get("match"), "verify": route_obj.get("verify")},
                  "selection": {"selected": sel["selected"], "policy": sel["policy"], "candidates": sel["candidates"], "strategy": strategy,
                                "community_used": bool(community_meta), "community": community_meta, "explore_choice": sel.get("explore_choice")}})
     return route.mark_experimental(plan, strategy)
@@ -361,7 +367,8 @@ def cmd_route_impl(args):
         if sub in ("remove", "reset"):
             return _route_remove_reset(args, sub, strategy)
         if sub != "run":
-            return route.mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {sub}", "hint": "bk route strategies/list/show/explain/run/distill/traces/evaluate/assign/policy/remove/reset"}, strategy)
+            return route.mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {sub}",
+                "hint": "bk route strategies/list/show/explain/run/distill/traces/evaluate/assign/policy/remove/reset"}, strategy)
         intent = route.normalize_intent(args.intent)
         try:
             url = validate_navigation_url(str(args.url).strip(), allow_local_file=False)

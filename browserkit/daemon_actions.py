@@ -7,7 +7,6 @@ Daemon-owned session tables and helper entrypoints are resolved lazily through
 from __future__ import annotations
 from .log_utils import ignore as _log_ignore
 
-import asyncio
 import time
 from browserkit import adaptive, diagnostics, engine_health, journal, privacy, privacy_vault, prompt_guard
 from browserkit import result_store, runtime, safety, telemetry

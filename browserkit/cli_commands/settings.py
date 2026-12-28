@@ -1,5 +1,4 @@
 """CLI 参数注册：运行模式、信任/隐私、偏好、指纹、防护、上下文、数据清理、引擎与基础管理。"""
-import argparse
 
 from .. import modes, preferences, prompt_guard, proxy_pool, proxy_sources, session, telemetry
 from .common import add_profile_opt as _add_profile_opt

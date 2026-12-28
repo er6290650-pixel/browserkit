@@ -22,7 +22,6 @@ import http.client
 import ipaddress
 import json
 import os
-import random
 import re
 import socket
 import ssl

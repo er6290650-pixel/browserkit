@@ -4,7 +4,6 @@ import asyncio
 import json
 import platform
 import re
-import sys
 import warnings
 from pathlib import Path
 

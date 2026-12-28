@@ -1,5 +1,4 @@
 """CLI 参数注册：数据集/拟人度/TextML、批量/脚本、抓取、Pipeline 与 Route。"""
-import argparse
 
 from .. import dataset, textml
 from .common import add_profile_opt as _add_profile_opt

@@ -1,5 +1,4 @@
 """CLI parser 共享选项助手（由 cli.py 与 cli_commands 共享）。"""
-import argparse
 
 
 def add_profile_opt(p):

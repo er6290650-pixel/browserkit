@@ -5,14 +5,11 @@ from ..log_utils import ignore as _log_ignore
 import asyncio
 import re
 import time
-from pathlib import Path
 
-from .. import humanize, paths, ui
 from .contract import (
     ACTION_WHITELIST,
     SCHEMA_VERSION,
     STATUS_BLOCKED,
-    STATUS_FAILED,
     STATUS_NOT_VERIFIED,
     STATUS_STALE,
     STATUS_VERIFIED,

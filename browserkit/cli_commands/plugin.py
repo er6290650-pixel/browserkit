@@ -1,5 +1,5 @@
 """CLI plugin ecosystem dispatch."""
-import json, sys
+import json
 from pathlib import Path
 from .. import plugins
 

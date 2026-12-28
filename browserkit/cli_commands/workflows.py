@@ -1,8 +1,10 @@
 """CLI workflow commands: batch / script / crawl / pipeline."""
 from ..log_utils import ignore as _log_ignore
-import json, sys
+import json, re as _re, sys
+from urllib.parse import urlsplit
 from pathlib import Path
-from .. import batch, client, config, pipeline, spec
+from .. import batch, client, config, pipeline
+from ..url_guard import validate_navigation_url
 
 
 def _read_flow_text(path):
@@ -106,35 +108,27 @@ def _cmd_script(args):
     return client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
 
 
-def _cmd_crawl(args):
-    """v1.27.1：bk crawl <urls>：一次 CLI/daemon 请求内 foreach 执行 goto+text，避免逐站起进程。"""
-    import re as _re
-    from urllib.parse import urlsplit
-    from ..url_guard import validate_navigation_url
-
+def _crawl_resolve_urls(args):
+    """解析并校验 crawl URL 列表。"""
     raw_urls = list(getattr(args, "urls", None) or [])
     uf = getattr(args, "urls_file", None)
     if uf:
         try:
-            if uf == "-":
-                blob = sys.stdin.read()
-            else:
-                blob = Path(uf).read_text(encoding="utf-8-sig", errors="replace")
+            blob = sys.stdin.read() if uf == "-" else Path(uf).read_text(encoding="utf-8-sig", errors="replace")
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "code": "FILE_READ_FAILED", "error": f"{type(e).__name__}: {e}"[:200],
-                    "hint": "检查 --urls-file 路径；文件每行一个 URL，# 开头为注释。"}
+            return None, {"ok": False, "code": "FILE_READ_FAILED", "error": f"{type(e).__name__}: {e}"[:200],
+                          "hint": "检查 --urls-file 路径；文件每行一个 URL，# 开头为注释。"}
         for line in blob.splitlines():
             s = line.strip()
             if s and not s.startswith("#"):
                 raw_urls.append(s)
     if not raw_urls:
-        return {"ok": False, "code": "CRAWL_NO_URLS",
-                "error": "没有提供 URL",
-                "hint": "用法：bk crawl https://a.example https://b.example，或 bk crawl --urls-file urls.txt -p <profile>"}
+        return None, {"ok": False, "code": "CRAWL_NO_URLS", "error": "没有提供 URL",
+                      "hint": "用法：bk crawl https://a.example https://b.example，或 bk crawl --urls-file urls.txt -p <profile>"}
     if len(raw_urls) > 50:
-        return {"ok": False, "code": "CRAWL_TOO_MANY_URLS",
-                "error": f"一次最多抓取 50 个 URL（收到 {len(raw_urls)} 个）",
-                "hint": "拆成多批（每批 ≤50）分别执行 bk crawl。"}
+        return None, {"ok": False, "code": "CRAWL_TOO_MANY_URLS",
+                      "error": f"一次最多抓取 50 个 URL（收到 {len(raw_urls)} 个）",
+                      "hint": "拆成多批（每批 ≤50）分别执行 bk crawl。"}
     norm_urls = []
     bad = []
     for i, u in enumerate(raw_urls):
@@ -143,119 +137,110 @@ def _cmd_crawl(args):
         except Exception as e:  # noqa: BLE001
             bad.append({"index": i, "url": str(u)[:200], "error": str(e)[:200]})
     if bad:
-        return {"ok": False, "code": "CRAWL_INVALID_URL", "errors": bad,
-                "hint": "crawl 只接受 http/https URL；请修正后重试。"}
-    try:
-        mc = max(1, min(50000, int(getattr(args, "max_chars", 4000) or 4000)))
-    except Exception:
-        mc = 4000
-    try:
-        hyd = max(0.0, min(15.0, float(getattr(args, "hydration_wait", 3.5))))
-    except Exception:
-        hyd = 3.5
+        return None, {"ok": False, "code": "CRAWL_INVALID_URL", "errors": bad,
+                      "hint": "crawl 只接受 http/https URL；请修正后重试。"}
+    return norm_urls, None
+
+
+def _crawl_via_pipeline(args, norm_urls, crawl_steps, workers, compact_opt, max_seconds):
+    """多 worker 走 Geodesic Pipeline，返回 (提前返回结果或 None, 原始结果)。"""
     n = len(norm_urls)
-    compact_opt = getattr(args, "compact", None)
-    workers_raw = getattr(args, "workers", 1)
-    if workers_raw is None:
-        workers_raw = 1
+
+    p_spec = {
+        "version": 1,
+        "name": "crawl",
+        "workers": workers,
+        "jobs": [{"id": f"site-{i + 1}", "url": u} for i, u in enumerate(norm_urls)],
+        "steps": crawl_steps,
+        "on_error": "continue",
+        "compact": True if compact_opt is None else bool(compact_opt),
+        "max_seconds": float(max_seconds),
+        "job_timeout_seconds": min(pipeline.DEFAULT_JOB_TIMEOUT, float(max_seconds)),
+        "max_steps": min(batch.MAX_STEPS, max(2, len(crawl_steps))),
+        "headless": True,
+    }
+    pname = getattr(args, "profile", None) or "default"
     try:
-        workers = int(workers_raw)
-    except Exception:
-        workers = 1
-    if workers < 1 or workers > pipeline.MAX_WORKERS:
-        return {"ok": False, "code": "CRAWL_INVALID_WORKERS",
-                "error": f"workers 必须在 1–{pipeline.MAX_WORKERS} 之间",
-                "hint": "降低并发 worker 数后重试；单 worker 默认走串行 crawl，多 worker 走 Geodesic Pipeline。"}
-    use_pipeline = workers > 1
-    max_seconds = getattr(args, "max_seconds", None) or 600.0
-    crawl_steps = [
-        {"action": "goto", "url": "${u}", "hydration_wait": hyd, "as": "nav"},
-        {"action": "text", "max_chars": mc, "save": bool(getattr(args, "save", True)),
-         "when": "${nav.ok}"},
-    ]
-    if use_pipeline:
-        p_spec = {
-            "version": 1,
-            "name": "crawl",
-            "workers": workers,
-            "jobs": [{"id": f"site-{i + 1}", "url": u} for i, u in enumerate(norm_urls)],
+        pc = config.get_profile(pname)
+        if pc.get("engine"):
+            p_spec["engine"] = pc.get("engine")
+    except Exception:  # noqa: BLE001
+        _log_ignore(__name__, "line 195")
+    v = pipeline.validate_spec(p_spec, workers=workers)
+    if not v["ok"]:
+        return {"ok": False, "code": "PIPELINE_INVALID", "errors": v["errors"], "mode": "crawl",
+                "hint": "检查 crawl 选项或降低 --workers；bk crawl --dry-run 可只校验计划。"}, None
+    if getattr(args, "dry_run", False):
+        plan = dict(v["plan"])
+        plan["mode"] = "crawl"
+        plan["urls_count"] = n
+        return plan, None
+    res = client.api_pipeline(v["spec"], timeout=pipeline.http_timeout(v["spec"]))
+    if not isinstance(res, dict):
+        return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}, None
+    # 把每个 job 的步骤按输入顺序摊平，复用下方同一套站点摘要/落盘逻辑；
+    # 未运行或未产生 goto 的 job 补一条合成失败 goto，保证站点序号不串位。
+    flat_steps = []
+    results = res.get("results") if isinstance(res.get("results"), list) else []
+    for idx, job_res in enumerate(results):
+        steps_r = job_res.get("steps") if isinstance(job_res, dict) and isinstance(job_res.get("steps"), list) else []
+        if not any(isinstance(st, dict) and st.get("action") == "goto" for st in steps_r):
+            g = {"action": "goto", "ok": False,
+                 "url": norm_urls[idx] if idx < n else (job_res.get("url") if isinstance(job_res, dict) else "")}
+            if isinstance(job_res, dict):
+                for k in ("code", "error", "hint", "retryable"):
+                    if job_res.get(k) is not None:
+                        g[k] = job_res[k]
+            flat_steps.append(g)
+        for st in steps_r:
+            if isinstance(st, dict):
+                flat_steps.append(st)
+    res = dict(res)
+    res["steps"] = flat_steps
+    return None, res
+
+
+
+def _crawl_via_batch(args, norm_urls, crawl_steps, n, compact_opt, max_seconds):
+    """单 worker 串行走 batch，返回 (提前返回结果或 None, 原始结果)。"""
+
+    spec = {
+        "mode": batch.MODE_SCRIPT,
+        "name": "crawl",
+        "profile": getattr(args, "profile", None),
+        "on_error": getattr(args, "on_error", None) or "continue",
+        "max_seconds": max_seconds,
+        "max_steps": min(batch.MAX_STEPS, max(2, n * 2)),
+        "compact": True if compact_opt is None else bool(compact_opt),
+        "vars": {"urls": norm_urls},
+        "steps": [{
+            "foreach": "${urls}", "var": "u",
             "steps": crawl_steps,
-            "on_error": "continue",
-            "compact": True if compact_opt is None else bool(compact_opt),
-            "max_seconds": float(max_seconds),
-            "job_timeout_seconds": min(pipeline.DEFAULT_JOB_TIMEOUT, float(max_seconds)),
-            "max_steps": min(batch.MAX_STEPS, max(2, len(crawl_steps))),
-            "headless": True,
-        }
-        pname = getattr(args, "profile", None) or "default"
-        try:
-            pc = config.get_profile(pname)
-            if pc.get("engine"):
-                p_spec["engine"] = pc.get("engine")
-        except Exception:  # noqa: BLE001
-            _log_ignore(__name__, "line 195")
-        v = pipeline.validate_spec(p_spec, workers=workers)
-        if not v["ok"]:
-            return {"ok": False, "code": "PIPELINE_INVALID", "errors": v["errors"], "mode": "crawl",
-                    "hint": "检查 crawl 选项或降低 --workers；bk crawl --dry-run 可只校验计划。"}
-        if getattr(args, "dry_run", False):
-            plan = dict(v["plan"])
-            plan["mode"] = "crawl"
-            plan["urls_count"] = n
-            return plan
-        res = client.api_pipeline(v["spec"], timeout=pipeline.http_timeout(v["spec"]))
-        if not isinstance(res, dict):
-            return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
-        # 把每个 job 的步骤按输入顺序摊平，复用下方同一套站点摘要/落盘逻辑；
-        # 未运行或未产生 goto 的 job 补一条合成失败 goto，保证站点序号不串位。
-        flat_steps = []
-        results = res.get("results") if isinstance(res.get("results"), list) else []
-        for idx, job_res in enumerate(results):
-            steps_r = job_res.get("steps") if isinstance(job_res, dict) and isinstance(job_res.get("steps"), list) else []
-            if not any(isinstance(st, dict) and st.get("action") == "goto" for st in steps_r):
-                g = {"action": "goto", "ok": False,
-                     "url": norm_urls[idx] if idx < n else (job_res.get("url") if isinstance(job_res, dict) else "")}
-                if isinstance(job_res, dict):
-                    for k in ("code", "error", "hint", "retryable"):
-                        if job_res.get(k) is not None:
-                            g[k] = job_res[k]
-                flat_steps.append(g)
-            for st in steps_r:
-                if isinstance(st, dict):
-                    flat_steps.append(st)
-        res = dict(res)
-        res["steps"] = flat_steps
-    else:
-        spec = {
-            "mode": batch.MODE_SCRIPT,
-            "name": "crawl",
-            "profile": getattr(args, "profile", None),
-            "on_error": getattr(args, "on_error", None) or "continue",
-            "max_seconds": max_seconds,
-            "max_steps": min(batch.MAX_STEPS, max(2, n * 2)),
-            "compact": True if compact_opt is None else bool(compact_opt),
-            "vars": {"urls": norm_urls},
-            "steps": [{
-                "foreach": "${urls}", "var": "u",
-                "steps": crawl_steps,
-            }],
-        }
-        v = batch.validate_spec(spec, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
-                                compact=getattr(args, "compact", None),
-                                on_error=getattr(args, "on_error", None),
-                                max_seconds=getattr(args, "max_seconds", None),
-                                max_steps=getattr(args, "max_steps", None))
-        if not v["ok"]:
-            return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "crawl",
-                    "hint": "检查 URL 列表与选项；bk crawl --dry-run 可只校验计划。"}
-        if getattr(args, "dry_run", False):
-            plan = dict(v["plan"])
-            plan["mode"] = "crawl"
-            plan["urls_count"] = n
-            return plan
-        res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
-        if not isinstance(res, dict):
-            return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}
+        }],
+    }
+    v = batch.validate_spec(spec, profile=getattr(args, "profile", None), mode=batch.MODE_SCRIPT,
+                            compact=getattr(args, "compact", None),
+                            on_error=getattr(args, "on_error", None),
+                            max_seconds=getattr(args, "max_seconds", None),
+                            max_steps=getattr(args, "max_steps", None))
+    if not v["ok"]:
+        return {"ok": False, "code": "BATCH_INVALID", "errors": v["errors"], "mode": "crawl",
+                "hint": "检查 URL 列表与选项；bk crawl --dry-run 可只校验计划。"}, None
+    if getattr(args, "dry_run", False):
+        plan = dict(v["plan"])
+        plan["mode"] = "crawl"
+        plan["urls_count"] = n
+        return plan, None
+    res = client.api_batch(v["spec"], timeout=batch.http_timeout(v["spec"]))
+    if not isinstance(res, dict):
+        return {"ok": False, "code": "CRAWL_BAD_RESPONSE", "error": "daemon 返回了非对象响应"}, None
+    return None, res
+
+
+
+def _crawl_summarize(res, args, norm_urls, use_pipeline, n):
+    """把 batch/pipeline 原始步骤汇总为 crawl 站点报告。"""
+
     out_dir = getattr(args, "out_dir", None)
     out_path = Path(out_dir) if out_dir else None
     if out_path is not None:
@@ -340,6 +325,47 @@ def _cmd_crawl(args):
         crawl_out["hint"] = "流程提前停止（见 status/code 与 sites[]）；修复后对未处理 URL 重试。"
     return crawl_out
 
+
+
+def _cmd_crawl(args):
+    """v1.27.1：bk crawl <urls>：一次 CLI/daemon 请求内 foreach 执行 goto+text，避免逐站起进程。"""
+    norm_urls, err = _crawl_resolve_urls(args)
+    if err is not None:
+        return err
+    n = len(norm_urls)
+    try:
+        mc = max(1, min(50000, int(getattr(args, "max_chars", 4000) or 4000)))
+    except Exception:  # noqa: BLE001
+        mc = 4000
+    try:
+        hyd = max(0.0, min(15.0, float(getattr(args, "hydration_wait", 3.5))))
+    except Exception:  # noqa: BLE001
+        hyd = 3.5
+    compact_opt = getattr(args, "compact", None)
+    workers_raw = getattr(args, "workers", 1)
+    if workers_raw is None:
+        workers_raw = 1
+    try:
+        workers = int(workers_raw)
+    except Exception:  # noqa: BLE001
+        workers = 1
+    if workers < 1 or workers > pipeline.MAX_WORKERS:
+        return {"ok": False, "code": "CRAWL_INVALID_WORKERS",
+                "error": f"workers 必须在 1–{pipeline.MAX_WORKERS} 之间",
+                "hint": "降低并发 worker 数后重试；单 worker 默认走串行 crawl，多 worker 走 Geodesic Pipeline。"}
+    use_pipeline = workers > 1
+    max_seconds = getattr(args, "max_seconds", None) or 600.0
+    crawl_steps = [
+        {"action": "goto", "url": "${u}", "hydration_wait": hyd, "as": "nav"},
+        {"action": "text", "max_chars": mc, "save": bool(getattr(args, "save", True)), "when": "${nav.ok}"},
+    ]
+    if use_pipeline:
+        early, res = _crawl_via_pipeline(args, norm_urls, crawl_steps, workers, compact_opt, max_seconds)
+    else:
+        early, res = _crawl_via_batch(args, norm_urls, crawl_steps, n, compact_opt, max_seconds)
+    if early is not None:
+        return early
+    return _crawl_summarize(res, args, norm_urls, use_pipeline, n)
 
 def _cmd_pipeline(args):
     """Geodesic Pipeline：一次请求内多 worker 并发执行多个 job。"""

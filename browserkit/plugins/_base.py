@@ -1,14 +1,12 @@
 from __future__ import annotations
 from ..log_utils import ignore as _log_ignore
 
-import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.parse
 import urllib.request
