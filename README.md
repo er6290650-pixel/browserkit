@@ -3,7 +3,7 @@
 **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
 **Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
-[![version](https://img.shields.io/badge/version-1.32.1-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases)
+[![version](https://img.shields.io/badge/version-1.32.2-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)

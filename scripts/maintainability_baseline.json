@@ -4,7 +4,8 @@
     "browserkit/agent/observe.py": 551,
     "browserkit/batch.py": 1244,
     "browserkit/captcha.py": 767,
-    "browserkit/cli.py": 2026,
+    "browserkit/cli.py": 242,
+    "browserkit/cli_commands/dispatch.py": 622,
     "browserkit/daemon.py": 1470,
     "browserkit/daemon_actions.py": 543,
     "browserkit/dataset.py": 1809,
@@ -30,10 +31,10 @@
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 808,
+    "broad_except": 762,
     "lines": 41196,
     "long_funcs": 46,
     "max_nesting": 10,
-    "swallowed_except": 302
+    "swallowed_except": 290
   }
 }

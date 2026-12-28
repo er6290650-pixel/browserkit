@@ -51,7 +51,7 @@ def get_context_mode() -> str:
         val = str((config.load_runtime() or {}).get("context_mode") or "").strip().lower()
         if val in CONTEXT_MODES:
             return val
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError):
         pass
     return DEFAULT_CONTEXT_MODE
 
@@ -66,7 +66,7 @@ def set_context_mode(value) -> dict:
         rt = config.load_runtime() or {}
         rt["context_mode"] = val
         config.save_runtime(rt)
-    except Exception as e:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError) as e:
         return {"ok": False, "code": "CONTEXT_MODE_SAVE_FAILED",
                 "error": f"{type(e).__name__}: {e}"[:200]}
     env = str(os.environ.get("BK_CONTEXT_MODE") or "").strip().lower()
@@ -83,7 +83,7 @@ def context_mode_status() -> dict:
     cfg = None
     try:
         cfg = (config.load_runtime() or {}).get("context_mode")
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError):
         pass
     return {"ok": True, "context_mode": get_context_mode(), "default": DEFAULT_CONTEXT_MODE,
             "env": env if env in CONTEXT_MODES else None, "runtime": cfg if cfg in CONTEXT_MODES else None,
@@ -227,7 +227,7 @@ def _is_local_target(url):
     """本机/内网地址不走达拉斯回退（外部代理也够不到）。"""
     try:
         host = (urlsplit(url).hostname or "").lower()
-    except Exception:
+    except (ValueError, TypeError):
         return False
     if not host:
         return False
@@ -355,7 +355,7 @@ PREFIXES = ("css=", "text=", "xpath=", "role=", "placeholder=", "label=", "alt="
 def _json_size(obj) -> int:
     try:
         return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, RecursionError):
         return 0
 
 
@@ -503,7 +503,7 @@ class Session(SessionEventsMixin):
                 # v1.10：按模式限额合并 iframe 里的媒体/资源（eco 0 / lite 1 / heavy 3）
                 try:
                     mf = int(caps.get("max_frames", 0) or 0)
-                except Exception:
+                except (TypeError, ValueError):
                     mf = 0
                 if mf > 0:
                     for idx, fr in enumerate(self._frames()[1:mf + 1], start=1):
@@ -541,7 +541,7 @@ class Session(SessionEventsMixin):
         caps = self._inject_caps()
         try:
             limit = int(caps.get("net_apis", 2))
-        except Exception:
+        except (TypeError, ValueError):
             limit = 2
         entries = list(self.net)
         failed = 0
@@ -559,7 +559,7 @@ class Session(SessionEventsMixin):
                     continue
                 try:
                     u = urlsplit(str(e.get("url") or ""))
-                except Exception:
+                except (ValueError, TypeError):
                     continue
                 method = str(e.get("method") or "GET").upper()
                 key = (method, u.netloc, u.path or "/")
@@ -581,7 +581,7 @@ class Session(SessionEventsMixin):
         caps = self._inject_caps()
         try:
             limit = int(caps.get("errors", 2))
-        except Exception:
+        except (TypeError, ValueError):
             limit = 2
         items = [e for e in self._errors if int(e.get("seq") or 0) > self._error_seen]
         if not items:
@@ -610,11 +610,11 @@ class Session(SessionEventsMixin):
         caps = self._inject_caps()
         try:
             max_errors = int(caps.get("dataset_errors", 2))
-        except Exception:
+        except (TypeError, ValueError):
             max_errors = 2
         try:
             max_bytes = int(caps.get("dataset_bytes", 0))
-        except Exception:
+        except (TypeError, ValueError):
             max_bytes = 0
         return dataset.runtime_digest(max_errors=max_errors, max_bytes=max_bytes)
 
@@ -655,7 +655,7 @@ class Session(SessionEventsMixin):
         ready = str(ctx.get("ready") or "")
         try:
             frames = int(ctx.get("frames") or 1)
-        except Exception:
+        except (TypeError, ValueError):
             frames = 1
         rev = hashlib.sha1(f"{cur_url}|{title}|{ready}|{frames}".encode("utf-8", "replace")).hexdigest()[:8]
         out = {
@@ -671,7 +671,7 @@ class Session(SessionEventsMixin):
             if blocks:
                 try:
                     blim = int(self._inject_caps().get("blockers", 3))
-                except Exception:
+                except (TypeError, ValueError):
                     blim = 3
                 out["blockers"] = blocks[:max(1, blim)]
         except Exception:
@@ -721,7 +721,7 @@ class Session(SessionEventsMixin):
                     prev_host = (urlsplit(self._site_rule_url).hostname or "").lower().removeprefix("www.")
                     if cur_host and cur_url and cur_host == prev_host:
                         applied = self.last_site_rule
-                except Exception:
+                except (AttributeError, ValueError, TypeError):
                     applied = None
             sr = site_rules.site_context(cur_url, mode=self.runtime_mode, applied=applied)
             if sr:
@@ -730,7 +730,7 @@ class Session(SessionEventsMixin):
             pass
         try:
             mb = int(self._inject_caps().get("max_bytes", 0) or 0)
-        except Exception:
+        except (TypeError, ValueError):
             mb = 0
         out = _fit_auto_context(out, mb)
         try:
@@ -752,7 +752,7 @@ class Session(SessionEventsMixin):
     def _ctx_sig(value) -> str:
         try:
             return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
-        except Exception:
+        except (TypeError, ValueError, OverflowError, RecursionError):
             return repr(value)
 
     def _delta_auto_context(self, full: dict) -> dict:
@@ -847,7 +847,7 @@ class Session(SessionEventsMixin):
                     "hint": "可选站点: " + ", ".join(fp_audit.SITES) + " 或 all"}
         try:
             timeout = max(5, min(60, int(timeout or 20)))
-        except Exception:
+        except (TypeError, ValueError):
             timeout = 20
         rows = []
         audit_page = None
@@ -982,7 +982,7 @@ class Session(SessionEventsMixin):
             return res
         try:
             wait = max(0.0, min(15.0, float(hydration_wait if hydration_wait is not None else 3.5)))
-        except Exception:
+        except (TypeError, ValueError):
             wait = 3.5
         res["hydrated"] = True
         res["hydration_waited_ms"] = 0
@@ -1132,7 +1132,7 @@ class Session(SessionEventsMixin):
             cfg = get_profile(self.profile)
             if not cfg.get("adaptive_autosave", False) or not adaptive.available():
                 return
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             return
         if not (target.startswith("#") or "data-testid" in target or target.startswith("[id=") or target.startswith("[name=")):
             return
@@ -1364,7 +1364,7 @@ class Session(SessionEventsMixin):
             include_frames = False
         try:
             text_offset = max(0, int(text_offset or 0))
-        except Exception:
+        except (TypeError, ValueError):
             text_offset = 0
         max_refs = int(max_refs)
         frames = self._frames()
@@ -1776,11 +1776,11 @@ class Session(SessionEventsMixin):
         total = len(full)
         try:
             off = max(0, min(int(offset or 0), total))
-        except Exception:
+        except (TypeError, ValueError):
             off = 0
         try:
             mc = max(1, min(50000, int(max_chars or 8000)))
-        except Exception:
+        except (TypeError, ValueError):
             mc = 8000
         part = full[off:off + mc]
         end = off + len(part)
@@ -1867,7 +1867,7 @@ class Session(SessionEventsMixin):
             return out
         try:
             json.dumps(res, ensure_ascii=False)
-        except Exception:
+        except (TypeError, ValueError, OverflowError, RecursionError):
             res = str(res)
         return {"ok": True, "result": res}
 
@@ -2040,42 +2040,42 @@ class Session(SessionEventsMixin):
                      "_snapshot_url", "dialog_prompt_text", "last_captcha"):
             try:
                 setattr(self, attr, None)
-            except Exception:  # noqa: BLE001
+            except (AttributeError, TypeError):
                 pass
         for attr in ("_ref_map", "_net_index", "_cap_auto_done", "_auto_ctx_prev",
                      "dialogs", "downloads", "_attached"):
             try:
                 getattr(self, attr).clear()
-            except Exception:  # noqa: BLE001
+            except (AttributeError, TypeError):
                 pass
         try:
             self.net.clear()
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError):
             pass
         try:
             self._errors.clear()
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError):
             pass
         try:
             self._cdp.clear()
             self._cdp_attaching.clear()
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError):
             pass
 
     async def close(self, timeout: float | None = None):
         for t in list(self._pending_downloads):
             try:
                 t.cancel()
-            except Exception:
+            except (AttributeError, RuntimeError):
                 pass
         for t in list(self._tasks):
             try:
                 t.cancel()
-            except Exception:
+            except (AttributeError, RuntimeError):
                 pass
         try:
             tmo = float(os.environ.get("BK_CLOSE_TIMEOUT", DEFAULT_CLOSE_TIMEOUT) or DEFAULT_CLOSE_TIMEOUT)
-        except Exception:  # noqa: BLE001
+        except (TypeError, ValueError):
             tmo = DEFAULT_CLOSE_TIMEOUT
         if timeout is not None:
             tmo = float(timeout)
@@ -2087,7 +2087,7 @@ class Session(SessionEventsMixin):
                 task.cancel()
                 try:
                     await asyncio.wait({task}, timeout=1.0)
-                except Exception:  # noqa: BLE001
+                except (asyncio.CancelledError, RuntimeError, ValueError):
                     pass
                 raise TimeoutError(f"浏览器关闭超时（{tmo:.1f}s），已中止等待")
             return task.result()
@@ -2101,7 +2101,7 @@ async def _preflight_proxy(url, timeout=2.5, proxy_id=None, profile_name=None):
         parts = urlsplit(str(url))
         host = parts.hostname
         port = parts.port or (443 if parts.scheme == "https" else 1080 if parts.scheme.startswith("socks") else 80)
-    except Exception:
+    except (ValueError, TypeError):
         return
     if not host or not port:
         return
@@ -2112,11 +2112,11 @@ async def _preflight_proxy(url, timeout=2.5, proxy_id=None, profile_name=None):
 
     try:
         await asyncio.to_thread(_tcp)
-    except Exception as e:  # noqa: BLE001
+    except (OSError, TimeoutError, ValueError) as e:
         if proxy_id not in (None, "adhoc"):
             try:
                 report_proxy(proxy_id, ok=False, error=f"TCP preflight failed: {e}", consumer=profile_name or "")
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError):
                 pass
         raise ProxyUnreachableError(
             f"代理 {host}:{port} 无法建立 TCP 连接（{type(e).__name__}: {e}）；"
