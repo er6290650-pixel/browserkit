@@ -67,7 +67,7 @@ def _env_int(name: str, default: int) -> int:
     try:
         v = os.environ.get(name)
         return default if v in (None, "") else int(v)
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         return default
 
 # P1 多开资源治理：全局会话上限 + 系统内存压力阈值 + pipeline worker 经验内存预算
@@ -81,7 +81,7 @@ WORKER_CAMOUFOX_MB = max(50, _env_int("BK_WORKER_CAMOUFOX_MB", 550))
 MEM_RESERVE_MB = max(0, _env_int("BK_MEM_RESERVE_MB", 1024))
 try:
     CLOSE_GRACE_SECONDS = max(0.0, float(os.environ.get("BK_CLOSE_GRACE", "0.5") or 0.5))
-except Exception:  # noqa: BLE001
+except (TypeError, ValueError):
     CLOSE_GRACE_SECONDS = 0.5
 
 # Geodesic Route Memory：仅存本进程内存的成功 batch/script 轨迹（不落盘、不含正文，进程退出即消失）
@@ -117,7 +117,7 @@ def _warn_swallow(context: str, exc: BaseException | None = None) -> None:
     try:
         detail = f"{type(exc).__name__}: {exc}" if exc is not None else ""
         print(f"[warn] {context}{': ' + detail if detail else ''}", file=sys.stderr, flush=True)
-    except Exception:
+    except (OSError, ValueError):
         _log_ignore(__name__, "line 122")
 
 def _rss_mb() -> float | None:
@@ -149,14 +149,14 @@ def _rss_mb() -> float | None:
         with open("/proc/self/statm", "r", encoding="utf-8") as f:
             pages = int(f.read().split()[1])
         return round(pages * os.sysconf("SC_PAGE_SIZE") / 1048576.0, 1)
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, IndexError, AttributeError):
         return None
 
 
 def _gc_objects() -> int | None:
     try:
         return len(gc.get_objects())
-    except Exception:  # noqa: BLE001
+    except RuntimeError:
         return None
 
 
@@ -243,7 +243,7 @@ def _memory_info() -> dict:
         avail_mb = round(avail_kb / 1024.0, 1)
         pct = round((1.0 - avail_kb / max(1.0, float(total_kb))) * 100.0, 1)
         return {"total_mb": total_mb, "available_mb": avail_mb, "used_pct": pct, "source": "linux"}
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, IndexError, KeyError, ZeroDivisionError, AttributeError):
         return {"total_mb": None, "available_mb": None, "used_pct": None, "source": "unavailable"}
 
 
@@ -252,7 +252,7 @@ def _memory_level(pct) -> str:
         return "unknown"
     try:
         p = float(pct)
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         return "unknown"
     if MEM_EVICT_PCT > 0 and p >= MEM_EVICT_PCT:
         return "evict"
@@ -434,7 +434,7 @@ def _kill_session_children(s) -> dict:
     pids = list(getattr(s, "_child_pids", []) or [])
     try:
         setattr(s, "_child_pids", [])
-    except Exception:  # noqa: BLE001
+    except AttributeError:
         _log_ignore(__name__, "line 439")
     if not pids:
         return {"requested": [], "killed": [], "failed": []}
@@ -448,7 +448,7 @@ async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
     """P0：关闭会话带超时兜底；超时/异常/正常关闭后都清理会话登记的后代进程树并返回 warning。"""
     try:
         tmo = float(timeout if timeout is not None else (os.environ.get("BK_CLOSE_TIMEOUT") or 8.0))
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         tmo = 8.0
     tmo = max(0.2, tmo)
     out: list[str] = []
@@ -535,7 +535,7 @@ async def _handle_inject(s, p):
         if idx is not None:
             try:
                 idx = int(idx)
-            except Exception:
+            except (TypeError, ValueError):
                 idx = 0
             ops = st.get("ops") or []
             if idx < 0:
@@ -699,7 +699,7 @@ async def _handle_open_inner(payload):
         if raw is not None:
             try:
                 profile = bk_config.validate_profile_name(str(raw).strip())
-            except Exception as e:  # noqa: BLE001
+            except (OSError, ValueError) as e:
                 return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": str(raw),
                                        "error": f"{type(e).__name__}: {e}",
                                        "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能使用保留设备名。"})
@@ -722,7 +722,7 @@ async def _handle_open_inner(payload):
                     bk_config.create_profile(profile, **{k: payload[k] for k in ("engine", "headless") if payload.get(k) is not None})
                     ephemeral.register(profile)
                     profile_created = ephemeral_created = True
-                except Exception as e:  # noqa: BLE001
+                except (OSError, ValueError) as e:
                     return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": profile,
                                            "error": f"{type(e).__name__}: {e}"})
             else:
@@ -735,13 +735,13 @@ async def _handle_open_inner(payload):
                 bk_config.create_profile(profile, **{k: payload[k] for k in ("engine", "headless") if payload.get(k) is not None})
                 ephemeral.register(profile)
                 profile_created = ephemeral_created = True
-            except Exception as e:  # noqa: BLE001
+            except (OSError, ValueError) as e:
                 return enrich_failure({"ok": False, "code": "INVALID_PROFILE", "profile": profile,
                                        "error": f"{type(e).__name__}: {e}"})
     else:
         try:
             profile_created = _ensure_open_profile(profile, payload)
-        except Exception as e:  # noqa: BLE001
+        except (OSError, ValueError) as e:
             return {"ok": False, "code": "INVALID_PROFILE", "profile": profile,
                     "error": f"{type(e).__name__}: {e}",
                     "hint": "profile 名称需为 1~40 位字母/数字/-/_，且不能与已有 profile 冲突。",
@@ -1267,7 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n)
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except Exception as e:
+        except (UnicodeDecodeError, ValueError) as e:
             raise _BadBody("invalid JSON body") from e
         if not isinstance(payload, dict):
             raise _BadBody("JSON body must be an object")
@@ -1340,7 +1340,7 @@ def _probe_health(port):
             data = json.loads(r.read().decode("utf-8"))
             if data.get("ok") and data.get("service") == "browserkit-daemon":
                 return data
-    except Exception:
+    except Exception:  # noqa: BLE001 - 本机探测边界，任何协议异常都按不可用处理
         return None
     return None
 
@@ -1348,7 +1348,7 @@ def _probe_health(port):
 def _same_root(a, b) -> bool:
     try:
         return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return str(a or "") == str(b or "")
 
 

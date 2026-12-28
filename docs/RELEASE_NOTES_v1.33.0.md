@@ -29,10 +29,17 @@
 5. **文档与版本**
    - `pyproject.toml`、`browserkit/__init__.py`、README、`docs/SKILL.md`、`docs/reference.md` 同步 `1.33.0`；
    - README 更新 v1.33.0 摘要与 TextML 说明；`docs/FEATURES.md` 增加维护性门禁条目；`docs/RELEASE.md` 更新 CI 四 job 说明。
+6. **路线与下载器编排拆分**
+   - `route.execute_request`（308 行）拆至 `browserkit/route_execute.py`，`route.py` 保留同签名薄包装与公共导出（1420 行）；
+   - `downloader.run`（264 行）拆至 `browserkit/downloader_run.py`，`downloader.py` 保留同签名薄包装并清理未用导入；
+   - 保留探索 dry-run/固化、复用统计、下载错误码、`next_action`、cookies 隐私展开与产物过滤行为。
+7. **宽异常审计（daemon / session / downloader）**
+   - 对纯本地解析、路径、环境变量、类型转换与子进程启动类 `except Exception` 收窄为具体异常（`OSError`/`ValueError`/`TypeError`/`ImportError`/`subprocess.SubprocessError` 等），保留浏览器/Playwright/HTTP 协议边界封套；
+   - 维护性指标 `broad_except` 从 `757` 降至 `725`；`daemon._memory_info`、`_rss_mb`、`_same_root` 等补充 `AttributeError`/`TypeError` 兜底，`_probe_health` 明确标注为协议探测边界。
 
 ## 验证 / Verification
 
-- `python scripts/check_maintainability.py`：OK（`lines=42091, long_funcs=37, max_nesting=10, broad_except=759, swallowed_except=0`）
+- `python scripts/check_maintainability.py`：OK（`lines=42069, long_funcs=35, max_nesting=10, broad_except=725, swallowed_except=0`）
 - `python -m ruff check browserkit proxyd scripts`：All checks passed（含 F401）
 - `python -m pytest tests/unit -q`：357 passed, 2 skipped（新增可选后端回归在本地无 sklearn/jieba 时 skip，CI 安装真实后端执行）
 - `python -m pytest tests/unit -q --cov=browserkit --cov-fail-under=60`：覆盖率约 64.7%

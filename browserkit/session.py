@@ -1112,7 +1112,7 @@ class Session(SessionEventsMixin):
     def _adaptive_thresholds(self):
         try:
             cfg = get_profile(self.profile)
-        except Exception:
+        except (OSError, ValueError, KeyError):
             cfg = {}
         return (float(cfg.get("adaptive_min_score", 45) or 45),
                 float(cfg.get("adaptive_min_margin", 10) or 10))
@@ -1721,7 +1721,7 @@ class Session(SessionEventsMixin):
                 if age <= 3.0 and (rt == "document" or method in ("POST", "PUT", "PATCH", "DELETE")):
                     pending.append({"method": method, "resource_type": rt,
                                     "url": (e.get("url") or "")[:180], "age_s": round(age, 1)})
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             pending = []
         loading = info.get("ready") == "loading"
         if info.get("ready") == "loading" or pending:

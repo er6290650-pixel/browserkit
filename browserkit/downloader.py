@@ -31,11 +31,10 @@ import shutil
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import config, paths, privacy_vault
+from . import config, paths
 
 VIDEO_EXT = {".mp4", ".mkv", ".flv", ".ts", ".webm", ".mov", ".m4v", ".avi", ".wmv", ".m3u8"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
@@ -214,7 +213,7 @@ _TOOLS_MARKERS = ("ytdlp", "ffmpeg", "aria2", "gallery-dl", "xhs-downloader", "n
 def _looks_like_tools_dir(p: Path) -> bool:
     try:
         return p.is_dir() and any((p / n).exists() for n in _TOOLS_MARKERS)
-    except Exception:
+    except OSError:
         return False
 
 
@@ -455,13 +454,13 @@ def _parse_json(text: str):
         return None
     try:
         return json.loads(s)
-    except Exception:
+    except (TypeError, ValueError):
         _log_ignore(__name__, "line 459")
     a, b = s.find("{"), s.rfind("}")
     if a != -1 and b > a:
         try:
             return json.loads(s[a:b + 1])
-        except Exception:
+        except (TypeError, ValueError):
             return None
     return None
 
@@ -649,7 +648,7 @@ def export_profile_cookies(profile: str) -> dict:
     ck_dir = paths.DOWNLOADS_DIR / "tool" / "_cookies"
     try:
         ck_dir.mkdir(parents=True, exist_ok=True)
-    except Exception:
+    except OSError:
         _log_ignore(__name__, "line 653")
     ck_file = ck_dir / f"{profile}.txt"
     try:
@@ -664,7 +663,7 @@ def export_profile_cookies(profile: str) -> dict:
     text = ""
     try:
         text = ck_file.read_text(encoding="utf-8", errors="replace")
-    except Exception:
+    except OSError:
         _log_ignore(__name__, "line 668")
     header = netscape_to_header(text)
     return {"ok": True, "cookies_file": str(ck_file), "cookie_header": header,
@@ -711,7 +710,7 @@ def _run_tbx(cap_id: str, spec: dict, values: dict, out_dir: Path | None, engine
     except subprocess.TimeoutExpired:
         return {"ok": False, "code": "DOWNLOAD_TIMEOUT", "error": f"下载超过 {timeout}s 被终止",
                 "hint": "调大 --timeout，或检查网络/代理（--proxy auto / --proxy direct）"}
-    except Exception as e:  # noqa: BLE001
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return {"ok": False, "code": "TBX_FAILED", "error": f"启动 tbx 失败: {type(e).__name__}: {e}"[:300],
                 "hint": "检查 BK_TBX_PY / tbx/python.path 指向的 Python；或用 --backend native"}
     env = _parse_json(r.stdout)
@@ -742,7 +741,7 @@ def _run_engine(cmd_path: Path, argv: list[str], cwd: Path, timeout: float | Non
         out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         err = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
         return -1, out, err + f"\n[timeout] 超过 {timeout}s", True
-    except Exception as e:  # noqa: BLE001
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return -1, "", f"{type(e).__name__}: {e}", False
 
 
@@ -750,7 +749,7 @@ def _parse_data(parse: str, stdout: str, stderr: str) -> dict:
     if parse == "ytdlp_info":
         try:
             j = json.loads(stdout)
-        except Exception:
+        except (TypeError, ValueError):
             return {"text": (stdout or stderr)[:4000]}
         return {
             "title": j.get("title"),
@@ -928,7 +927,7 @@ SNIFF_JS = r"""() => {
 def _filename_from_url(url: str) -> str:
     try:
         p = unquote(urlsplit(url).path)
-    except Exception:
+    except ValueError:
         return ""
     nm = p.rstrip("/").rsplit("/", 1)[-1]
     nm = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", nm).strip()
@@ -945,7 +944,7 @@ def classify_resource(url: str, content_type: str = "", resource_type: str = "",
         return None, "low", "non_http"
     try:
         sp = urlsplit(raw)
-    except Exception:
+    except ValueError:
         return None, "low", "bad_url"
     if sp.scheme not in ("http", "https"):
         return None, "low", "non_http"
@@ -1043,7 +1042,7 @@ KIND_ZH = {"stream": "视频流", "video": "视频", "audio": "音频", "image":
 def _url_ext(url: str) -> str:
     try:
         path = urlsplit(str(url or "")).path.lower()
-    except Exception:
+    except ValueError:
         return ""
     base = path.rstrip("/").rsplit("/", 1)[-1]
     if "." not in base:
@@ -1084,7 +1083,7 @@ def probe_file(path) -> dict:
         return {"ok": False, "path": str(p), "error": "文件不存在"}
     try:
         st = p.stat()
-    except Exception as e:  # noqa: BLE001
+    except OSError as e:
         return {"ok": False, "path": str(p), "error": str(e)[:200]}
     ext = p.suffix.lower().lstrip(".")
     res = {"ok": True, "path": str(p), "size": st.st_size, "ext": ext or None,
@@ -1214,7 +1213,7 @@ def _try_import(name: str) -> bool:
     try:
         __import__(name)
         return True
-    except Exception:
+    except ImportError:
         return False
 
 
@@ -1474,7 +1473,7 @@ def sniff(profile: str = "default", *, kind: str | None = None, include_all: boo
         cands = [c for c in cands if c["kind"] in allowed]
     try:
         lim = int(limit) if limit else 30
-    except Exception:
+    except (TypeError, ValueError):
         lim = 30
     lim = max(1, min(lim, 200))
     total = len(cands)
@@ -1572,261 +1571,9 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
         headers: list | None = None, insecure: bool = False, engine: str | None = None,
         dry_run: bool = False, timeout: float | None = None, no_cookies: bool = False,
         use_cookies: bool = False, backend: str | None = None, allow_outside: bool = False) -> dict:
-    t0 = time.time()
-    if isinstance(urls, str):
-        urls = [urls]
-    urls = [str(u).strip() for u in (urls or []) if str(u).strip()]
-    mode_l = str(mode or "auto").strip().lower()
-
-    def fail(code: str, error: str, hint: str | None = None, next_action=None, **extra) -> dict:
-        r = {"ok": False, "code": code, "error": error}
-        if hint:
-            r["hint"] = hint
-        if next_action:
-            r["next_action"] = next_action
-        r.update(extra)
-        return r
-
-    # 1) 能力路由
-    route_reason = "explicit"
-    if mode_l in ("auto", ""):
-        if not urls:
-            return fail("MISSING_URL", "缺少下载链接",
-                        "例：bk download video <url> / bk download file <url> / bk download auto <url>",
-                        {"action": "download", "params": {"mode": "caps"}})
-        cap_id, route_reason = auto_route(urls[0])
-    elif mode_l in MODE_ALIASES and MODE_ALIASES[mode_l] != "auto":
-        cap_id = MODE_ALIASES[mode_l]
-    elif mode_l in CAPABILITIES:
-        cap_id = mode_l
-    else:
-        return fail("UNKNOWN_MODE", f"未知下载模式: {mode}",
-                    "可用模式: auto / video(media) / info / gallery / xhs / stream / record / watch / file；"
-                    "或直接传能力 id（如 media.download、file.download）；看清单：bk download caps",
-                    {"action": "download", "params": {"mode": "caps"}})
-    cap = CAPABILITIES[cap_id]
-    spec = cap["params"]
-
-    # 2) URL 校验
-    if spec.get("url", {}).get("required") and not urls:
-        return fail("MISSING_URL", f"{cap_id} 需要 URL", cap["usage"],
-                    {"action": "download", "params": {"mode": cap_id}})
-    if cap_id == "media.xhs":
-        url_val = " ".join(urls) if urls else None
-    else:
-        if len(urls) > 1:
-            return fail("MULTI_URL_UNSUPPORTED",
-                        f"{cap_id} 一次只支持 1 个 URL（收到 {len(urls)} 个）；只有 xhs 支持多个空格分隔",
-                        "批量/循环下载请逐个调用，或用 file.download（aria2）传压缩包/单一直链；"
-                        "xhs 可写：bk download xhs \"url1 url2\"")
-        url_val = urls[0] if urls else None
-
-    # 3) 后端
-    backend_l = (backend or "").strip().lower()
-    if backend_l not in ("tbx", "native"):
-        backend_l = "tbx" if tbx_cli() else "native"
-    if backend_l == "tbx" and tbx_cli() is None:
-        return fail("TBX_NOT_FOUND", "未找到 agent gjb 的 tbx（<agent gjb>/tbx/cli.py 或 BK_TBX_CLI）",
-                    "设置 BK_TBX_CLI 指向 tbx/cli.py；或用 --backend native 直接调用本地引擎")
-    if use_cookies and not profile:
-        return fail("MISSING_PROFILE", "--use-cookies 需要配合 -p <profile> 使用",
-                    "例：bk download video <url> -p <profile> --use-cookies（需先 bk open -p <profile>，登录态复用默认关闭）",
-                    {"action": "open", "params": {"profile": "default", "url": "about:blank"}})
-
-    # 4) 代理
-    proxy_url, proxy_mode, perr = resolve_proxy(proxy, profile)
-    if perr:
-        return {**perr, "capability": cap_id, "backend": backend_l}
-
-    # 5) cookies（登录态复用默认关闭：仅显式 --use-cookies / --cookies / --cookie 才带）
-    cookies_file = str(Path(cookies).expanduser().resolve()) if cookies else None
-    cookie_str = cookie
-    cookie_info = None
-    cookie_mode = "explicit" if (cookies_file or cookie_str) else "off"
-    if profile and use_cookies and not no_cookies and not cookies_file and not cookie_str:
-        if any(k in spec for k in ("cookies", "cookie", "header")):
-            if dry_run:
-                # dry-run 不碰浏览器/文件：只展示计划中的 cookies 路径与占位头
-                cookies_file = str(paths.DOWNLOADS_DIR / "tool" / "_cookies" / f"{profile}.txt")
-                cookie_str = f"<cookies-from-profile:{profile}>"
-                cookie_info = {"profile": profile, "dry_run": True}
-            else:
-                ex = export_profile_cookies(profile)
-                if not ex.get("ok"):
-                    return {**ex, "capability": cap_id, "backend": backend_l}
-                cookies_file = ex.get("cookies_file")
-                cookie_str = ex.get("cookie_header") or None
-                cookie_info = {"profile": profile, "count": ex.get("count"), "file": cookies_file}
-            cookie_mode = "profile"
-
-    # 5.1) v1.11：--cookie / --header 里的 <bk:...> 引用在子进程启动前由隐私库展开（回执仍只显示引用）
-    try:
-        ctx = {"sink": "download", "profile": profile or ""}
-        if isinstance(cookie_str, str) and privacy_vault.has_token(cookie_str):
-            cookie_str = privacy_vault.expand(cookie_str, strict=True, context=ctx)
-        if headers:
-            headers = privacy_vault.expand_deep(list(headers), strict=True, context=ctx)
-    except privacy_vault.VaultError as e:
-        return fail(e.code, e.message, "用 bk privacy list 查看引用；privacy add 重新入库后再试。",
-                    {"action": "privacy", "params": {"privacy_cmd": "list"}})
-
-    # 6) 输出目录
-    has_out = "out" in spec
-    run_id = "dl-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
-    out_dir = None
-    if has_out:
-        out_dir = Path(out).expanduser().resolve() if out else (paths.DOWNLOADS_DIR / "tool" / run_id)
-        if out and not allow_outside and not _path_within(out_dir, paths.DOWNLOADS_DIR):
-            return fail("OUTSIDE_DOWNLOADS_DIR",
-                        f"--out 必须位于下载目录内（{paths.DOWNLOADS_DIR}），实际: {out_dir}",
-                        "改用默认目录，或显式加 --allow-outside 允许写到下载目录之外",
-                        {"action": "download", "params": {"mode": cap_id, "allow_outside": True}})
-        if not dry_run:
-            try:
-                out_dir.mkdir(parents=True, exist_ok=True)
-            except Exception as e:  # noqa: BLE001
-                return fail("BAD_OUT", f"创建输出目录失败: {e}", "换一个可写目录：--out D:\\downloads")
-
-    # 6) 组装参数 values
-    values: dict = {}
-    for k, meta in spec.items():
-        if "default" in meta:
-            values[k] = meta["default"]
-    if "url" in spec:
-        values["url"] = url_val
-    if format and "format" in spec:
-        values["format"] = format
-    if name and "name" in spec:
-        values["name"] = name
-    if quality and "quality" in spec:
-        values["quality"] = quality
-    if cookies_file and "cookies" in spec:
-        values["cookies"] = cookies_file
-    if cookie_str and "cookie" in spec:
-        values["cookie"] = cookie_str
-    if out_dir is not None:
-        values["out"] = str(out_dir)
-    if proxy_url and "proxy" in spec:
-        values["proxy"] = proxy_url
-    warnings = []
-    if "header" in spec:
-        hdrs = [str(h) for h in (headers or []) if str(h).strip()]
-        if cap_id == "file.download":
-            if cookie_str and not any(h.lower().startswith("cookie:") for h in hdrs):
-                hdrs.append(f"Cookie: {cookie_str}")
-            values["header"] = hdrs
-        else:  # stream.download: 单 header 字符串
-            if len(hdrs) > 1:
-                warnings.append("stream.download 只支持 1 个 --header，已使用第一个（其余忽略）")
-            if cookie_str and not hdrs:
-                hdrs = [f"Cookie: {cookie_str}"]
-            if hdrs:
-                values["header"] = hdrs[0]
-    if cap_id == "file.download" and insecure:
-        values["insecure"] = spec["insecure"]["flag"]
-
-    # 7) 执行
-    before = _snapshot_dir(out_dir) if out_dir is not None else {}
-    raw = None
-    if backend_l == "tbx":
-        env = _run_tbx(cap_id, spec, values, out_dir, engine, dry_run, timeout)
-        raw = env
-        env_backend = "tbx"
-    else:
-        env = _run_native(cap_id, cap, values, out_dir, engine, dry_run, timeout, before)
-        raw = env
-        env_backend = "native"
-
-    ok = bool(raw.get("ok"))
-    res = dict(raw)
-    res["ok"] = ok
-    res["backend"] = env_backend
-    res["capability"] = cap_id
-    res["route_reason"] = route_reason
-    res["url"] = url_val
-    res["out_dir"] = str(out_dir) if out_dir else None
-    res["proxy_mode"] = proxy_mode
-    res["login_mode"] = cookie_mode
-    res["elapsed_ms"] = int((time.time() - t0) * 1000)
-    if profile:
-        res["profile"] = profile
-    if url_val and cap_id != "media.info" and "media_origin" not in res:
-        _cap_kind = {"media.download": "video", "media.gallery": "image", "media.xhs": "file",
-                     "stream.download": "stream", "stream.record": "stream", "stream.watch": "stream",
-                     "file.download": "file"}
-        _fmt = "magnet" if str(url_val).lower().startswith("magnet:") else _format_from_url(url_val)
-        res["media_origin"] = {"id": None, "label": _make_label(_cap_kind.get(cap_id, "file"), url_val, "", "", _fmt),
-                               "format": _fmt, "kind": _cap_kind.get(cap_id, "file"),
-                               "origin": {"page_url": None, "page_title": None},
-                               "source": "命令行直接传入 URL", "url": url_val}
-    if cookie_info:
-        res["cookies_from"] = cookie_info
-    elif (profile and not no_cookies and not use_cookies and not cookies_file and not cookie_str
-          and any(k in spec for k in ("cookies", "cookie", "header"))):
-        res["cookies_hint"] = ("登录态复用默认关闭：-p 只借该 profile 的代理/日志标记；"
-                               "需要复用该浏览器登录态请加 --use-cookies（需先 bk open -p <profile>）或 --cookies/--cookie")
-    if no_cookies and use_cookies:
-        warnings.append("--no-cookies 优先：已忽略 --use-cookies，不导出登录态")
-    if warnings:
-        res["warnings"] = list(res.get("warnings") or []) + warnings
-    if ok and url_val and not dry_run and isinstance(res.get("data"), dict) and "url" not in res["data"]:
-        res["data"]["url"] = url_val  # 便于后续对照
-
-    if res.get("dry_run"):
-        res.setdefault("hint", "dry-run：未实际下载；去掉 --dry-run 执行。tbx 后端 engines 为 tbx 实际将执行的命令。")
-        return res
-
-    if ok:
-        # 过滤掉运行前已存在且未变化的文件
-        arts = res.get("artifacts") or []
-        if out_dir is not None and before:
-            filtered = []
-            for a in arts:
-                p = a.get("path")
-                try:
-                    st = Path(p).stat()
-                    if before.get(str(Path(p))) == (st.st_size, st.st_mtime_ns):
-                        continue
-                except Exception:
-                    _log_ignore(__name__, "line 1791")
-                filtered.append(a)
-            arts = filtered
-            res["artifacts"] = arts
-        if out_dir is not None and not arts:
-            arts = collect_artifacts(out_dir, before)
-            res["artifacts"] = arts
-        for a in arts:
-            if a.get("path") and not a.get("format"):
-                try:
-                    fi = probe_file(a["path"])
-                    if fi.get("ok"):
-                        for k in ("format", "format_long", "mime", "category", "duration_s"):
-                            if fi.get(k) is not None:
-                                a[k] = fi[k]
-                        if fi.get("streams"):
-                            a["streams"] = fi["streams"]
-                        if fi.get("tool"):
-                            a["format_tool"] = fi["tool"]
-                except Exception:
-                    _log_ignore(__name__, "line 1811")
-        total = sum(int(a.get("bytes") or 0) for a in arts)
-        res["files"] = len(arts)
-        res["total_bytes"] = total
-        res.pop("code", None)
-        hint = "产物已落盘到 out_dir；复盘：bk logs tail --action download"
-        if cap_id in ("stream.record", "stream.watch"):
-            hint = "录制已结束（或进程退出）；产物见 artifacts；直播录制为阻塞命令"
-        res.setdefault("hint", hint)
-    else:
-        err = res.get("error")
-        if isinstance(err, dict):
-            res["code"] = err.get("code") or res.get("code") or "ALL_FAILED"
-            res["error"] = err.get("message") or err.get("error") or json.dumps(err, ensure_ascii=False)[:300]
-            if err.get("hint"):
-                res.setdefault("hint", err["hint"])
-        res.setdefault("code", "ALL_FAILED")
-        if not res.get("error"):
-            res["error"] = "下载失败"
-        res.setdefault("hint", _fail_hint(cap_id))
-        res.setdefault("next_action", {"action": "download", "params": {"mode": cap_id, "url": url_val or "", "out": res.get("out_dir")}})
-    return res
+    """执行一次下载请求（委托 ``downloader_run.run``，保持公共入口）。"""
+    from .downloader_run import run as _run
+    return _run(mode, urls, profile=profile, cookies=cookies, cookie=cookie, proxy=proxy, out=out,
+                format=format, name=name, quality=quality, headers=headers, insecure=insecure,
+                engine=engine, dry_run=dry_run, timeout=timeout, no_cookies=no_cookies,
+                use_cookies=use_cookies, backend=backend, allow_outside=allow_outside)

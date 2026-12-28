@@ -10,7 +10,7 @@
     "browserkit/daemon.py": 1469,
     "browserkit/daemon_actions.py": 542,
     "browserkit/dataset.py": 1808,
-    "browserkit/downloader.py": 1832,
+    "browserkit/downloader.py": 1579,
     "browserkit/ecosystem/feedback.py": 509,
     "browserkit/ecosystem/sites.py": 1188,
     "browserkit/fingerprint.py": 181,
@@ -24,7 +24,7 @@
     "browserkit/privacy.py": 592,
     "browserkit/privacy_vault.py": 671,
     "browserkit/prompt_guard.py": 871,
-    "browserkit/route.py": 1724,
+    "browserkit/route.py": 1420,
     "browserkit/route_community.py": 679,
     "browserkit/route_eval.py": 946,
     "browserkit/session.py": 2179,
@@ -33,9 +33,9 @@
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 759,
-    "lines": 42091,
-    "long_funcs": 37,
+    "broad_except": 725,
+    "lines": 42069,
+    "long_funcs": 35,
     "max_nesting": 10,
     "swallowed_except": 0
   }
