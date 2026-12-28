@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Maintainability gate (ratchet: no growth in large files / long functions / nesting / broad except)
+        run: python scripts/check_maintainability.py
       - name: Install test deps (offline-safe subset)
         run: |
           python -m pip install --upgrade pip
