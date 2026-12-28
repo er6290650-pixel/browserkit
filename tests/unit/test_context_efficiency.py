@@ -308,7 +308,7 @@ def test_external_result_uses_profile_guard_mode(monkeypatch):
 def test_mcp_slim_toolset_and_pagination_schemas(monkeypatch):
     full = mcp_server.select_tools("full")
     core = mcp_server.select_tools("core")
-    assert len(full) == len(mcp_server.TOOLS) == 64
+    assert len(full) == len(mcp_server.TOOLS) == 65
     assert 10 <= len(core) <= 20
     names = {t["name"] for t in core}
     assert {"browser_open", "browser_snapshot", "browser_click", "browser_batch",

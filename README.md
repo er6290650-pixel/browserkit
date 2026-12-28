@@ -3,7 +3,7 @@
 **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
 **Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
-[![version](https://img.shields.io/badge/version-1.28.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
+[![version](https://img.shields.io/badge/version-1.29.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
@@ -372,6 +372,19 @@ bk dataset probe https://example.com  # DNS/TCP/TLS/TTFB/bandwidth + site techno
 bk dataset clean                      # deterministic clean + UTC-hour buckets + privacy audit
 bk dataset export                     # share-safe bundle (hosts hashed, no raw IP/URL/body/cookies)
 bk dataset upload --file <bundle> --repo owner/repo --yes   # explicit gh release asset upload
+
+# v1.29 (experimental): local classical-ML text toolkit — TextML, no LLM calls, no upload
+bk textml status                      # built-in/optional backends + six local capabilities
+bk textml tfidf train --data cls.jsonl --name tf_demo --epochs 30   # TF-IDF (word + char n-grams) + linear softmax
+bk textml tfidf predict --name tf_demo --text "支付订单失败"
+bk textml fasttext train --data cls.jsonl --name ft_demo            # fastText adapter, hashed n-gram fallback
+bk textml tabular train --data tab.jsonl --name tab_demo            # text TF-IDF + structured/enum features fusion
+bk textml ner train --data ner.jsonl --name ner_demo                # structured perceptron BIO + Viterbi NER
+bk textml ner tag --name ner_demo --text "支付失败"
+bk textml bm25 index --data docs.jsonl --name bm_demo               # pure-Python BM25 local index
+bk textml bm25 search --name bm_demo --query "支付结算" --top-k 5
+bk textml vw train --data cls.jsonl --name vw_demo                  # VW adapter, hashing-trick online fallback
+bk textml list && bk textml clear --yes                             # inspect / clear data/textml artifacts
 bk telemetry off                      # stop collecting (keeps existing local telemetry)
 bk telemetry clear --yes              # remove local telemetry events
 bk batch validate flow.json           # v1.18: validate steps JSON, return redacted plan (no browser)
@@ -396,6 +409,8 @@ Release automation (v1.20) chains preflight, unit tests, lite-bundle build, bund
 Real-device fingerprint alignment (v1.20.1) makes headless Chromium match the host machine's real Chrome baseline on verifiable page signals: logical screen size/DPR, realistic window bounds, native UA-CH metadata and main-world/Worker/iframe consistency; `bk fp check` now compares against the host screen baseline. It is a local consistency check for sites you own or are authorized to test — **not** a guarantee of passing every site's anti-bot checks, not a sandbox, and not a tool for bypassing login, CAPTCHA, access controls, paywalls, risk controls or rate limits. IP/proxy egress, account behavior and network/TLS fingerprints remain your responsibility. See [`docs/MODES.md`](docs/MODES.md) for the full bilingual disclaimer.
 
 Fingerprint protocol probes & online benchmark audit (v1.21) add local CDP `Runtime.enable` leak and WebRTC/proxy-timezone checks to `bk fp check`; `bk fp audit` stays offline unless you explicitly pass `--online` (MCP `online=true`). Online mode visits public test pages for QA on sites you own or are authorized to test, keeps only redacted keyword/failed-row summaries (no full HTML/screenshots/Cookies, IPs masked), never uploads anything, and is **not** a guarantee of passing any site's anti-bot checks or a tool for bypassing login, CAPTCHA, access controls, paywalls, risk controls or rate limits. See [`docs/MODES.md`](docs/MODES.md) for the full bilingual disclaimer.
+
+TextML (v1.29) is an **experimental** local classical-ML text toolkit (TF-IDF linear classifier, fastText adapter with hashed n-gram fallback, text + structured feature fusion, structured-perceptron NER, pure-Python BM25, VW online adapter with hashing-trick fallback). It runs entirely on local CPU with **no LLM calls, no network, no upload**; optional third-party packages are detected but missing packages either fall back to built-in implementations or return `BACKEND_MISSING` when explicitly requested. Models and BM25 indexes may contain training vocabulary or raw text and stay under local `data/textml/`; clear them with `bk textml clear --yes` or `bk data clean --what textml --yes`. Classical models need labeled data and are not a substitute for LLMs on semantic reasoning; see [`docs/TEXTML.md`](docs/TEXTML.md) for the full bilingual disclaimer.
 
 Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web text is explicitly marked untrusted, common injection/exfiltration signals and hidden DOM instructions are scanned, and risky actions can reuse the confirmation brake. It is **not** a model judge, sandbox, or a 100% guarantee, and it does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; see the full bilingual disclaimer in [`docs/MODES.md`](docs/MODES.md).
 
@@ -424,6 +439,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
 - **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
 - **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / evaluate / assign / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`/`--dataset`/`--strategies`/`--baseline`/`--bootstrap`/`--unit`/`--variants`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；决策日志 + 离线/模拟评估 + CI/显著性 + 确定性 A/B 分流；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
+- **TextML / 传统机器学习文本工具链（实验性，v1.29）** `textml` (`status / list / clear --yes / tfidf train|predict / fasttext train|predict / tabular train|predict / ner train|tag / bm25 index|search / vw train|predict`)；六项本地 CPU 文本能力：TF-IDF 线性分类、fastText 适配（缺失回退 hashed n-gram）、文本+结构化特征融合、结构化感知机 NER、纯 Python BM25 检索、VW 在线学习适配（缺失回退 hashing-trick）；零第三方依赖可运行，模型/索引默认本地 `data/textml/`，不联网不上传；MCP `browser_textml`；见 [`docs/TEXTML.md`](docs/TEXTML.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
@@ -439,7 +455,7 @@ Full command reference / 完整命令：[`docs/reference.md`](docs/reference.md)
   "mcpServers": {
     "browserkit": {
       "command": "browserkit-mcp",
-      // v1.24 recommended slim start (15 core tools; default full = 63 tools)
+      // v1.24 recommended slim start (15 core tools; default full = 65 tools)
       "env": { "BK_MCP_TOOLS": "core" }
     }
   }
@@ -485,7 +501,8 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_CONFIRM_FILE` | `data/confirmations.json` | pending confirmations and one-time confirm tokens / 待确认项与一次性确认 token |
 | `BK_CONFIRM_TTL` | `120` | confirmation/token TTL in seconds / 确认与 token 有效期（秒） |
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
-| `BK_MCP_TOOLS` | `full` (63 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
+| `BK_MCP_TOOLS` | `full` (65 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
+| `BK_TEXTML_DIR` | `data/textml` | experimental TextML model/index root (local-only; `bk textml clear --yes`) / 实验性 TextML 模型与索引目录 |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构

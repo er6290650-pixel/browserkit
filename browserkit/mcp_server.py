@@ -9,7 +9,7 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from . import (__version__, client, config, dataset, downloader, engine_health, modes, paths, plugins, preferences,  # noqa: E402
-               privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry)
+               privacy, privacy_vault, proxy_pool, proxy_sources, safety, telemetry, textml)
 from .ecosystem import common as eco_common, feedback as eco_feedback, manager as eco_manager, sites as eco_sites  # noqa: E402
 
 S = {"type": "string"}
@@ -217,6 +217,19 @@ TOOLS = [
          "url": S, "samples": I, "max_bytes": I, "bandwidth_bytes": I, "timeout": {"type": "number"},
          "share": B, "limit": I, "kind": {"type": "string", "enum": ["probe", "command", "cli"]},
          "out": S, "llm": B, "repo": S, "yes": B}}},
+    {"name": "browser_textml",
+     "description": "实验性传统机器学习文本工具链 TextML（v1.29，experimental，全部本地 CPU、不联网、不上传）：零依赖可运行，可选第三方包缺失时自动回退或返回 BACKEND_MISSING。六项能力：task=tfidf（TF-IDF 词+字符 n-gram + 线性 softmax）、fasttext（fastText 适配器/内置 hashed n-gram 回退）、tabular（文本 TF-IDF + 结构化/枚举特征融合线性模型）、ner（结构化感知机序列标注 BIO+Viterbi）、vw（Vowpal Wabbit 适配器/内置 hashing-trick 在线线性回退），以及 bm25_index/bm25_search 本地 BM25 检索。action=status/list/clear、train（需 task+dataset+name）、predict（需 task+name+texts，tabular 可带 rows 或 features）、ner_tag（需 name+texts）、bm25_index（需 dataset+name）、bm25_search（需 name+query）。模型和 BM25 索引可能含训练词表或原文，默认保存在本机 data/textml/，不会自动上传；clear 需 yes=true；数据格式详见 docs/TEXTML.md。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "list", "clear", "train", "predict", "ner_tag", "bm25_index", "bm25_search"]},
+         "task": {"type": "string", "enum": ["tfidf", "tfidf_linear", "fasttext", "tabular", "ner", "vw"]},
+         "dataset": S, "name": S, "backend": S,
+         "epochs": I, "epoch": I, "lr": {"type": "number"}, "l2": {"type": "number"},
+         "min_df": I, "max_features": I, "char_ngrams": {"type": ["string", "array"]},
+         "jieba": B, "include_word": B, "test_ratio": {"type": "number"}, "seed": I,
+         "word_ngrams": I, "dim": I, "nbits": I,
+         "text": S, "texts": {"type": "array", "items": S},
+         "features": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}},
+         "query": S, "top_k": I, "k1": {"type": "number"}, "b": {"type": "number"}, "yes": B}}},
     {"name": "browser_batch",
      "description": "批量与声明式脚本工作流（v1.18）：一次调用按顺序执行多个既有动作（默认 compact 精简回执 + 聚合结果，显著降低一步一调用的 token/往返开销）。mode=batch(默认) 仅固定步骤序列；mode=script 支持 vars/${var}/as/set 与 when/if/repeat/foreach 声明式控制流（纯 JSON，不编译/不 eval 本地代码）。steps 内动作同 /action（另支持 open/close），但禁止 confirm/confirm_list 自我批准；命中不可逆动作时强制停止并返回 status=confirmation_required + confirm_id，须独立调用 browser_confirm approve 后把 confirm_token 放进该步骤重试。dry_run=true 仅校验结构；final_snapshot 可自动附带最终快照（snapshot）。本 MCP 工具不暴露任意本地代码执行；本地 Python 脚本仅通过 CLI `bk script run <file.py> --allow-code` 显式 opt-in。注意：批量编排不是沙箱，也不绕过站点条款与访问控制。",
      "inputSchema": {"type": "object", "properties": {
@@ -566,6 +579,77 @@ def call_tool(name, args):
         if act == "clear":
             return dataset.clear_records(yes=bool(args.get("yes")))
         return dataset.status()
+    if name == "browser_textml":
+        act = args.get("action") or "status"
+        task = (args.get("task") or "").strip().lower()
+        if act == "status":
+            return textml.status()
+        if act == "list":
+            return textml.list_models()
+        if act == "clear":
+            return textml.clear(yes=bool(args.get("yes")))
+        if act == "bm25_index":
+            if not args.get("dataset") or not args.get("name"):
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                        "error": "bm25_index 需要 dataset 与 name"}
+            return textml.index_bm25(
+                args["dataset"], name=args["name"], k1=args.get("k1", 1.5), b=args.get("b", 0.75),
+                char_ngrams=args.get("char_ngrams", "2,3"), use_jieba=bool(args.get("jieba")))
+        if act == "bm25_search":
+            if not args.get("name") or not args.get("query"):
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                        "error": "bm25_search 需要 name 与 query"}
+            return textml.search_bm25(args["name"], args["query"], top_k=int(args.get("top_k") or 5))
+        if act == "train":
+            if not task or not args.get("dataset") or not args.get("name"):
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                        "error": "train 需要 task(tfidf/fasttext/tabular/ner/vw)、dataset 与 name"}
+            kw = {}
+            for k in ("backend", "epochs", "lr", "l2", "min_df", "max_features", "seed",
+                      "test_ratio", "epoch", "word_ngrams", "dim", "nbits"):
+                if args.get(k) is not None:
+                    kw[k] = args[k]
+            if args.get("char_ngrams") is not None:
+                kw["char_ngrams"] = args["char_ngrams"]
+            if args.get("jieba") is not None:
+                kw["use_jieba"] = bool(args.get("jieba"))
+            if args.get("include_word") is not None:
+                kw["include_word"] = bool(args.get("include_word"))
+            if task in ("ner",):
+                kw = {k: v for k, v in kw.items() if k in ("epochs", "seed", "backend")}
+            if task in ("fasttext",):
+                kw = {k: v for k, v in kw.items() if k in ("backend", "epochs", "lr", "seed", "epoch", "word_ngrams", "dim", "nbits")}
+            if task in ("vw", "vowpalwabbit"):
+                kw = {k: v for k, v in kw.items() if k in ("backend", "epochs", "lr", "seed", "nbits")}
+            return textml.train_task(task, args["dataset"], args["name"], **kw)
+        if act in ("predict", "ner_tag", "tag"):
+            if not task and act in ("ner_tag", "tag"):
+                task = "ner"
+            if not task or not args.get("name"):
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                        "error": "predict 需要 task 与 name"}
+            texts = []
+            if isinstance(args.get("texts"), list):
+                texts.extend(str(x) for x in args["texts"])
+            if args.get("text") is not None:
+                texts.append(str(args["text"]))
+            rows = args.get("rows") if isinstance(args.get("rows"), list) else None
+            if task in ("tabular", "table"):
+                if rows is None:
+                    rows = [{"text": t, "features": args.get("features") if isinstance(args.get("features"), dict) else {}} for t in texts]
+                if not rows:
+                    return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                            "error": "tabular predict 需要 texts 或 rows"}
+                if not texts:
+                    texts = [str(r.get("text") or "") for r in rows if isinstance(r, dict)]
+                return textml.predict_task(task, args["name"], texts, rows=rows)
+            if not texts:
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
+                        "error": "predict 需要 texts 或 text"}
+            return textml.predict_task(task, args["name"], texts)
+        return {"ok": False, "experimental": True, "code": "BAD_ACTION",
+                "error": f"未知 action: {act}",
+                "hint": "status/list/clear/train/predict/ner_tag/bm25_index/bm25_search"}
     if name == "browser_batch":
         mode = args.get("mode") or "batch"
         steps = args.get("steps")

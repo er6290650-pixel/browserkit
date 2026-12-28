@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore")
 
 from . import (__version__, batch, client, config, data_clean, dataset, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
                output, paths, pipeline, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
-               result_store, route, safety, session, spec, telemetry)
+               result_store, route, safety, session, spec, telemetry, textml)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 from .agent.contract import attach_next_command, enrich_failure  # noqa: E402
 
@@ -217,6 +217,88 @@ def _cmd_dataset(args):
         return {"ok": True, "count": len(recs), "records": recs,
                 "note": "仅本地隐私消除记录；公开域名保留，IP/内网主机仅短哈希。"}
     return dataset.status()
+
+
+def _read_pred_inputs(args, allow_features: bool = False):
+    """TextML 预测输入：--text 可重复（- 读 stdin），或 --file JSONL/纯文本行。"""
+    texts = []
+    rows = []
+    file_path = getattr(args, "file", None)
+    if file_path:
+        try:
+            raw = sys.stdin.read() if file_path == "-" else Path(file_path).expanduser().read_text(encoding="utf-8-sig")
+        except Exception as e:  # noqa: BLE001
+            return None, None, f"读取预测文件失败: {type(e).__name__}: {e}"
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+                    texts.append(str(obj.get("text") or ""))
+                    continue
+            except Exception:
+                pass
+            texts.append(line)
+            rows.append({"text": line})
+    for t in (getattr(args, "text", None) or []):
+        if t == "-":
+            t = sys.stdin.read()
+        texts.append(str(t))
+        rows.append({"text": str(t)})
+    if not texts:
+        return None, None, "需要 --text TEXT（可重复，- 读 stdin）或 --file FILE"
+    if allow_features and getattr(args, "features", None):
+        try:
+            feats = json.loads(args.features)
+            if not isinstance(feats, dict):
+                return None, None, "--features 必须是 JSON 对象"
+        except Exception as e:  # noqa: BLE001
+            return None, None, f"--features 解析失败: {e}"
+        if len(rows) == 1:
+            rows[0]["features"] = feats
+        else:
+            for r in rows:
+                r.setdefault("features", feats)
+    return texts, rows, None
+
+
+def _cmd_textml(args):
+    sub = getattr(args, "textml_cmd", None) or "status"
+    if sub in ("status", None):
+        return textml.status()
+    if sub == "list":
+        return textml.list_models()
+    if sub == "clear":
+        return textml.clear(yes=bool(getattr(args, "yes", False)))
+    if sub == "bm25":
+        act = getattr(args, "textml_action", None) or "index"
+        if act == "index":
+            return textml.index_bm25(args.data, name=args.name, k1=args.k1, b=args.b,
+                                      char_ngrams=args.char_ngrams, use_jieba=bool(args.jieba))
+        return textml.search_bm25(args.name, args.query, top_k=args.top_k)
+    act = getattr(args, "textml_action", None) or "train"
+    if act == "train":
+        kw = {}
+        for k in ("backend", "epochs", "lr", "l2", "min_df", "max_features", "char_ngrams",
+                  "include_word", "use_jieba", "test_ratio", "seed", "epoch", "word_ngrams", "dim", "nbits"):
+            if hasattr(args, k):
+                kw[k] = getattr(args, k)
+        if sub == "ner":
+            kw = {k: kw[k] for k in ("epochs", "seed", "backend") if k in kw}
+        if sub in ("fasttext", "vw"):
+            keep = {"backend", "epochs", "lr", "seed", "nbits"}
+            if sub == "fasttext":
+                keep |= {"epoch", "word_ngrams", "dim"}
+            kw = {k: kw[k] for k in keep if k in kw}
+        return textml.train_task(sub, args.data, args.name, **kw)
+    texts, rows, err = _read_pred_inputs(args, allow_features=(sub == "tabular"))
+    if err:
+        return {"ok": False, "experimental": True, "code": "MISSING_TEXT", "error": err,
+                "hint": "bk textml <task> predict --name NAME --text '文本' 或 --file preds.jsonl"}
+    return textml.predict_task(sub, args.name, texts, rows=rows if sub == "tabular" else None)
 
 
 def _read_flow_text(path):
@@ -1450,6 +1532,116 @@ def build_parser():
     q = dsps.add_parser("clear", help="清理本地 dataset 记录与导出（保留 config.json；必须 --yes）")
     q.add_argument("--yes", action="store_true", help="显式确认清理")
 
+    # v1.29：实验性传统机器学习文本工具链 TextML（六项能力，全部本地 CPU，可选第三方后端）
+    tp = sub.add_parser("textml", aliases=["tml"],
+                        help="TextML【实验性】：tfidf / fasttext / tabular / ner / bm25 / vw 传统机器学习文本工具链")
+    tsps = tp.add_subparsers(dest="textml_cmd")
+    tsps.add_parser("status", help="查看 TextML 状态、内置/可选后端与六项能力（默认）")
+    tsps.add_parser("list", help="列出本地已训练的模型与 BM25 索引")
+    q = tsps.add_parser("clear", help="清理本地 data/textml 下模型与索引（必须 --yes）")
+    q.add_argument("--yes", action="store_true", help="显式确认清理")
+
+    def _add_train_common(pp, name_default):
+        pp.add_argument("--data", required=True, help="训练数据文件（JSONL；具体字段见 docs/TEXTML.md）")
+        pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
+
+    def _add_pred_common(pp, name_default):
+        pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
+        pp.add_argument("--text", action="append", default=None, help="待预测文本，可重复；- 表示从 stdin 读")
+        pp.add_argument("--file", default=None, help="批量预测文件：JSONL（每行 {text,...}）或纯文本每行一条")
+
+    # 1) TF-IDF + 线性分类
+    q = tsps.add_parser("tfidf", help="【实验性】TF-IDF（词+字符 n-gram）+ 线性 softmax 分类器")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("train", help="训练 TF-IDF 线性分类器")
+    _add_train_common(qq, "tfidf")
+    qq.add_argument("--backend", default="auto", choices=["auto", "builtin", "sklearn"])
+    qq.add_argument("--epochs", type=int, default=30)
+    qq.add_argument("--lr", type=float, default=0.5)
+    qq.add_argument("--l2", type=float, default=1e-4)
+    qq.add_argument("--min-df", type=int, default=1)
+    qq.add_argument("--max-features", type=int, default=textml.DEFAULT_MAX_FEATURES)
+    qq.add_argument("--char-ngrams", default="2,3", help="字符 n-gram 长度，逗号分隔（默认 2,3；范围 1-8）")
+    qq.add_argument("--no-word", dest="include_word", action="store_false", default=True, help="只用字符 n-gram")
+    qq.add_argument("--jieba", dest="use_jieba", action="store_true", help="可选 jieba 中文分词（缺失自动回退）")
+    qq.add_argument("--test-ratio", type=float, default=0.0, help="留出评估比例（0=不切分，仅报训练集指标）")
+    qq.add_argument("--seed", type=int, default=42)
+    qq = qa.add_parser("predict", help="用 TF-IDF 模型预测文本类别")
+    _add_pred_common(qq, "tfidf")
+
+    # 2) fastText 适配器
+    q = tsps.add_parser("fasttext", help="【实验性】fastText 监督分类（缺失时回退内置 hashed n-gram 线性模型）")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("train", help="训练 fastText 或内置回退分类器")
+    _add_train_common(qq, "fasttext")
+    qq.add_argument("--backend", default="auto", choices=["auto", "fasttext", "builtin"])
+    qq.add_argument("--epoch", type=int, default=5)
+    qq.add_argument("--epochs", type=int, default=20, help="内置回退训练轮数/或 fastText epoch 参考")
+    qq.add_argument("--lr", type=float, default=0.1)
+    qq.add_argument("--word-ngrams", type=int, default=2)
+    qq.add_argument("--dim", type=int, default=16)
+    qq.add_argument("--nbits", type=int, default=14)
+    qq.add_argument("--seed", type=int, default=42)
+    qq = qa.add_parser("predict", help="预测文本类别")
+    _add_pred_common(qq, "fasttext")
+
+    # 3) 文本 + 结构化特征融合
+    q = tsps.add_parser("tabular", help="【实验性】文本 TF-IDF + 结构化/枚举特征融合线性分类")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("train", help="训练文本+特征融合模型")
+    _add_train_common(qq, "tabular")
+    qq.add_argument("--backend", default="auto", choices=["auto", "builtin", "linear", "catboost", "lightgbm"])
+    qq.add_argument("--epochs", type=int, default=40)
+    qq.add_argument("--lr", type=float, default=0.5)
+    qq.add_argument("--l2", type=float, default=1e-4)
+    qq.add_argument("--max-features", type=int, default=textml.DEFAULT_MAX_FEATURES)
+    qq.add_argument("--char-ngrams", default="2,3")
+    qq.add_argument("--jieba", dest="use_jieba", action="store_true")
+    qq.add_argument("--test-ratio", type=float, default=0.0)
+    qq.add_argument("--seed", type=int, default=42)
+    qq = qa.add_parser("predict", help="用文本+特征融合模型预测")
+    _add_pred_common(qq, "tabular")
+    qq.add_argument("--features", default=None, help="配合单个 --text 的结构化特征 JSON 对象")
+
+    # 4) 序列标注 / NER
+    q = tsps.add_parser("ner", help="【实验性】结构化感知机序列标注/NER（BIO + Viterbi）")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("train", help="训练 NER 序列标注器（JSONL tokens/labels）")
+    _add_train_common(qq, "ner")
+    qq.add_argument("--backend", default="auto", choices=["auto", "builtin", "crf"])
+    qq.add_argument("--epochs", type=int, default=12)
+    qq.add_argument("--seed", type=int, default=42)
+    qq = qa.add_parser("tag", help="对文本做 NER 标注")
+    _add_pred_common(qq, "ner")
+
+    # 5) BM25 检索
+    q = tsps.add_parser("bm25", help="【实验性】本地 BM25 索引与检索")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("index", help="构建 BM25 索引（JSONL {id,text} 或纯文本每行一篇）")
+    qq.add_argument("--data", required=True)
+    qq.add_argument("--name", default="bm25")
+    qq.add_argument("--k1", type=float, default=1.5)
+    qq.add_argument("--b", type=float, default=0.75)
+    qq.add_argument("--char-ngrams", default="2,3")
+    qq.add_argument("--jieba", action="store_true")
+    qq = qa.add_parser("search", help="BM25 检索")
+    qq.add_argument("--name", default="bm25")
+    qq.add_argument("--query", required=True)
+    qq.add_argument("--top-k", type=int, default=5)
+
+    # 6) Vowpal Wabbit 在线学习
+    q = tsps.add_parser("vw", help="【实验性】Vowpal Wabbit 在线学习（缺失时回退内置 hashing-trick 线性模型）")
+    qa = q.add_subparsers(dest="textml_action", required=True)
+    qq = qa.add_parser("train", help="训练 VW 或内置回退在线模型")
+    _add_train_common(qq, "vw")
+    qq.add_argument("--backend", default="auto", choices=["auto", "vw", "vowpalwabbit", "builtin"])
+    qq.add_argument("--epochs", type=int, default=10)
+    qq.add_argument("--lr", type=float, default=0.1)
+    qq.add_argument("--nbits", type=int, default=14)
+    qq.add_argument("--seed", type=int, default=42)
+    qq = qa.add_parser("predict", help="预测文本类别")
+    _add_pred_common(qq, "vw")
+
     p = _add_profile_opt(sub.add_parser("snap", help="获取页面快照（带 ref 的可交互元素 + 正文）"))
     p.add_argument("--max-refs", type=int, default=None, help="最多返回交互元素数（默认按运行模式：eco 40 / lite 120 / heavy 400；显式传值只能收紧）")
     p.add_argument("--max-text", type=int, default=None, help="正文最大字符数（默认按运行模式：eco 1500 / lite 3000 / heavy 12000；显式传值只能收紧）")
@@ -2303,6 +2495,14 @@ def main(argv=None):
             except Exception as e:  # noqa: BLE001
                 return out({"ok": False, "code": "DATASET_CLI_ERROR", "error": f"{type(e).__name__}: {e}",
                             "hint": "bk dataset status；详见 docs/DATASET.md"}, 1)
+        if cmd in ("textml", "tml"):
+            try:
+                res = _cmd_textml(args)
+                return out(res, 0 if res.get("ok") else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "experimental": True, "code": "TEXTML_CLI_ERROR",
+                            "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk textml status；详见 docs/TEXTML.md"}, 1)
         if cmd == "batch":
             try:
                 res = _cmd_batch(args)

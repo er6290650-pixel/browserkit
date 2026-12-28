@@ -253,7 +253,7 @@ def test_mcp_route_and_pipeline_tools(monkeypatch):
     assert "browser_route" in tools and "browser_pipeline" in tools
     enum = tools["browser_route"]["inputSchema"]["properties"]["action"]["enum"]
     assert {"run", "distill", "traces", "explain"} <= set(enum)
-    assert len(mcp_server.TOOLS) == 64
+    assert len(mcp_server.TOOLS) == 65
     got = {}
 
     def fake_route(payload, timeout=None):
