@@ -664,7 +664,7 @@ class Session(SessionEventsMixin):
         }
         try:
             out["trust"] = privacy.compact()
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             _log_ignore(__name__, "line 668")
         try:
             blocks = [b for b in (ctx.get("blockers") or []) if isinstance(b, dict)]
@@ -674,7 +674,7 @@ class Session(SessionEventsMixin):
                 except (TypeError, ValueError):
                     blim = 3
                 out["blockers"] = blocks[:max(1, blim)]
-        except Exception:
+        except (TypeError, ValueError, AttributeError):
             _log_ignore(__name__, "line 678")
         try:
             ms = await self.media_sniff()
@@ -744,7 +744,7 @@ class Session(SessionEventsMixin):
             out["auto_meta"] = {"ms": round((time.perf_counter() - t0) * 1000, 1),
                                 "bytes": _json_size(out), "full_bytes": full_bytes,
                                 "context_mode": mode}
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
             _log_ignore(__name__, "line 748")
         return out
 
@@ -1323,7 +1323,7 @@ class Session(SessionEventsMixin):
         else:
             try:
                 cw = float(challenge_wait if challenge_wait is not None else 12.0)
-            except Exception:
+            except (TypeError, ValueError):
                 cw = 12.0
             if cw <= 0:
                 self.last_challenge = {"detected": True, "cleared": None, "waited_s": 0.0, "kind": ch.get("kind")}

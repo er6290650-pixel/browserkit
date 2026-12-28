@@ -7,7 +7,7 @@
     "browserkit/cli.py": 241,
     "browserkit/cli_commands/dispatch.py": 17,
     "browserkit/cli_commands/dispatch_cmds.py": 577,
-    "browserkit/daemon.py": 1469,
+    "browserkit/daemon.py": 1260,
     "browserkit/daemon_actions.py": 542,
     "browserkit/dataset.py": 1808,
     "browserkit/downloader.py": 1579,
@@ -33,9 +33,9 @@
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 725,
+    "broad_except": 719,
     "lines": 42063,
-    "long_funcs": 33,
+    "long_funcs": 32,
     "max_nesting": 10,
     "swallowed_except": 0
   }
