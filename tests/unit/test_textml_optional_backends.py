@@ -36,4 +36,4 @@ def test_tfidf_uses_real_jieba_when_installed(tmp_path, monkeypatch):
     model = json.loads((tmp_path / "models" / "jieba_demo.json").read_text(encoding="utf-8"))
     assert model["config"]["jieba_used"] is True
     pred = textml.predict_task("tfidf", "jieba_demo", ["快递配送查询"])
-    assert pred["ok"] is True and pred["results"][0]["label"] == "logistics"
+    assert pred["ok"] is True and pred["predictions"][0]["label"] == "logistics"
