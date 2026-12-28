@@ -154,6 +154,9 @@ class _CtxSession(session.Session):
     def downloads_digest(self):
         return None
 
+    def dataset_digest(self):
+        return None
+
 
 def test_context_delta_mode_only_emits_changed_blocks(monkeypatch):
     monkeypatch.delenv("BK_CONTEXT_MODE", raising=False)

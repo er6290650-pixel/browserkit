@@ -18,7 +18,7 @@
 ## 2. 防止 prompt cache 失效的接入规则
 
 1. **固定前缀**：同一任务内不要增删 MCP server / 工具、不要改 tools 顺序或 schema、不要在 system prompt 里塞时间戳、run_id、nonce、当前 URL。
-2. **只用 delta/compact 默认值**：v1.23 起自动上下文默认 `delta`，未变化的 `trust / blockers / media_sniff / net_digest / errors_digest / downloads_digest / site_rule` 不再每回合重发；只在变化时出现，并在 `auto_delta.removed` 里说明被移除的块。
+2. **只用 delta/compact 默认值**：v1.23 起自动上下文默认 `delta`，未变化的 `trust / blockers / media_sniff / net_digest / errors_digest / downloads_digest / dataset_digest / site_rule` 不再每回合重发；只在变化时出现，并在 `auto_delta.removed` 里说明被移除的块。
 3. **历史 append-only**：不要原地改旧工具结果、不要每两轮重写摘要。压缩放在自然阶段边界（约 70% 窗口占用时）。
 4. **压缩后靠句柄恢复**：大段正文已落本机 `data/results/res-*.json`，保留 `result_id` 即可在压缩后用 `bk result get <id> --offset N` 或 batch `result_get` 恢复，不必把全文留在对话里。
 5. **长等待注意 TTL**：浏览器验证/下载/长表单可能超过默认缓存 TTL；支持长 TTL 的模型用 1 小时 retention，或用不改变前缀的轻量请求续期。
@@ -41,6 +41,13 @@
 - `bk context status` 查看；`bk context mode delta|full|off` 设置（写 runtime）。
 - `page_state` 始终保留；其余可选块只在新增/改变/移除时出现，`auto_meta` 带 `context_mode`、`bytes`（本次回执）与 `full_bytes`（全量对照）。
 - `off` 不自动注入任何上下文块；工具本身的回执（refs/text/guard）仍正常返回。
+
+### 全量数据集精简运行摘要 `dataset_digest`（v1.30）
+
+- v1.28 的本地隐私消除数据集已自动挂到 journal/CLI；v1.30 起每回合自动上下文新增 `dataset_digest`，只含 `on/records/bytes/kinds/cmd{total,failed,p50_ms}/errors{TopN}/network{probes,ttfb_ms,total_ms,mbps,stages}`，不重复正文/URL/主机/IP/选择器/Cookie 等任何原始信息。
+- 由 `records.jsonl` 增量读取新行生成（长驻 daemon 成本近似 O(新增字节)）；未变化的回合在 `delta` 模式下不重发。
+- 每模式预算：eco ≤160B / lite ≤280B / heavy ≤420B（错误码 Top 1/2/3）；整包超预算时先丢其他可选块，尽量保留 `dataset_digest`。
+- 关闭摘要注入：`BK_DATASET_INJECT=0`（不影响本地采集）；`BK_CONTEXT_MODE=off` 关闭全部自动上下文。详见 `docs/DATASET.md` 第 3.4 节。
 
 ### 正文分页与大结果句柄
 

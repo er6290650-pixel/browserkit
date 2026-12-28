@@ -1,4 +1,4 @@
-# 本地全量数据采集（v1.28）
+# 本地全量数据采集（v1.28，v1.30 增补每回合精简自动注入）
 
 > 目标：把「本机网络能力 + 受访网站技术与连通性 + 浏览器命令执行细节」以**捕获前确定性隐私消除**的方式默认落到本机 `data/dataset/`，默认不上传；需要用于优化时，显式导出隐私安全分享包，再由你决定是否上传到自己的仓库。
 
@@ -48,6 +48,25 @@
 - daemon 动作（`open/action/v1/session_end`）：`action`、`ok`、错误码、耗时与耗时桶、回执字节与桶、步骤号、run 短哈希、公开主机或哈希主机、参数轮廓（键数量/是否含选择器/值/脚本/URL/超时/秒数/路径/脚本与值长度桶；**不含任何参数值**）、`blocked/challenge/has_next_action/rule_applied` 布尔标记。
 - CLI 调用：顶层命令与纯字母二级命令、`ok`、错误码、耗时桶、参数个数、是否带 profile/`--yes`；**不保存参数值、URL、profile 名**。
 
+### 3.4 每回合精简运行摘要自动注入（v1.30）
+
+- 复用已接入 journal 的本地数据集（无需重复安装采集钩子）：浏览器 `open`/动作回执的自动上下文中新增 `dataset_digest`，不额外调用工具即可监控全局运行状态。
+- 摘要字段固定白名单：`on`（采集开关）、`records`/`bytes`（全局记录数与文件体积）、`kinds`（各类记录计数）、`cmd{total,failed,p50_ms}`（浏览器命令总数/失败数/耗时中位数）、`errors{错误码:次数}`（按模式取 Top 1/2/3）、`network{probes,ttfb_ms,total_ms,mbps,stages}`（探针网络分位与错误阶段）。**不含原始 IP、域名/主机、URL/路径、页面正文/标题、Cookie/令牌、选择器、输入值、profile、错误原文**。
+- 增量读取：daemon 长驻进程只在 `records.jsonl` 追加新行时读取新增字节（不是每回合重读全文件）；文件轮转/被清理/重建时自动重置计数；未写完的半行等待换行后再消费。
+- 模式预算：`inject.dataset_bytes` 为 eco ≤160B / lite ≤280B / heavy ≤420B，`inject.dataset_errors` 为 1/2/3 个错误码；超预算时逐级丢弃网络细节、错误码、kinds、命令分位，最后回落为 `on/records/bytes` 计数核心。`auto_delta` 模式下摘要只在变化时随 `dataset_digest` 增量出现；`BK_CONTEXT_MODE=off` 时整段自动上下文关闭。
+- 关闭自动注入：`BK_DATASET_INJECT=0`（只关闭每回合摘要注入，不影响本地采集与 `bk dataset` 命令）；`bk dataset status` 的 `auto_inject_enabled` / `auto_inject_env_override` 可核对状态。自动摘要同样只在本机生成并随工具回执交给当前 Agent，不联网、不上传。
+- 与自动上下文预算裁剪协作：整包超过 `inject.max_bytes` 时先裁 `downloads_digest/errors_digest/net_digest/blockers`，尽量保留 `dataset_digest`；仍超才丢弃。
+
+```json
+"dataset_digest": {
+  "on": true, "records": 5, "bytes": 534,
+  "kinds": {"command": 3, "probe": 2},
+  "cmd": {"total": 3, "failed": 0, "p50_ms": 12.5},
+  "errors": {"ELEMENT_NOT_FOUND": 1},
+  "network": {"probes": 2, "ttfb_ms": 120.0, "total_ms": 240.0, "mbps": 12.3, "stages": {"dns": 1}}
+}
+```
+
 ## 4. 命令速查
 
 ```powershell
@@ -64,7 +83,7 @@ bk dataset clear --yes               # 清理 dataset 文件（保留 config.jso
 ```
 
 MCP 对应工具：`browser_dataset`（`action=status|on|off|probe|clean|export|list|clear`；上传仅 CLI 显式 `--yes`）。
-环境变量：`BK_DATASET=0/1`、`BK_DATASET_DIR`、`BK_DATASET_LLM_URL`、`BK_DATASET_LLM_MODEL`、`BK_GH_BIN`。
+环境变量：`BK_DATASET=0/1`、`BK_DATASET_INJECT=0/1`（关闭/开启每回合 `dataset_digest` 自动注入，默认开启）、`BK_DATASET_DIR`、`BK_DATASET_LLM_URL`、`BK_DATASET_LLM_MODEL`、`BK_GH_BIN`。
 
 ## 5. 清洗与可选免费模型
 

@@ -13,7 +13,7 @@
 | Chromium 启动参数 | `--disable-gpu`、`--disable-background-networking`、`--renderer-process-limit=1`、`--js-flags=--max-old-space-size=384` 等 | 仅通用环境一致性参数 | 仅通用环境一致性参数（可按 profile 扩展） |
 | `snap` 默认上限 | 40 refs / 1500 字 / 无 iframe | 120 refs / 3000 字 / 6 frames | 400 refs / 12000 字 / 20 frames |
 | 媒体嗅探 `media_sniff` | top 1 / ttl 8s / iframe 0 | top 3 / ttl 2.5s / iframe 1 | top 6 / ttl 1.2s / iframe 3 |
-| 自动注入 `inject` | blockers 2 / net_apis 0 / errors 0 / ≤1KB | blockers 4 / net_apis 2 / errors 2 / ≤2.5KB | blockers 6 / net_apis 5 / errors 5 / ≤6KB |
+| 自动注入 `inject` | blockers 2 / net_apis 0 / errors 0 / 整包 ≤1KB；`dataset_digest` ≤160B / 错误码 Top1 | blockers 4 / net_apis 2 / errors 2 / 整包 ≤2.5KB；`dataset_digest` ≤280B / Top2 | blockers 6 / net_apis 5 / errors 5 / 整包 ≤6KB；`dataset_digest` ≤420B / Top3 |
 | 网络日志 `netlog` 容量 | 200 | 500 | 1500 |
 | 日志上限 str/list/receipt | 1500 / 30 / 6000 | 3000 / 80 / 14000 | 8000 / 200 / 32000 |
 | `doctor` 判定 `ok` | 只要求 patchright + Chrome/Edge | 只要求 patchright + Chrome/Edge | 额外要求 Camoufox 内核 + fpgen 模型 |
@@ -106,12 +106,13 @@ bk trust off                  # 关闭，恢复默认：全部隐藏
 | `net_digest` | `requests/failed` 计数；按模式限额给出最近去重 XHR/fetch/JSON API `{m,host,path,status,mime,size}`（永不包含 query/token） |
 | `errors_digest` | 自上次注入以来新增的页面/控制台错误 `{count,new,items[{type,text}]}`（`console` / `pageerror`；Chromium 经 CDP Runtime 捕获页面 `console.error` 与未捕获异常，避免补丁版不透出） |
 | `downloads_digest` | 有下载时给出 `{pending,count,last{name,status,size}}` |
+| `dataset_digest` | v1.30：本地全量数据集精简运行摘要 `{on,records,bytes,kinds,cmd{total,failed,p50_ms},errors{TopN},network{probes,ttfb_ms,total_ms,mbps,stages}}`；仅聚合计数/分位/错误码，无 IP/域名/URL/正文/选择器/输入值等原文；增量读取 `records.jsonl`，`BK_DATASET_INJECT=0` 可关闭（详见 `docs/DATASET.md` 3.4） |
 | `auto_meta` | 本回合采集耗时 `ms` 与载荷字节数 `bytes` |
 
-- 按模式限额：`eco` 不采集 iframe 媒体、不返回 API/错误明细，整包 ≤1KB；`lite` iframe 1 个、API/错误各 2 条，整包 ≤2.5KB；`heavy` iframe 3 个、API/错误各 5 条，整包 ≤6KB；超预算时按「先丢 API 明细 → 错误明细 → 媒体候选 → blockers → 可选块」逐级裁剪，保留计数与核心候选。
+- 按模式限额：`eco` 不采集 iframe 媒体、不返回 API/错误明细，整包 ≤1KB（`dataset_digest` ≤160B、错误码 Top1）；`lite` iframe 1 个、API/错误各 2 条，整包 ≤2.5KB（`dataset_digest` ≤280B、Top2）；`heavy` iframe 3 个、API/错误各 5 条，整包 ≤6KB（`dataset_digest` ≤420B、Top3）；超预算时按「先丢 API 明细 → 错误明细 → 媒体候选 → blockers → 可选块（`dataset_digest` 放最后尽量保留）」逐级裁剪，保留计数与核心候选。
 - 只注入摘要，绝不注入完整 DOM / 完整无障碍树 / 原始 netlog / Cookie / 密码 / 带 token 完整 URL / 截图；错误文本截断 200 字，`media_sniff` 候选 URL 截断 300 字。
 - 自动注入会经过隐私过滤（`page_state.url`、`net_digest` 等），`trust.enabled=false` 时 URL query 全部脱敏。
-- 代码：`session.py`（`CONTEXT_JS`/`context_summary`/`net_digest`/`errors_digest`/`downloads_digest`/`_fit_auto_context`）、`daemon.py`（`_attach_auto`）、`downloader.py`（`SNIFF_JS` 的 `place` + `summarize_resources`）、`modes.py`（`inject`/`max_frames`）。
+- 代码：`session.py`（`CONTEXT_JS`/`context_summary`/`net_digest`/`errors_digest`/`downloads_digest`/`dataset_digest`/`_fit_auto_context`）、`dataset.py`（`runtime_digest`）、`daemon.py`（`_attach_auto`）、`downloader.py`（`SNIFF_JS` 的 `place` + `summarize_resources`）、`modes.py`（`inject`/`max_frames`）。
 
 ## 8. v1.11 隐私引用库（只防 LLM 看明文）
 

@@ -34,7 +34,8 @@ MODES = {
         "net_max": 200,
         "snapshot": {"max_refs": 40, "max_text": 1500, "include_frames": False, "max_frames": 1},
         "media_sniff": {"auto": True, "max_top": 1, "ttl": 8.0, "max_frames": 0},
-        "inject": {"blockers": 2, "net_apis": 0, "errors": 0, "max_bytes": 1024},
+        "inject": {"blockers": 2, "net_apis": 0, "errors": 0, "max_bytes": 1024,
+                   "dataset_bytes": 160, "dataset_errors": 1},
         "journal": {"max_str": 1500, "max_list": 30, "max_receipt": 6000},
         "chromium": {
             "args": [
@@ -75,7 +76,8 @@ MODES = {
         "net_max": 500,
         "snapshot": {"max_refs": 120, "max_text": 3000, "include_frames": True, "max_frames": 6},
         "media_sniff": {"auto": True, "max_top": 3, "ttl": 2.5, "max_frames": 1},
-        "inject": {"blockers": 4, "net_apis": 2, "errors": 2, "max_bytes": 2560},
+        "inject": {"blockers": 4, "net_apis": 2, "errors": 2, "max_bytes": 2560,
+                   "dataset_bytes": 280, "dataset_errors": 2},
         "journal": {"max_str": 3000, "max_list": 80, "max_receipt": 14000},
         "chromium": {"args": []},
         "features": [
@@ -104,7 +106,8 @@ MODES = {
         "net_max": 1500,
         "snapshot": {"max_refs": 400, "max_text": 12000, "include_frames": True, "max_frames": 20},
         "media_sniff": {"auto": True, "max_top": 6, "ttl": 1.2, "max_frames": 3},
-        "inject": {"blockers": 6, "net_apis": 5, "errors": 5, "max_bytes": 6144},
+        "inject": {"blockers": 6, "net_apis": 5, "errors": 5, "max_bytes": 6144,
+                   "dataset_bytes": 420, "dataset_errors": 3},
         "journal": {"max_str": 8000, "max_list": 200, "max_receipt": 32000},
         "chromium": {"args": []},
         "features": [

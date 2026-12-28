@@ -29,7 +29,7 @@ import ssl
 import subprocess
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -231,6 +231,12 @@ def enabled() -> bool:
     if env is not None:
         return env
     return bool(_read_config().get("enabled", True))
+
+
+def inject_enabled() -> bool:
+    """v1.30：是否把 dataset 精简运行摘要自动注入每回合上下文（BK_DATASET_INJECT=0 关闭）。"""
+    env = _env_bool("BK_DATASET_INJECT")
+    return True if env is None else env
 
 
 def set_enabled(flag: bool) -> dict:
@@ -1579,6 +1585,8 @@ def status() -> dict:
         "enabled": enabled(),
         "default_enabled": True,
         "env_override": _env_bool("BK_DATASET"),
+        "auto_inject_enabled": inject_enabled(),
+        "auto_inject_env_override": _env_bool("BK_DATASET_INJECT"),
         "config": str(config_path()),
         "records_file": str(records_path()),
         "records_count": len(records),
@@ -1602,3 +1610,200 @@ def status() -> dict:
         },
         "note": "默认本地采集隐私消除后的全量记录；不自动联网/上传；分享导出需显式命令。",
     }
+
+
+# ---------- v1.30：精简运行状态摘要（每回合自动注入，不占上下文） ----------
+_DIGEST_CHUNK = 2 * 1024 * 1024
+_DIGEST_MAX_ERR_CODES = 256
+_DIGEST_STATE = None
+
+
+def _fresh_digest_state(path: str) -> dict:
+    return {
+        "path": path,
+        "inode": None,
+        "offset": 0,
+        "size": 0,
+        "records": 0,
+        "kinds": Counter(),
+        "cmd_total": 0,
+        "cmd_failed": 0,
+        "durations": deque(maxlen=2000),
+        "errors": Counter(),
+        "probes": 0,
+        "ttfb": deque(maxlen=500),
+        "total": deque(maxlen=500),
+        "mbps": deque(maxlen=500),
+        "stages": Counter(),
+    }
+
+
+def _digest_json_size(doc: dict) -> int:
+    try:
+        return len(json.dumps(doc, ensure_ascii=False, default=str).encode("utf-8"))
+    except Exception:
+        return 0
+
+
+def _digest_pct(vals, q: float = 0.5):
+    if not vals:
+        return None
+    arr = sorted(vals)
+    idx = min(len(arr) - 1, max(0, int(round((len(arr) - 1) * q))))
+    return round(float(arr[idx]), 2)
+
+
+def _digest_accumulate(state: dict, rec: dict) -> None:
+    kind = _safe_token(rec.get("kind"), 24) or "unknown"
+    state["records"] += 1
+    state["kinds"][kind] += 1
+    if kind == "command":
+        state["cmd_total"] += 1
+        if rec.get("ok") is False:
+            state["cmd_failed"] += 1
+        dur = _safe_float(rec.get("duration_ms"), 2)
+        if dur > 0:
+            state["durations"].append(dur)
+        code = _safe_token(rec.get("code"), 40)
+        if code and (code in state["errors"] or len(state["errors"]) < _DIGEST_MAX_ERR_CODES):
+            state["errors"][code] += 1
+    elif kind == "probe":
+        state["probes"] += 1
+        net = rec.get("network") if isinstance(rec.get("network"), dict) else {}
+        for key, bucket in (("ttfb_ms", state["ttfb"]), ("total_ms", state["total"])):
+            val = _safe_float(net.get(key), 2)
+            if val > 0:
+                bucket.append(val)
+        bp = net.get("bandwidth_probe") if isinstance(net.get("bandwidth_probe"), dict) else {}
+        bw = _safe_float(bp.get("mbps"), 3)
+        if bw > 0:
+            state["mbps"].append(bw)
+        stage = _safe_token(net.get("error_stage"), 24)
+        if stage:
+            state["stages"][stage] += 1
+
+
+def _digest_consume() -> dict:
+    """增量消费 records.jsonl 的新增完整行；线程/多进程各自维护内存摘要。"""
+    global _DIGEST_STATE
+    p = records_path()
+    key = str(p)
+    try:
+        st = p.stat()
+        size = int(st.st_size)
+        inode = (getattr(st, "st_dev", None), getattr(st, "st_ino", None))
+    except OSError:
+        _DIGEST_STATE = _fresh_digest_state(key)
+        return _DIGEST_STATE
+    state = _DIGEST_STATE
+    if (state is None or state.get("path") != key or size < int(state.get("offset") or 0)
+            or (inode[1] and state.get("inode") and inode != state.get("inode"))):
+        state = _fresh_digest_state(key)
+        _DIGEST_STATE = state
+    state["inode"] = inode
+    state["size"] = size
+    if size <= int(state.get("offset") or 0):
+        return state
+    try:
+        with p.open("rb") as fh:
+            fh.seek(int(state["offset"]))
+            for _ in range(32):
+                chunk = fh.read(_DIGEST_CHUNK)
+                if not chunk:
+                    break
+                cut = chunk.rfind(b"\n")
+                if cut < 0:
+                    break
+                block = chunk[:cut + 1]
+                for raw in block.splitlines():
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        rec = json.loads(raw.decode("utf-8", "replace"))
+                    except Exception:
+                        continue
+                    if isinstance(rec, dict):
+                        _digest_accumulate(state, rec)
+                state["offset"] = int(state["offset"]) + len(block)
+                if cut + 1 < len(chunk):
+                    break
+    except OSError:
+        pass
+    return state
+
+
+def runtime_digest(max_errors: int = 2, max_bytes: int = 320) -> dict:
+    """v1.30：返回精简运行状态摘要（仅计数/延迟分位/错误码/网络分位；无隐私原文）。
+
+    - 只从本地 ``records.jsonl`` 增量读取新行，长驻 daemon 每回合成本近似 O(新增字节)。
+    - ``max_bytes`` 为 0 时不限；超预算时逐级丢弃细节，保留 on/records/bytes/命令健康度。
+    - 输出不含原始 IP、URL、路径、页面正文、Cookie/密钥、错误原文。
+    """
+    try:
+        limit = max(1, int(max_errors))
+    except Exception:
+        limit = 2
+    try:
+        cap = max(0, int(max_bytes or 0))
+    except Exception:
+        cap = 0
+    state = _digest_consume()
+    doc = {"on": bool(enabled()), "records": int(state["records"]), "bytes": int(state["size"])}
+    kinds = {str(k): int(v) for k, v in state["kinds"].items() if v}
+    if kinds:
+        doc["kinds"] = kinds
+    if state["cmd_total"]:
+        cmd = {"total": int(state["cmd_total"]), "failed": int(state["cmd_failed"])}
+        p50 = _digest_pct(state["durations"])
+        if p50 is not None:
+            cmd["p50_ms"] = p50
+        doc["cmd"] = cmd
+    if state["errors"]:
+        doc["errors"] = {str(k): int(v) for k, v in state["errors"].most_common(limit) if v}
+    if state["probes"]:
+        net = {"probes": int(state["probes"])}
+        if state["ttfb"]:
+            net["ttfb_ms"] = _digest_pct(state["ttfb"])
+        if state["total"]:
+            net["total_ms"] = _digest_pct(state["total"])
+        if state["mbps"]:
+            net["mbps"] = _digest_pct(state["mbps"])
+        if state["stages"]:
+            net["stages"] = {str(k): int(v) for k, v in state["stages"].most_common(3) if v}
+        doc["network"] = net
+    if not cap or _digest_json_size(doc) <= cap:
+        return doc
+    net = doc.get("network")
+    if isinstance(net, dict):
+        net.pop("stages", None)
+        if _digest_json_size(doc) <= cap:
+            return doc
+        for key in ("total_ms", "ttfb_ms", "mbps"):
+            net.pop(key, None)
+            if _digest_json_size(doc) <= cap:
+                return doc
+        doc.pop("network", None)
+        if _digest_json_size(doc) <= cap:
+            return doc
+    errs = doc.get("errors")
+    if isinstance(errs, dict) and len(errs) > 1:
+        top_key = next(iter(errs))
+        doc["errors"] = {top_key: errs[top_key]}
+        if _digest_json_size(doc) <= cap:
+            return doc
+    for key in ("errors", "kinds"):
+        if key in doc:
+            doc.pop(key, None)
+            if _digest_json_size(doc) <= cap:
+                return doc
+    cmd = doc.get("cmd")
+    if isinstance(cmd, dict) and "p50_ms" in cmd:
+        cmd.pop("p50_ms", None)
+        if _digest_json_size(doc) <= cap:
+            return doc
+    if "cmd" in doc:
+        doc.pop("cmd", None)
+        if _digest_json_size(doc) <= cap:
+            return doc
+    return {"on": doc.get("on", True), "records": doc.get("records", 0), "bytes": doc.get("bytes", 0)}

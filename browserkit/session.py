@@ -395,7 +395,7 @@ def _fit_auto_context(out: dict, max_bytes: int) -> dict:
         while len(bl) > 1 and _json_size(out) > max_bytes:
             bl.pop()
     # 5) 丢弃可选块
-    for key in ("downloads_digest", "errors_digest", "net_digest", "blockers"):
+    for key in ("downloads_digest", "errors_digest", "net_digest", "blockers", "dataset_digest"):
         if _json_size(out) <= max_bytes:
             break
         if key in out:
@@ -608,8 +608,24 @@ class Session:
             out["last"] = {"name": last.get("name"), "status": last.get("status"), "size": last.get("size")}
         return out
 
+    def dataset_digest(self):
+        """v1.30：dataset 精简运行摘要自动注入（仅本地计数/分位/错误码；BK_DATASET_INJECT=0 可关）。"""
+        from . import dataset
+        if not dataset.inject_enabled():
+            return None
+        caps = self._inject_caps()
+        try:
+            max_errors = int(caps.get("dataset_errors", 2))
+        except Exception:
+            max_errors = 2
+        try:
+            max_bytes = int(caps.get("dataset_bytes", 0))
+        except Exception:
+            max_bytes = 0
+        return dataset.runtime_digest(max_errors=max_errors, max_bytes=max_bytes)
+
     async def context_summary(self, action: str | None = None):
-        """v1.10：每回合自动注入的统一上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust）。"""
+        """v1.10：每回合自动注入的统一上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust/dataset）。"""
         t0 = time.perf_counter()
         try:
             ctx = await self.page.evaluate(CONTEXT_JS)
@@ -674,6 +690,12 @@ class Session:
             dd = self.downloads_digest()
             if dd:
                 out["downloads_digest"] = dd
+        except Exception:
+            pass
+        try:
+            ds = self.dataset_digest()
+            if ds:
+                out["dataset_digest"] = ds
         except Exception:
             pass
         try:

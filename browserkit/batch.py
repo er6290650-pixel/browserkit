@@ -187,7 +187,7 @@ _ACTION_FIELDS: dict[str, tuple[str, ...]] = {
 }
 _HEAVY_AUTO_KEYS = {
     "page_state", "trust", "blockers", "media_sniff", "net_digest", "errors_digest",
-    "downloads_digest", "auto_meta", "observations", "context", "run_id", "session_clock",
+    "downloads_digest", "dataset_digest", "auto_meta", "observations", "context", "run_id", "session_clock",
 }
 SYNTHETIC_ACTION_MAX = 40
 

@@ -3,7 +3,7 @@
 **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
 **Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
-[![version](https://img.shields.io/badge/version-1.29.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1)
+[![version](https://img.shields.io/badge/version-1.30.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
@@ -228,7 +228,7 @@ bk trust show                        # default: untrusted, all 7 privacy categor
 bk trust on --hide personal,payment  # debug only: keep PII/payment masked / 仅调试，仍隐藏敏感类别
 bk trust off                         # back to untrusted / 恢复不信任
 bk profile create demo --engine chromium --headless  # 首次使用；已创建可跳过
-bk open demo --url https://example.com  # reply includes page_state/trust/blockers/media_sniff/net_digest/errors_digest
+bk open demo --url https://example.com  # reply includes page_state/trust/blockers/media_sniff/net_digest/errors_digest/dataset_digest
 ```
 
 ### Privacy vault / 隐私引用库 (v1.11)
@@ -372,6 +372,8 @@ bk dataset probe https://example.com  # DNS/TCP/TLS/TTFB/bandwidth + site techno
 bk dataset clean                      # deterministic clean + UTC-hour buckets + privacy audit
 bk dataset export                     # share-safe bundle (hosts hashed, no raw IP/URL/body/cookies)
 bk dataset upload --file <bundle> --repo owner/repo --yes   # explicit gh release asset upload
+# v1.30: compact dataset runtime digest is auto-injected into every browser turn (eco/lite/heavy <=160/280/420 bytes)
+# Disable only the auto-injected digest with BK_DATASET_INJECT=0 (local capture/commands keep working).
 
 # v1.29 (experimental): local classical-ML text toolkit — TextML, no LLM calls, no upload
 bk textml status                      # built-in/optional backends + six local capabilities
@@ -412,6 +414,8 @@ Fingerprint protocol probes & online benchmark audit (v1.21) add local CDP `Runt
 
 TextML (v1.29) is an **experimental** local classical-ML text toolkit (TF-IDF linear classifier, fastText adapter with hashed n-gram fallback, text + structured feature fusion, structured-perceptron NER, pure-Python BM25, VW online adapter with hashing-trick fallback). It runs entirely on local CPU with **no LLM calls, no network, no upload**; optional third-party packages are detected but missing packages either fall back to built-in implementations or return `BACKEND_MISSING` when explicitly requested. Models and BM25 indexes may contain training vocabulary or raw text and stay under local `data/textml/`; clear them with `bk textml clear --yes` or `bk data clean --what textml --yes`. Classical models need labeled data and are not a substitute for LLMs on semantic reasoning; see [`docs/TEXTML.md`](docs/TEXTML.md) for the full bilingual disclaimer.
 
+Dataset runtime digest (v1.30) reuses the v1.28 privacy-eliminated local dataset and auto-adds a compact `dataset_digest` (`on/records/bytes/kinds/cmd/errors/network`) to each browser turn. It is generated locally from `records.jsonl` incrementally (no re-reading the whole file per turn), has fixed per-mode byte budgets (eco ≤160B, lite ≤280B, heavy ≤420B) and is delta-only by default; it never contains raw IPs, domains/hosts, URL paths, page text, cookies, selectors or input values. Disable the injected digest with `BK_DATASET_INJECT=0` without affecting local capture or `bk dataset` commands; see [`docs/DATASET.md`](docs/DATASET.md) §3.4.
+
 Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web text is explicitly marked untrusted, common injection/exfiltration signals and hidden DOM instructions are scanned, and risky actions can reuse the confirmation brake. It is **not** a model judge, sandbox, or a 100% guarantee, and it does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; see the full bilingual disclaimer in [`docs/MODES.md`](docs/MODES.md).
 
 Context efficiency features (v1.23) only optimize local tool receipts, pagination, local result handles under `data/results` and prompt-guard scan caps: they do **not** control or guarantee prompt-cache hits on any model/provider, never upload page content or result files, and local result files may contain page text and should be treated as local sensitive data. See [`docs/CONTEXT.md`](docs/CONTEXT.md) for the cache-friendly integration checklist, context budget guidance and the full bilingual disclaimer.
@@ -440,6 +444,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
 - **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / evaluate / assign / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`/`--dataset`/`--strategies`/`--baseline`/`--bootstrap`/`--unit`/`--variants`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；决策日志 + 离线/模拟评估 + CI/显著性 + 确定性 A/B 分流；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
 - **TextML / 传统机器学习文本工具链（实验性，v1.29）** `textml` (`status / list / clear --yes / tfidf train|predict / fasttext train|predict / tabular train|predict / ner train|tag / bm25 index|search / vw train|predict`)；六项本地 CPU 文本能力：TF-IDF 线性分类、fastText 适配（缺失回退 hashed n-gram）、文本+结构化特征融合、结构化感知机 NER、纯 Python BM25 检索、VW 在线学习适配（缺失回退 hashing-trick）；零第三方依赖可运行，模型/索引默认本地 `data/textml/`，不联网不上传；MCP `browser_textml`；见 [`docs/TEXTML.md`](docs/TEXTML.md)
+- **Dataset runtime digest / 全量数据集精简摘要自动注入 (v1.30)** 每回合自动上下文新增 `dataset_digest{on,records,bytes,kinds,cmd,errors,network}`；增量读取本地 `records.jsonl`，eco/lite/heavy 上限 ≤160/280/420B、错误码 Top1/2/3，delta 模式下不变化不重发；无原始 IP/域名/URL/正文/Cookie/选择器/输入值；`BK_DATASET_INJECT=0` 可关闭注入；MCP/CLI 无新增工具；见 [`docs/DATASET.md`](docs/DATASET.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 
 `target` accepts `e12` (ref), `f0:#btn` (inside iframe), `#login` (CSS), `text=登录`, `role=button[name="登录"]`, `xpath=//button`, `placeholder=用户名`.  
@@ -503,6 +508,7 @@ See [`docs/SKILL.md`](docs/SKILL.md) § captcha for the detect → fill → fall
 | `BK_YESCAPTCHA_PY` | `../yescaptcha/.venv/.../python` | python entry of the YesCaptcha adapter / YesCaptcha 适配器入口 |
 | `BK_MCP_TOOLS` | `full` (65 tools) | MCP startup tool set; recommended `core` (15 core tools; fixed at startup) / MCP 启动时工具集（推荐 `core`，启动时固定） |
 | `BK_TEXTML_DIR` | `data/textml` | experimental TextML model/index root (local-only; `bk textml clear --yes`) / 实验性 TextML 模型与索引目录 |
+| `BK_DATASET_INJECT` | `1` (on) | auto-inject compact `dataset_digest` per browser turn; `0` disables only the injected digest (local capture unaffected) / 每回合精简摘要注入开关 |
 | `BK_CHAOJIYING_PY` | `../chaojiying/.venv/.../python` | python entry of the Chaojiying adapter / 超级鹰适配器入口 |
 
 ## Project layout / 项目结构
