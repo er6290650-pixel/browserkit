@@ -343,7 +343,7 @@ def _validate_route_spec(raw: dict, *, workers: int | None = None) -> dict:
                         continue
                     try:
                         json.dumps(v, ensure_ascii=False, allow_nan=False)
-                    except Exception:
+                    except (TypeError, ValueError):
                         _err(errors, f"jobs[{i}].vars.{k} 必须是 JSON 可序列化值")
                         continue
                     jvars[k] = copy.deepcopy(v)
@@ -587,7 +587,7 @@ def _validate_pipeline_spec(raw: Any, *, workers: int | None = None) -> dict:
                         continue
                     try:
                         json.dumps(v, ensure_ascii=False, allow_nan=False)
-                    except Exception:
+                    except (TypeError, ValueError):
                         _err(errors, f"jobs[{i}].vars.{k} 必须是 JSON 可序列化值")
                         continue
                     jvars[k] = copy.deepcopy(v)
@@ -692,7 +692,7 @@ def http_timeout(spec: Any = None, max_seconds: Any = None) -> float:
         ms_f = float(ms)
         if ms_f <= 0 or ms_f > MAX_SECONDS_LIMIT:
             ms_f = DEFAULT_MAX_SECONDS
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         ms_f = DEFAULT_MAX_SECONDS
     return max(300.0, min(MAX_SECONDS_LIMIT + 120.0, ms_f + 90.0))
 
@@ -748,7 +748,7 @@ def _not_run_entry(job: dict, code: str, reason: str) -> dict:
 def _json_bytes(obj: Any) -> int:
     try:
         return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, RecursionError):
         return 0
 
 

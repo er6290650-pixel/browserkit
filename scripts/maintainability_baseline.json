@@ -29,10 +29,10 @@
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 833,
+    "broad_except": 810,
     "lines": 40274,
     "long_funcs": 47,
     "max_nesting": 15,
-    "swallowed_except": 309
+    "swallowed_except": 304
   }
 }

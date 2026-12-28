@@ -41,11 +41,11 @@ from urllib.parse import urlsplit
 
 try:  # Windows 文件锁
     import msvcrt  # type: ignore
-except Exception:  # noqa: BLE001
+except ImportError:
     msvcrt = None
 try:  # POSIX 文件锁
     import fcntl  # type: ignore
-except Exception:  # noqa: BLE001
+except ImportError:
     fcntl = None
 
 from . import batch, paths
@@ -188,7 +188,7 @@ def _as_int(value: Any, default: int, lo: int, hi: int) -> int:
         return default
     try:
         n = int(value)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, n))
 
@@ -245,7 +245,7 @@ def _normalize_linucb(raw: Any) -> dict:
                 return default
             out_b.append(round(fv, 6))
         return {"dim": dim, "A": out_a, "b": out_b}
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -1160,7 +1160,7 @@ def normalize_vars(raw: Any) -> dict:
             raise RouteError("ROUTE_BAD_VAR", f"vars 不能覆盖保留变量 {k}（u/url/id/index）")
         try:
             json.dumps(v, ensure_ascii=False, allow_nan=False)
-        except Exception as e:  # noqa: BLE001
+        except (TypeError, ValueError) as e:
             raise RouteError("ROUTE_BAD_VAR", f"变量 {k} 必须是 JSON 可序列化值") from e
         out[k] = copy.deepcopy(v)
     return out
@@ -1186,10 +1186,10 @@ async def _run_route_batch(route_obj: dict, *, url: str, profile: str, extra_var
 
 
 def _validate_run_url(value: Any) -> str:
-    from .url_guard import validate_navigation_url
+    from .url_guard import UrlPolicyError, validate_navigation_url
     try:
         return validate_navigation_url(str(value or "").strip(), allow_local_file=False)
-    except Exception as e:  # noqa: BLE001
+    except (UrlPolicyError, ValueError) as e:
         raise RouteError("ROUTE_INVALID_URL", str(e)[:200], "route 只接受 http/https URL。") from e
 
 
@@ -1506,7 +1506,7 @@ def _trace_bytes(trace: dict) -> int:
         if isinstance(cached, int) and cached >= 0:
             return cached
         return len(json.dumps(trace, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, RecursionError):
         return 0
 
 
@@ -1519,7 +1519,7 @@ def _trace_ts(trace: dict, fallback: float) -> float:
         try:
             from datetime import datetime
             return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError):
             pass
     return fallback
 
@@ -1663,7 +1663,7 @@ def record_trace(ring, *, profile: str, norm: dict, res: dict) -> str | None:
     }
     try:
         size = len(json.dumps(trace, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError, RecursionError):
         return None
     trace["_bytes"] = size
     if size > TRACE_MAX_BYTES:

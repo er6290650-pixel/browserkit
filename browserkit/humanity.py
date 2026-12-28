@@ -149,7 +149,7 @@ def _safe_float(v, default=0.0):
     try:
         out = float(v)
         return out if math.isfinite(out) else default
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -162,7 +162,7 @@ def _round(v, digits=1):
         return None
     try:
         return round(float(v), digits)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -244,7 +244,7 @@ def _append_event(ev: dict) -> bool:
             with p.open("a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n")
         return True
-    except Exception:
+    except (OSError, TypeError, ValueError):
         return False
 
 
@@ -296,7 +296,7 @@ def _load_events() -> list[dict]:
                     continue
                 try:
                     d = json.loads(line)
-                except Exception:
+                except (ValueError, TypeError):
                     continue
                 if not isinstance(d, dict):
                     continue
@@ -311,7 +311,7 @@ def _load_events() -> list[dict]:
                     "profile": str(d.get("profile") or "default"),
                     "host": str(d.get("host") or ""), "signals": sig,
                 })
-    except Exception:
+    except (OSError, UnicodeError):
         return []
     out.sort(key=lambda e: e["ts"])
     return out
@@ -326,7 +326,7 @@ def _cv(values: list[float]) -> float | None:
         return None
     try:
         sd = statistics.pstdev(vals)
-    except Exception:
+    except statistics.StatisticsError:
         return None
     return sd / mean
 
@@ -456,7 +456,7 @@ def _site_daily(events: list[dict], host: str, now_events: list[dict], cur_m: di
         tail = max(e["ts"] for e in now_events)
         base = [e for e in events if e.get("host") == host and e["ts"] < cutoff
                 and (tail - e["ts"]) <= BASELINE_MAX_AGE_S and e["ts"] >= (tail - BASELINE_MAX_AGE_S)]
-    except Exception:
+    except (KeyError, TypeError):
         base = []
     if len(base) < SITE_MIN_EVENTS:
         return {**base_empty, "samples": len(base)}
@@ -646,7 +646,7 @@ def _load_state() -> dict:
         d = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(d, dict) and isinstance(d.get("profiles"), dict):
             return d
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return {"v": SCHEMA_VERSION, "profiles": {}}
 
@@ -658,7 +658,7 @@ def _save_state(doc: dict):
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(p)
-    except Exception:
+    except (OSError, TypeError, ValueError):
         pass
 
 
@@ -826,6 +826,6 @@ def clear(yes: bool = False) -> dict:
             if p.exists():
                 p.unlink()
                 removed.append(str(p))
-        except Exception:
+        except OSError:
             pass
     return {"ok": True, "experimental": EXPERIMENTAL, "removed": removed, "local_only": True}
