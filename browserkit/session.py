@@ -1,4 +1,5 @@
 """会话层：统一封装两个引擎的页面操作，对上层（CLI/REST/MCP）暴露一致的 action。"""
+from .log_utils import ignore as _log_ignore
 import asyncio
 import collections
 import hashlib
@@ -10,7 +11,6 @@ import socket
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-
 from . import (adaptive, axtree, config, fingerprint, fp_audit, hostinfo, humanize, modes, paths, plugins,
                privacy, prompt_guard, result_store, runtime, state, ui)
 from .ecosystem import sites as site_rules
@@ -52,7 +52,7 @@ def get_context_mode() -> str:
         if val in CONTEXT_MODES:
             return val
     except (OSError, ValueError, TypeError, KeyError):
-        pass
+        _log_ignore(__name__, "line 55")
     return DEFAULT_CONTEXT_MODE
 
 
@@ -84,7 +84,7 @@ def context_mode_status() -> dict:
     try:
         cfg = (config.load_runtime() or {}).get("context_mode")
     except (OSError, ValueError, TypeError, KeyError):
-        pass
+        _log_ignore(__name__, "line 87")
     return {"ok": True, "context_mode": get_context_mode(), "default": DEFAULT_CONTEXT_MODE,
             "env": env if env in CONTEXT_MODES else None, "runtime": cfg if cfg in CONTEXT_MODES else None,
             "choices": list(CONTEXT_MODES),
@@ -512,7 +512,7 @@ class Session(SessionEventsMixin):
                                 continue
                             fd = await fr.evaluate(_dl.SNIFF_JS)
                         except Exception:
-                            continue
+                            _log_ignore(__name__, "line 515"); continue
                         if not isinstance(fd, dict):
                             continue
                         farea = f"iframe[{idx}]:{str(fd.get('url') or '')[:120]}"
@@ -560,7 +560,7 @@ class Session(SessionEventsMixin):
                 try:
                     u = urlsplit(str(e.get("url") or ""))
                 except (ValueError, TypeError):
-                    continue
+                    _log_ignore(__name__, "line 563"); continue
                 method = str(e.get("method") or "GET").upper()
                 key = (method, u.netloc, u.path or "/")
                 if key in seen:
@@ -665,7 +665,7 @@ class Session(SessionEventsMixin):
         try:
             out["trust"] = privacy.compact()
         except Exception:
-            pass
+            _log_ignore(__name__, "line 668")
         try:
             blocks = [b for b in (ctx.get("blockers") or []) if isinstance(b, dict)]
             if blocks:
@@ -675,43 +675,43 @@ class Session(SessionEventsMixin):
                     blim = 3
                 out["blockers"] = blocks[:max(1, blim)]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 678")
         try:
             ms = await self.media_sniff()
             if ms:
                 out["media_sniff"] = ms
         except Exception:
-            pass
+            _log_ignore(__name__, "line 684")
         try:
             nd = self.net_digest()
             if nd and (nd.get("requests") or nd.get("failed")):
                 out["net_digest"] = nd
         except Exception:
-            pass
+            _log_ignore(__name__, "line 690")
         try:
             ed = self.errors_digest()
             if ed:
                 out["errors_digest"] = ed
         except Exception:
-            pass
+            _log_ignore(__name__, "line 696")
         try:
             dd = self.downloads_digest()
             if dd:
                 out["downloads_digest"] = dd
         except Exception:
-            pass
+            _log_ignore(__name__, "line 702")
         try:
             ds = self.dataset_digest()
             if ds:
                 out["dataset_digest"] = ds
         except Exception:
-            pass
+            _log_ignore(__name__, "line 708")
         try:
             ha = self.humanity_alert()
             if ha:
                 out["humanity"] = ha
         except Exception:
-            pass
+            _log_ignore(__name__, "line 714")
         try:
             # v1.15：站点适配规则自动注入（仅启用的具体域名规则；含等待结果与流程提示）
             applied = None
@@ -727,7 +727,7 @@ class Session(SessionEventsMixin):
             if sr:
                 out["site_rule"] = sr
         except Exception:
-            pass
+            _log_ignore(__name__, "line 730")
         try:
             mb = int(self._inject_caps().get("max_bytes", 0) or 0)
         except (TypeError, ValueError):
@@ -745,7 +745,7 @@ class Session(SessionEventsMixin):
                                 "bytes": _json_size(out), "full_bytes": full_bytes,
                                 "context_mode": mode}
         except Exception:
-            pass
+            _log_ignore(__name__, "line 748")
         return out
 
     @staticmethod
@@ -878,7 +878,7 @@ class Session(SessionEventsMixin):
                 try:
                     await audit_page.close()
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 881")
         return fp_audit.build_report(local, online_requested=True, sites=rows, online_error=online_error)
 
     # ---------- 初始化与事件挂载 ----------
@@ -1047,7 +1047,7 @@ class Session(SessionEventsMixin):
                     if not fr.is_detached():
                         return fr.locator(f'[data-bk-ref="{ref}"]').first
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 1050")
             raise StaleRefError(f"未知或已失效的 ref: {ref}；请重新 snapshot 获取新 ref")
         m = re.match(r"^f(\d+):(.+)$", t)
         if m:
@@ -1147,7 +1147,7 @@ class Session(SessionEventsMixin):
             html = await self.page.content()
             adaptive.save(html, self.page.url, target, None, kind="css", timeout=20)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 1150")
 
     async def _loc_or_relocate(self, target):
         """解析 target；CSS/XPath 选择器 0 命中时用 Scrapling 自适应重定位。
@@ -1203,7 +1203,7 @@ class Session(SessionEventsMixin):
         try:
             await self.handle.close()
         except Exception:
-            pass
+            _log_ignore(__name__, "line 1206")
         handle = await open_engine(self.profile, cfg, self.engine_kind, parse_proxy_url(proxy_url),
                                    self.headless, self.profile_dir)
         self.handle = handle
@@ -1272,7 +1272,7 @@ class Session(SessionEventsMixin):
                     try:
                         report_proxy(original_proxy["id"], ok=False, error=str(e)[:200], consumer=self.profile)
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 1275")
                 await asyncio.sleep(0.15)
                 self.last_nav = {
                     "url": self.page.url,
@@ -1384,7 +1384,7 @@ class Session(SessionEventsMixin):
                 if fr.is_detached():
                     continue
             except Exception:
-                continue
+                _log_ignore(__name__, "line 1387"); continue
             remain = max(0, max_refs - len(all_refs))
             if idx > 0 and remain <= 0:
                 break
@@ -1625,7 +1625,7 @@ class Session(SessionEventsMixin):
             try:
                 body = await self.page.evaluate("() => (document.body ? document.body.innerText : '').slice(0, 1200)") or ""
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1628")
             tl, bt, bl = title.lower(), (body or "").lower(), (url or "").lower()
             markers = [f"title:{h}" for h in _CHALLENGE_TITLE_HINTS if h in tl]
             markers += [f"text:{h}" for h in _CHALLENGE_TITLE_HINTS if h in bt and h not in tl]
@@ -1639,7 +1639,7 @@ class Session(SessionEventsMixin):
                 if dom:
                     markers.append("dom:cf-challenge")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1642")
             if not markers:
                 return None
             kind = "cloudflare" if any(("cloudflare" in m) or ("just a moment" in m) or ("cf-" in m) for m in markers) else "challenge"
@@ -1813,7 +1813,7 @@ class Session(SessionEventsMixin):
                 if c.get("value") is not None and str(c.get("value")).strip():
                     values.add(str(c["value"]))
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 1816")
         try:
             pairs = await asyncio.wait_for(self.page.evaluate(
                 "() => { const out = []; for (const st of [localStorage, sessionStorage]) {"
@@ -1826,7 +1826,7 @@ class Session(SessionEventsMixin):
                 if v:
                     values.add(str(v))
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 1829")
         return {"cookie_names": sorted(names), "secret_values": sorted(values)}
 
     async def eval_main(self, expression):
@@ -1843,7 +1843,7 @@ class Session(SessionEventsMixin):
                     try:
                         await cdp.detach()
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 1846")
             res = await self.page.evaluate(expression)
             return {"ok": True, "result": res}
         except Exception as exc:  # noqa: BLE001
@@ -1942,7 +1942,7 @@ class Session(SessionEventsMixin):
             try:
                 await self.page.bring_to_front()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1945")
             return {"ok": True, "active_index": idx, "url": self.page.url, "title": await self._safe_title()}
         if action == "close":
             idx = int(index)
@@ -2017,7 +2017,7 @@ class Session(SessionEventsMixin):
                         await self.ctx.add_cookies([c])
                         added += 1
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 2020")
             return {"ok": True, "added": added, "requested": len(sanitized)}
         if act == "clear":
             await self.ctx.clear_cookies()
@@ -2041,38 +2041,38 @@ class Session(SessionEventsMixin):
             try:
                 setattr(self, attr, None)
             except (AttributeError, TypeError):
-                pass
+                _log_ignore(__name__, "line 2044")
         for attr in ("_ref_map", "_net_index", "_cap_auto_done", "_auto_ctx_prev",
                      "dialogs", "downloads", "_attached"):
             try:
                 getattr(self, attr).clear()
             except (AttributeError, TypeError):
-                pass
+                _log_ignore(__name__, "line 2050")
         try:
             self.net.clear()
         except (AttributeError, TypeError):
-            pass
+            _log_ignore(__name__, "line 2054")
         try:
             self._errors.clear()
         except (AttributeError, TypeError):
-            pass
+            _log_ignore(__name__, "line 2058")
         try:
             self._cdp.clear()
             self._cdp_attaching.clear()
         except (AttributeError, TypeError):
-            pass
+            _log_ignore(__name__, "line 2063")
 
     async def close(self, timeout: float | None = None):
         for t in list(self._pending_downloads):
             try:
                 t.cancel()
             except (AttributeError, RuntimeError):
-                pass
+                _log_ignore(__name__, "line 2070")
         for t in list(self._tasks):
             try:
                 t.cancel()
             except (AttributeError, RuntimeError):
-                pass
+                _log_ignore(__name__, "line 2075")
         try:
             tmo = float(os.environ.get("BK_CLOSE_TIMEOUT", DEFAULT_CLOSE_TIMEOUT) or DEFAULT_CLOSE_TIMEOUT)
         except (TypeError, ValueError):
@@ -2088,7 +2088,7 @@ class Session(SessionEventsMixin):
                 try:
                     await asyncio.wait({task}, timeout=1.0)
                 except (asyncio.CancelledError, RuntimeError, ValueError):
-                    pass
+                    _log_ignore(__name__, "line 2091")
                 raise TimeoutError(f"浏览器关闭超时（{tmo:.1f}s），已中止等待")
             return task.result()
         finally:
@@ -2117,7 +2117,7 @@ async def _preflight_proxy(url, timeout=2.5, proxy_id=None, profile_name=None):
             try:
                 report_proxy(proxy_id, ok=False, error=f"TCP preflight failed: {e}", consumer=profile_name or "")
             except (OSError, ValueError, TypeError, KeyError):
-                pass
+                _log_ignore(__name__, "line 2120")
         raise ProxyUnreachableError(
             f"代理 {host}:{port} 无法建立 TCP 连接（{type(e).__name__}: {e}）；"
             "请 bk proxy test 检查或使用 --proxy direct，不是浏览器内核问题"
@@ -2174,6 +2174,6 @@ async def open_session(profile_name, url=None, engine=None, headless=None, proxy
             try:
                 await s.close()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 2177")
             raise
     return s

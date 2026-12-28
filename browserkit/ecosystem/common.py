@@ -7,6 +7,7 @@ and the bilingual disclaimer used by site rules, feedback and management.
 哈希、远程拉取与免责声明，避免各写一套。
 """
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -186,7 +187,7 @@ def atomic_write_json(path: str | Path, obj) -> Path:
             if os.path.exists(tmp):
                 os.remove(tmp)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 189")
     return p
 
 
@@ -309,7 +310,7 @@ def url_matches_patterns(url: str, patterns) -> bool:
             if re.search(pat, target):
                 return True
         except re.error:
-            continue
+            _log_ignore(__name__, "line 312"); continue
     return False
 
 

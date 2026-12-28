@@ -11,7 +11,7 @@ Design goals:
 - Compliant: see `common.DISCLAIMER`; rules never bypass auth/CAPTCHA/access controls.
 """
 from __future__ import annotations
-
+from ..log_utils import ignore as _log_ignore
 import asyncio
 import copy
 import json
@@ -631,7 +631,7 @@ async def apply_after_nav(session, url: str) -> dict | None:
                 if isinstance(hit, list) and hit:
                     info["matched_probes"] = hit[:caps["probes"]]
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 634")
     return info
 
 

@@ -1,4 +1,5 @@
 """CLI commands for traditional ML text models and humanity scoring."""
+from ..log_utils import ignore as _log_ignore
 import json, sys
 from pathlib import Path
 from .. import humanity, textml
@@ -25,7 +26,7 @@ def _read_pred_inputs(args, allow_features: bool = False):
                     texts.append(str(obj.get("text") or ""))
                     continue
             except Exception:
-                pass
+                _log_ignore(__name__, "line 28")
             texts.append(line)
             rows.append({"text": line})
     for t in (getattr(args, "text", None) or []):

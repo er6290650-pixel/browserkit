@@ -3,6 +3,7 @@
 这些函数依赖 daemon 模块的会话表、路由轨迹缓冲、并发计数与 open/close/action 入口；
 通过模块级惰性 `_daemon()` 访问，避免 import 期循环依赖。
 """
+from .log_utils import ignore as _log_ignore
 import asyncio
 import secrets
 import time
@@ -24,7 +25,7 @@ def _safe_batch_profile(value):
         if s and len(s) <= 64 and not any(ch in s for ch in ("/", "\\", "\x00")) and not any(ord(ch) < 32 for ch in s):
             return s
     except Exception:
-        pass
+        _log_ignore(__name__, "line 27")
     return "default"
 
 
@@ -49,7 +50,7 @@ async def _execute_batch_step(profile, action, params):
         try:
             out = privacy.apply_action_result(out, action=str(action), params=params or {}, profile=profile)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 52")
         return out
 
 
@@ -119,7 +120,7 @@ async def handle_batch(payload):
                     duration_ms=round(dur, 1),
                 )
             except Exception:
-                pass
+                _log_ignore(__name__, "line 122")
             try:
                 telemetry.observe_action(
                     safe_prof, action_name,
@@ -128,14 +129,14 @@ async def handle_batch(payload):
                     res, dur, session=None, kind="action",
                 )
             except Exception:
-                pass
+                _log_ignore(__name__, "line 131")
             # 成功轨迹进入内存环形缓冲，供 route distill 自动参数化并重放校验（不落盘、不含正文）
             if (isinstance(norm, dict) and isinstance(res, dict) and res.get("ok")
                     and not payload.get("_no_trace")):
                 try:
                     route.record_trace(_daemon().ROUTE_TRACES, profile=safe_prof, norm=norm, res=res)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 138")
 
 
 def _batch_http_timeout(payload):
@@ -319,7 +320,7 @@ async def handle_route(payload):
                     duration_ms=round((time.time() - t0) * 1000, 1),
                 )
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 322")
 
 
 async def handle_pipeline(payload):
@@ -383,7 +384,7 @@ async def handle_pipeline(payload):
             try:
                 await _daemon().handle_close({"profile": profile, "force": True, "reason": "pipeline"})
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 386")
 
         res = await pipeline.run(
             norm,
@@ -409,7 +410,7 @@ async def handle_pipeline(payload):
                 elif ephemeral.is_ephemeral(name):
                     _daemon()._cleanup_ephemeral(name)
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 412")
         dur = (time.time() - t0) * 1000
         if (isinstance(res, dict) and not dry_run and not res.get("dry_run")
                 and res.get("code") != "PIPELINE_INVALID"):
@@ -428,7 +429,7 @@ async def handle_pipeline(payload):
                     roundtrips=1, duration_ms=round(dur, 1),
                 )
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 431")
             try:
                 telemetry.observe_action(
                     "pipeline", "pipeline_run",
@@ -436,6 +437,6 @@ async def handle_pipeline(payload):
                     res, dur, session=None, kind="action",
                 )
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 439")
         elif isinstance(res, dict) and dry_run:
             res["dry_run"] = True

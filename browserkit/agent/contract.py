@@ -1,4 +1,5 @@
 """Agent Protocol v1 常量与通用工具。"""
+from ..log_utils import ignore as _log_ignore
 
 SCHEMA_VERSION = "agent-browser/v1"
 
@@ -274,7 +275,7 @@ def enrich_failure(res: dict, context: str | None = None) -> dict:
         res.setdefault("failure_class", fc)
         res.setdefault("env_related", env_rel)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 277")
     return attach_next_command(res)
 
 # ---------- v1.26：可执行 next_action.command ----------

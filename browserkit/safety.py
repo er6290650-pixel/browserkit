@@ -10,6 +10,7 @@
 - 不因信任模式自动绕过（信任模式只影响隐私隐藏，不影响动作刹车）。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -188,7 +189,7 @@ async def _safe_dom_context(session, action: str, payload: dict) -> str:
                 if v:
                     parts.append(str(v)[:160])
             except Exception:
-                pass
+                _log_ignore(__name__, "line 191")
     except Exception:
         return ""
     return " ".join(parts)[:400]

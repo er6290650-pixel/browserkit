@@ -14,6 +14,7 @@ modes:
   db_list    {db, limit}
   db_forget  {db, domain?, identifier?, all?}
 """
+from .log_utils import ignore as _log_ignore
 import json
 import logging
 import os
@@ -33,7 +34,7 @@ class _Capture(logging.Handler):
         try:
             self.msgs.append(record.getMessage())
         except Exception:
-            pass
+            _log_ignore(__name__, "line 36")
 
 
 def _start_capture():
@@ -50,7 +51,7 @@ def _stop_capture(cap, lg, old_level):
         lg.removeHandler(cap)
         lg.setLevel(old_level)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 53")
 
 
 def _parse_scores(msgs):
@@ -100,7 +101,7 @@ def _item_view(el, include_html=False):
         for k, v in list(dict(getattr(el, "attrib", {}) or {}).items())[:10]:
             attrs[str(k)] = str(v)[:100]
     except Exception:
-        pass
+        _log_ignore(__name__, "line 103")
     item = {
         "tag": getattr(el, "tag", None),
         "text": str(text).strip().replace("\n", " ")[:200],
@@ -112,7 +113,7 @@ def _item_view(el, include_html=False):
         try:
             item["html"] = str(el.html_content)[:600]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 115")
     return item
 
 
@@ -148,7 +149,7 @@ def _extract_from(page, query, limit=50, include_html=False):
         try:
             items.append(_item_view(el, include_html=include_html))
         except Exception:
-            continue
+            _log_ignore(__name__, "line 151"); continue
     return {"kind": kind, "count": len(elems), "items": items, "truncated": len(elems) > len(items)}
 
 
@@ -203,7 +204,7 @@ def mode_relocate(req):
             page.save(elems[0], ident)
             refreshed = True
         except Exception:
-            pass
+            _log_ignore(__name__, "line 206")
     items = [_item_view(el) for el in elems[:8]]
     out = {"ok": True, "mode": "relocate", "kind": kind, "count": len(elems), "items": items,
            "score": score, "margin": margin, "top_scores": tops, "confidence": conf,
@@ -240,7 +241,7 @@ def _apply_html_output(req, out, html, url):
         t = page.css("title::text")
         out["title"] = str(t[0]).strip()[:200] if t else ""
     except Exception:
-        pass
+        _log_ignore(__name__, "line 243")
     extracts = []
     for q in (req.get("queries") or []):
         try:
@@ -307,12 +308,12 @@ def mode_fetch(req):
             if lk in ("content-type", "content-length", "server", "location", "content-language", "date", "set-cookie"):
                 headers[lk] = "***" if lk == "set-cookie" else str(v)[:200]
     except Exception:
-        pass
+        _log_ignore(__name__, "line 310")
     cookies_n = 0
     try:
         cookies_n = len(resp.cookies or [])
     except Exception:
-        pass
+        _log_ignore(__name__, "line 315")
     out = {"ok": True, "mode": "fetch", "status": resp.status, "url": resp.url, "method": method,
            "headers": headers, "cookies": cookies_n, "elapsed_ms": elapsed, "html_len": len(html)}
     return _apply_html_output(req, out, html, resp.url or req["url"])
@@ -341,7 +342,7 @@ def mode_db_list(req):
             tag = d.get("tag")
             text = str(d.get("text") or "")[:80]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 344")
         items.append({"domain": dom, "identifier": ident, "tag": tag, "text": text})
     return {"ok": True, "mode": "db_list", "total": total, "items": items, "db": db}
 

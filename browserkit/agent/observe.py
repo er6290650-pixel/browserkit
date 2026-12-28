@@ -1,5 +1,6 @@
 """Agent Protocol v1：结构化观察（稳定 handle、语义区域、affordance、blocked、diff）。"""
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import time
 from pathlib import Path
@@ -18,7 +19,6 @@ OBSERVE_JS = r"""
   const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
   const dpr = window.devicePixelRatio || 1;
   const scrollX = Math.round(window.scrollX || 0), scrollY = Math.round(window.scrollY || 0);
-
   const roots = [];
   const walkRoots = (root) => {
     roots.push(root);
@@ -501,7 +501,7 @@ async def agent_observe(session, payload: dict | None = None, _auto_depth: int =
             "last_nav": info.get("last_nav"),
         }
     except Exception:
-        pass
+        _log_ignore(__name__, "line 504")
     if frames_info:
         obs["frames"] = frames_info
     obs["diff"] = _diff(prev, obs)
@@ -519,7 +519,7 @@ async def agent_observe(session, payload: dict | None = None, _auto_depth: int =
                 try:
                     await session.page.wait_for_timeout(300)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 522")
                 next_payload = dict(payload)
                 next_payload["auto_captcha"] = False
                 solved_obs = await agent_observe(session, next_payload, _auto_depth=_auto_depth + 1)

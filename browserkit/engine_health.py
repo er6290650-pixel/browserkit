@@ -10,6 +10,7 @@
 不记录 URL、页面标题、页面正文、signals、Cookie 或任何凭据。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import importlib.metadata
 import importlib.util
@@ -70,7 +71,7 @@ def _camoufox_browser_present() -> bool:
             if p.exists() and any(p.iterdir()):
                 return True
         except Exception:
-            pass
+            _log_ignore(__name__, "line 73")
     # 包能 import 且提供 camoufox 路径时，再尝试官方推荐的路径解析
     try:
         import camoufox  # type: ignore
@@ -79,7 +80,7 @@ def _camoufox_browser_present() -> bool:
         if assets.is_dir() and any(assets.iterdir()):
             return True
     except Exception:
-        pass
+        _log_ignore(__name__, "line 82")
     return False
 
 
@@ -93,7 +94,7 @@ def _fpgen_model_present() -> bool:
         if callable(fn):
             dirs.append(Path(fn()))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 96")
     for mod in ("fpgen", "camoucore"):
         try:
             spec = importlib.util.find_spec(mod)
@@ -101,13 +102,13 @@ def _fpgen_model_present() -> bool:
                 base = Path(spec.origin).parent
                 dirs.extend([base / "data", base / "fpgen" / "data"])
         except Exception:
-            pass
+            _log_ignore(__name__, "line 104")
     for d in dirs:
         try:
             if any((d / n).exists() for n in names):
                 return True
         except Exception:
-            pass
+            _log_ignore(__name__, "line 110")
     return False
 
 
@@ -222,7 +223,7 @@ def _append_entry(entry: dict) -> dict:
             tmp.write_text("\n".join(keep) + "\n", encoding="utf-8")
             os.replace(tmp, p)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 225")
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return {"ok": True, "path": str(p), "entry": entry}
@@ -266,7 +267,7 @@ def load_history(profile: str | None = None, limit: int | None = None) -> list[d
             try:
                 e = json.loads(ln)
             except Exception:
-                continue
+                _log_ignore(__name__, "line 269"); continue
             if not isinstance(e, dict):
                 continue
             if profile and e.get("profile") != profile:
@@ -335,7 +336,7 @@ def health(profile: str = "default", mode: str | None = None, session=None, repo
         try:
             engine_name = getattr(session, "engine_kind", None) or engine_name
         except Exception:
-            pass
+            _log_ignore(__name__, "line 338")
     engine_info = inv["engines"].get(engine_name, {})
     engine_available = bool(engine_info.get("available"))
     summ = summarize(profile)

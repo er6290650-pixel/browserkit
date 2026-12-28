@@ -12,6 +12,7 @@
 但能同时读取密钥文件的同机攻击者仍可解密，生产环境优先使用 `BK_VAULT_PASSPHRASE` 或系统密钥库托管。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import base64
 import hashlib
@@ -50,7 +51,7 @@ def _chmod_private(p: Path):
     try:
         os.chmod(p, 0o600)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 53")
 
 
 def _read_key_file(p: Path) -> bytes:

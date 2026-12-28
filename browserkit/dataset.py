@@ -15,7 +15,7 @@
   仅能对已脱敏记录的站点技术标签做受控分类（固定词表、不接触数值、不改变原始指标）。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import gzip
 import hashlib
 import http.client
@@ -213,7 +213,7 @@ def _read_config() -> dict:
                 base["cleaner"] = "local"
             return base
     except Exception:
-        pass
+        _log_ignore(__name__, "line 216")
     return base
 
 
@@ -275,7 +275,7 @@ def _classify_host(host: str) -> str:
             return "private_ip"
         return "public_ip"
     except ValueError:
-        pass
+        _log_ignore(__name__, "line 278")
     if h == "localhost" or h.endswith((".localhost", ".local", ".internal", ".lan", ".home", ".corp")):
         return "local_name"
     if _DOMAIN_RE.match(h):
@@ -399,7 +399,7 @@ def _append_record(rec: dict) -> dict:
                 archive = p.with_name(f"records-{int(time.time())}.jsonl")
                 p.replace(archive)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 402")
         return {"ok": True, "recorded": True, "enabled": True, "bytes": len(line.encode("utf-8")),
                 "path": str(p), "kind": rec.get("kind"), "rid": rec.get("rid")}
     except Exception as e:  # noqa: BLE001
@@ -420,7 +420,7 @@ def load_records(limit: int | None = None, kind: str | None = None) -> list[dict
                 try:
                     obj = json.loads(line)
                 except Exception:
-                    continue
+                    _log_ignore(__name__, "line 423"); continue
                 if not isinstance(obj, dict):
                     continue
                 if kind and obj.get("kind") != kind:
@@ -564,7 +564,7 @@ def local_network_profile() -> dict:
     try:
         out["interface_count"] = min(len(socket.if_nameindex()), 64)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 567")
     addrs = []
     try:
         host = socket.gethostname()
@@ -572,7 +572,7 @@ def local_network_profile() -> dict:
             if fam in (socket.AF_INET, socket.AF_INET6) and sockaddr:
                 addrs.append((fam, sockaddr[0].split("%")[0]))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 575")
     fams = set()
     seen = set()
     for fam, raw in addrs:
@@ -582,7 +582,7 @@ def local_network_profile() -> dict:
         try:
             ip = ipaddress.ip_address(raw)
         except ValueError:
-            continue
+            _log_ignore(__name__, "line 585"); continue
         fams.add("ipv6" if ip.version == 6 else "ipv4")
         if ip.is_loopback:
             out["loopback_count"] += 1
@@ -755,20 +755,20 @@ def _parse_cert_summary(cert: dict | None) -> dict:
         if orgs:
             out["issuer_org"] = _safe_token(orgs[0], 40)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 758")
     try:
         na = cert.get("notAfter")
         if na:
             dt = datetime.strptime(na, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
             out["days_until_expiry"] = int((dt - datetime.now(timezone.utc)).total_seconds() // 86400)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 765")
     try:
         sans = cert.get("subjectAltName") or []
         out["subject_alt_count"] = min(len(sans), 256)
         out["san_types"] = sorted({str(t) for t, _ in sans if t in ("DNS", "IP Address")})
     except Exception:
-        pass
+        _log_ignore(__name__, "line 771")
     return out
 
 
@@ -780,7 +780,7 @@ def _site_details(status: int, headers: dict, body: bytes, final_host: str) -> d
         hp.feed(lower)
         hp.close()
     except Exception:
-        pass
+        _log_ignore(__name__, "line 783")
     page_host = (final_host or "").lower().lstrip(".")
     ext_script_hosts = set()
     first_party_script_hosts = set()
@@ -910,7 +910,7 @@ def _cert_ctx() -> ssl.SSLContext:
         # stdlib http.client 只实现 HTTP/1.1；不要 ALPN 协商到 h2，否则会收到二进制帧
         ctx.set_alpn_protocols(["http/1.1"])
     except Exception:
-        pass
+        _log_ignore(__name__, "line 913")
     return ctx
 
 
@@ -969,7 +969,7 @@ def _http_get(url: str, timeout: float, max_bytes: int, extra_headers: dict | No
             try:
                 truncated = True
             except Exception:
-                pass
+                _log_ignore(__name__, "line 972")
         t_end = time.perf_counter()
         body = b"".join(chunks)
         if raw_headers.get("content-encoding", "").lower() == "gzip":
@@ -999,7 +999,7 @@ def _http_get(url: str, timeout: float, max_bytes: int, extra_headers: dict | No
         try:
             conn.close()
         except Exception:
-            pass
+            _log_ignore(__name__, "line 1002")
 
 
 def _resolve_host(host: str, port: int, timeout: float) -> tuple[float, list]:
@@ -1036,7 +1036,7 @@ def _tcp_connect_samples(addrs: list, timeout: float, samples: int) -> tuple[lis
                 if s is not None:
                     s.close()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1039")
     return vals, len(vals) > 0
 
 
@@ -1567,7 +1567,7 @@ def clear_records(yes: bool = False) -> dict:
                 elif p.is_dir() and not any(p.iterdir()):
                     p.rmdir()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1570")
     return {"ok": True, "cleared": True, "files_removed": removed, "bytes_removed": bytes_removed,
             "note": "仅保留 dataset/config.json 开关；未触碰其它 data/ 目录。"}
 
@@ -1579,7 +1579,7 @@ def status() -> dict:
     try:
         size = records_path().stat().st_size if records_path().exists() else 0
     except Exception:
-        pass
+        _log_ignore(__name__, "line 1582")
     return {
         "ok": True,
         "enabled": enabled(),
@@ -1722,14 +1722,14 @@ def _digest_consume() -> dict:
                     try:
                         rec = json.loads(raw.decode("utf-8", "replace"))
                     except Exception:
-                        continue
+                        _log_ignore(__name__, "line 1725"); continue
                     if isinstance(rec, dict):
                         _digest_accumulate(state, rec)
                 state["offset"] = int(state["offset"]) + len(block)
                 if cut + 1 < len(chunk):
                     break
     except OSError:
-        pass
+        _log_ignore(__name__, "line 1732")
     return state
 
 

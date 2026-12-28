@@ -1,5 +1,6 @@
 """v1.26：机器可读能力目录（bk spec --json）。"""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import argparse
 
@@ -51,7 +52,7 @@ def _arg_entry(a: argparse.Action) -> dict | None:
         try:
             item["choices"] = list(a.choices)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 54")
     helptext = getattr(a, "help", None)
     if isinstance(helptext, str) and helptext and helptext is not argparse.SUPPRESS:
         item["help"] = helptext
@@ -104,7 +105,7 @@ def _collect_nodes(parser, path=(), help_text="", aliases=(), seen=None):
                     sub_help = ca.help or sub_help
                     break
         except Exception:
-            pass
+            _log_ignore(__name__, "line 107")
         child_nodes = _collect_nodes(child, path + (canon,), sub_help, tuple(al), seen)
         node["subcommands"].append(canon)
         nodes.extend(child_nodes)
@@ -133,14 +134,14 @@ def build_spec(parser: argparse.ArgumentParser, command_filter: str | None = Non
             from . import diagnostics
             item["failure_class"], item["env_related"] = diagnostics.classify_failure(code, "")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 136")
         errors.append(item)
     mcp_tools = []
     try:
         from . import mcp_server
         mcp_tools = [t.get("name") for t in mcp_server.TOOLS if t.get("name")]
     except Exception:
-        pass
+        _log_ignore(__name__, "line 143")
     return {
         "ok": True,
         "schema_version": "browserkit-spec/v1",

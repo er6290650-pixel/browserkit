@@ -3,6 +3,7 @@
 Extracted from session.py to keep the core Session class focused on page actions.
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import asyncio
 import re
@@ -26,7 +27,7 @@ class SessionEventsMixin:
         try:
             self.ctx.on("page", self._attach_page)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 29")
         pages = self.ctx.pages
         self.page = pages[0] if pages else await self.ctx.new_page()
         for p in list(self.ctx.pages):
@@ -35,7 +36,7 @@ class SessionEventsMixin:
         try:
             await self.page.bring_to_front()
         except Exception:
-            pass
+            _log_ignore(__name__, "line 38")
 
 
     def _attach_page(self, page, attach_cdp=True):
@@ -52,7 +53,7 @@ class SessionEventsMixin:
             if attach_cdp:
                 self._spawn(self._attach_cdp(page))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 55")
 
 
     async def _attach_cdp(self, page):
@@ -71,7 +72,7 @@ class SessionEventsMixin:
             finally:
                 self._cdp_attaching.discard(id(page))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 74")
 
 
     def _on_cdp_console(self, ev):
@@ -90,7 +91,7 @@ class SessionEventsMixin:
             if parts:
                 self._record_error("console", " ".join(parts))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 93")
 
 
     def _on_cdp_exception(self, ev):
@@ -100,7 +101,7 @@ class SessionEventsMixin:
             txt = ex.get("description") or d.get("text") or "Uncaught exception"
             self._record_error("pageerror", str(txt).splitlines()[0] if str(txt) else "pageerror")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 103")
 
 
     def _spawn(self, coro):
@@ -125,14 +126,14 @@ class SessionEventsMixin:
             if self.page is not None and not self.page.is_closed():
                 return
         except Exception:
-            pass
+            _log_ignore(__name__, "line 128")
         try:
             pages = [p for p in self.ctx.pages if not p.is_closed()]
             if pages:
                 self.page = pages[-1]
                 self._attach_page(self.page)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 135")
 
 
     def _record_error(self, kind, text):
@@ -144,7 +145,7 @@ class SessionEventsMixin:
             self._errors.append({"seq": self._error_seq, "type": kind, "text": t[:300],
                                  "at": time.strftime("%H:%M:%S")})
         except Exception:
-            pass
+            _log_ignore(__name__, "line 147")
 
 
     def _on_console_event(self, msg):
@@ -156,7 +157,7 @@ class SessionEventsMixin:
                 txt = txt()
             self._record_error("console", txt or str(msg))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 159")
 
 
     def _on_page_error(self, err):
@@ -219,7 +220,7 @@ class SessionEventsMixin:
             self._pending_downloads.add(task)
             task.add_done_callback(self._pending_downloads.discard)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 222")
 
 
     async def _save_download(self, download, rec):
@@ -278,7 +279,7 @@ class SessionEventsMixin:
             entry = self._new_net_entry(req, now)
             self._net_index[key] = {"entry": entry, "t0": now}
         except Exception:
-            pass
+            _log_ignore(__name__, "line 281")
 
 
     def _on_response(self, resp):
@@ -299,11 +300,11 @@ class SessionEventsMixin:
                 if ct:
                     entry["content_type"] = ct[:80]
             except Exception:
-                pass
+                _log_ignore(__name__, "line 302")
             entry["duration_ms"] = int((time.time() - slot["t0"]) * 1000)
             self._spawn(self._fill_sizes(req, entry))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 306")
 
 
     async def _fill_sizes(self, req, entry):
@@ -311,7 +312,7 @@ class SessionEventsMixin:
             s = await req.sizes()
             entry["bytes"] = int(s.get("responseBodySize", 0) or 0) + int(s.get("responseHeadersSize", 0) or 0)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 314")
 
 
     def _on_request_failed(self, req):
@@ -320,7 +321,7 @@ class SessionEventsMixin:
             if slot is not None:
                 slot["entry"]["failed"] = str(getattr(req, "failure", "") or "failed")[:200]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 323")
 
 
     def netlog(self, limit=100, filter=None, resource_type=None, clear=False):

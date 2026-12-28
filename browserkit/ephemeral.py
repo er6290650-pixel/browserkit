@@ -1,5 +1,6 @@
 """v1.26：临时 profile 生命周期（open --ephemeral + doctor --clean）。"""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import json
 import os
@@ -33,7 +34,7 @@ def load_registry() -> dict:
         if isinstance(doc, dict) and isinstance(doc.get("profiles"), dict):
             return doc
     except Exception:
-        pass
+        _log_ignore(__name__, "line 36")
     return {"profiles": {}}
 
 
@@ -95,7 +96,7 @@ def cleanup_profile(name: str) -> dict:
                 config.save_profiles_doc(doc)
                 result["removed_config"] = True
         except Exception:
-            pass
+            _log_ignore(__name__, "line 98")
     pdir = paths.PROFILES_DIR / name
     ddir = paths.DOWNLOADS_DIR / name
     for d in (pdir, ddir):

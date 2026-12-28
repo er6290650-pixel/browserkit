@@ -84,10 +84,12 @@ python scripts/build_lite.py --no-embed --out dist/browserkit-lite-ci.zip
 
 ## 5. CI 接入
 
-`.github/workflows/ci.yml` 现有三个 job：
+`.github/workflows/ci.yml` 现有四个 job（v1.33.0 调整）：
 
-- `unit` / `import-smoke`：Linux Python 3.12 离线单测与全模块编译；
-- `windows-smoke`（v1.20 新增）：Windows runner 上安装离线测试依赖，构建 **`--no-embed`** 源码绿色包（体积小、不下载嵌入式 Python/不依赖浏览器），执行 `smoke_bundle.py` 基础冒烟与单元测试，验证 Windows launcher 与打包内容。
+- `unit`：维护性门禁 + `ruff` 致命错误门禁（E9/F63/F7/F82/F811）+ 覆盖率门禁单测（`pytest-cov`，`--cov-fail-under=60`）；
+- `import-smoke`：仅全模块 `compileall` + 入口 import 冒烟（不再重复跑单测）；
+- `windows-smoke`：Windows runner 上构建 **`--no-embed`** 源码绿色包、执行 `smoke_bundle.py` 冒烟与跨平台单元测试；
+- `textml-optional-backends`：安装 `scikit-learn` / `jieba` / `rank-bm25` 跑 TextML 真实可选后端回归（对应测试本地缺失时自动 skip）。
 
 真实浏览器冒烟默认在本地 `release.py` 中执行（需要本机 Chrome/Edge）；CI 的 `windows-smoke` 为保持快速、离线，不默认跑浏览器。若需要网页端验证，可在本地单独运行 `smoke_bundle.py --browser`。
 

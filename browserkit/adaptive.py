@@ -12,6 +12,7 @@
   特征库管理   db_list / db_forget
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import html as html_lib
 import json
@@ -77,7 +78,7 @@ def _call(payload: dict, timeout: int = 60) -> dict:
             try:
                 return json.loads(line)
             except Exception:
-                continue
+                _log_ignore(__name__, "line 80"); continue
     return {"ok": False, "code": "ADAPTIVE_BAD_OUTPUT",
             "error": f"stdout={(r.stdout or '')[:200]} stderr={(r.stderr or '')[:200]}"}
 

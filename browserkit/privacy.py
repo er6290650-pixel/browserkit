@@ -8,13 +8,13 @@
 
 配置存 `config/runtime.json`：
   {"trust": {"enabled": false, "hide": ["secrets", ...]}}
-
 优先级：环境变量 BK_TRUST / BK_TRUST_HIDE > config/runtime.json > 默认不信任。
 
 注意：这是 Agent 回执层的隐私护栏（guardrail），不是操作系统级沙箱；截图、页面真实操作、
 下载文件内容、浏览器进程本身不在文本过滤范围内。日志 journal 仍保持永久脱敏。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import re
@@ -240,7 +240,7 @@ def _mask_value_for_hide(value, hide, default="***"):
             if toks != value:
                 return toks
         except Exception:
-            pass
+            _log_ignore(__name__, "line 243")
     return default
 
 
@@ -409,7 +409,7 @@ def sanitize_text(value: str, hide) -> str:
     try:
         s = privacy_vault.tokenize_text(s, hide=h)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 412")
     return privacy_vault.map_outside_tokens(s, lambda seg: _sanitize_segment(seg, h))
 
 

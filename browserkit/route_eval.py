@@ -11,10 +11,10 @@
    输出 Direct Method（DM）、IPS、SNIPS、Doubly Robust（DR），并报告 propensity 覆盖率、
    有效样本量与高方差告警。
 4. **确定性在线 A/B 分流**：按 unit 哈希稳定分配策略，便于真实流量对照实验。
-
 边界：本模块不自动发起线上流量；所有结果仍是实验性评估，默认策略推荐需由真实数据检验。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import copy
 import hashlib
@@ -84,9 +84,9 @@ def append_decision(record: dict, path: str | None = None) -> str:
                     os.remove(rotated)
                 os.replace(p, rotated)
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 87")
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 89")
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     with open(p, "a", encoding="utf-8") as f:
         f.write(line)
@@ -129,7 +129,7 @@ def selection_propensity(strategy: str, selected_id: Any, selection: dict | None
                 cond = float(pol.get("conditional_reward"))
                 rid = str(c.get("id") or "")
             except Exception:  # noqa: BLE001
-                continue
+                _log_ignore(__name__, "line 132"); continue
             if rid and a > 0 and b > 0 and math.isfinite(cond):
                 rows.append((rid, a, b, max(0.0, cond)))
         chosen = str(selected_id or "")
@@ -298,7 +298,7 @@ def _read_dataset_file(path: str) -> tuple[list[dict], dict]:
     except route.RouteError:
         raise
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 301")
     samples: list[dict] = []
     for i, line in enumerate(text.splitlines(), 1):
         s = line.strip()

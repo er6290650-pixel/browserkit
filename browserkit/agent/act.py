@@ -1,5 +1,6 @@
 """Agent Protocol v1：动作执行（前置校验 → 执行 → settle → 后置校验 → 新观察）。"""
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import asyncio
 import re
@@ -20,7 +21,7 @@ from .contract import (
     guidance_for,
 )
 from .observe import agent_observe
-from .act_verify import _build_act_result, _evaluate_outcome
+from .act_verify import _build_act_result, _evaluate_outcome, _expect_ok
 from .act_ops import HIT_TEST_JS, _execute_action, _failed, _mark_secret, _read_element  # noqa: F401
 
 _HANDLE_RE = re.compile(r"^h_[A-Za-z0-9_]+$")
@@ -93,7 +94,7 @@ async def _find_handle(session, handle: str):
             if await loc.count() > 0:
                 return idx, fr, loc
         except Exception:
-            continue
+            _log_ignore(__name__, "line 96"); continue
     return None
 
 
@@ -118,7 +119,7 @@ async def _settle(session, timeout_ms: int = 3000, quiet_ms: int = 250) -> dict:
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=min(5000, max(500, timeout_ms)))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 121")
     for attempt in range(2):
         remain_ms = int(max(150, (deadline - time.perf_counter()) * 1000))
         try:
@@ -132,7 +133,7 @@ async def _settle(session, timeout_ms: int = 3000, quiet_ms: int = 250) -> dict:
                 try:
                     await page.wait_for_load_state("domcontentloaded", timeout=2500)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 135")
     # 轻量网络静默检查（只卡最近 2 秒内仍无 status 的请求，避免长连接误伤）
     while time.perf_counter() < deadline:
         pending = await _pending_net_count(session)
@@ -146,56 +147,6 @@ async def _settle(session, timeout_ms: int = 3000, quiet_ms: int = 250) -> dict:
         "ready": data.get("ready") or "",
         **({"error": data["error"]} if data.get("error") else {}),
     }
-
-
-def _expect_ok(expect: dict, after: dict, readback: dict, meta: dict | None = None) -> list[str]:
-    failed = []
-    if not isinstance(expect, dict):
-        return failed
-    meta = meta or {}
-    url = after.get("url") or ""
-    title = after.get("title") or ""
-    page_text = ((after.get("text") or {}).get("content") or "")
-    if expect.get("url_contains") and expect["url_contains"] not in url:
-        failed.append("url_contains")
-    if expect.get("url_equals") and expect["url_equals"] != url:
-        failed.append("url_equals")
-    if expect.get("title_contains") and expect["title_contains"] not in title:
-        failed.append("title_contains")
-    if expect.get("text_contains") and str(expect["text_contains"]).lower() not in page_text.lower():
-        failed.append("text_contains")
-    if expect.get("text_not_contains") and str(expect["text_not_contains"]).lower() in page_text.lower():
-        failed.append("text_not_contains")
-    if "new_tab" in expect:
-        if bool(meta.get("new_tab")) != bool(expect.get("new_tab")):
-            failed.append("new_tab")
-    if "blocked" in expect:
-        has = bool(after.get("blocked"))
-        if has != bool(expect["blocked"]):
-            failed.append("blocked")
-    spec = expect.get("element_appears")
-    if spec:
-        found = False
-        txt = page_text.lower()
-        for e in after.get("elements") or []:
-            if spec.get("role") and e.get("role") != spec.get("role"):
-                continue
-            nm = (e.get("name") or "").lower()
-            want = str(spec.get("name_contains") or "").lower()
-            if want and want not in nm and want not in txt:
-                continue
-            found = True
-            break
-        if not found:
-            failed.append("element_appears")
-    if "value_equals" in expect:
-        want = str(expect.get("value_equals"))
-        if readback.get("input_type") == "password":
-            if readback.get("value_len") != len(want):
-                failed.append("value_equals")
-        elif readback.get("value") != want:
-            failed.append("value_equals")
-    return failed
 
 
 def _observed_change(before: dict, after: dict) -> dict:
@@ -244,16 +195,16 @@ async def _maybe_switch_new_tab(session, before_pages: list, wait_ms: int = 350)
                 try:
                     await np.wait_for_load_state("domcontentloaded", timeout=min(5000, max(1000, wait_ms * 4)))
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 247")
                 session.page = np
                 try:
                     session._attach_page(np)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 252")
                 try:
                     await np.bring_to_front()
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 256")
                 return {"new_tab": True, "tab_count": len(pages_now), "url": np.url}
         except Exception:
             break

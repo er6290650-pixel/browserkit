@@ -9,11 +9,11 @@
   auto（默认）  图片验证码先试 超级鹰免费接口（tools/chaojiying，0 费用，1 次/分钟）→ 失败/限频自动回退 YesCaptcha
   chaojiying    只用超级鹰免费接口（--kind 8 中英数 / 6 计算题 / 9 图块定位）
   yescaptcha    只用 YesCaptcha（token 类 solve 只支持它）
-
 依赖 tools/chaojiying（永久免费识别，API_KEY 在其 config/config.json）与 tools/yescaptcha（clientKey 在其 config/config.json，账本/脱敏由它负责）。纯标准库子进程调用，
 在 executor 里跑，不阻塞守护进程事件循环。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import asyncio
 import json
@@ -293,7 +293,7 @@ def run_yc(args: list, timeout: float = 240) -> dict:
             try:
                 return json.loads(out[i:j + 1])
             except Exception:
-                pass
+                _log_ignore(__name__, "line 296")
     return {"ok": False, "errorCode": "YESCAPTCHA_BAD_OUTPUT", "errorDescription": f"stdout={out[:300]} stderr={err[:300]}"}
 
 
@@ -327,7 +327,7 @@ def run_cjy(args: list, timeout: float = 90) -> dict:
             try:
                 return json.loads(out[i:j + 1])
             except Exception:
-                pass
+                _log_ignore(__name__, "line 330")
     return {"ok": False, "errorCode": "CHAOJIYING_BAD_OUTPUT", "errorDescription": f"stdout={out[:300]} stderr={err[:300]}"}
 
 
@@ -641,7 +641,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
         try:
             await session.page.evaluate(_WAIT_IMAGES_JS, 1500)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 644")
         detect = await scan_page(session)
         # 「换一张」后验证码图偶尔加载失败（裂图：complete 但 naturalWidth=0，rect 16×16）→ 自动重设 src 再等它加载后重扫
         if isinstance(detect, dict) and not (detect.get("widgets") or detect.get("cloudflare_challenge")):
@@ -657,7 +657,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
                     if isinstance(d2, dict):
                         detect = d2
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 660")
     except Exception:
         return None
     if not isinstance(detect, dict):
@@ -669,7 +669,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
         try:
             session.last_captcha = None
         except Exception:
-            pass
+            _log_ignore(__name__, "line 672")
         return None
     url = detect.get("url") or getattr(session.page, "url", "")
     alert = None
@@ -752,7 +752,7 @@ async def auto_handle(session, kind="8", provider="auto") -> dict | None:
     try:
         session.last_captcha = alert
     except Exception:
-        pass
+        _log_ignore(__name__, "line 755")
     return alert
 
 

@@ -8,7 +8,6 @@
   v/ts/time/source/kind/action/profile/run_id/step/duration_ms/ok/code/error/url/title
   params（脱敏后的入参）、receipt（脱敏 + 截断后的完整回执）、summary（关键字段：changes/paused/applied/adaptive/captcha/next_action/hint）
   truncated（receipt 是否有截断）
-
 脱敏规则（永不落明文）：
   - 键名命中敏感词（password/passwd/pwd/secret/token/authorization/cookie/set-cookie/api_key/private_key/credential/session_id/sid/otp 等）→ "***"
   - cookie 对象（含 name+value+domain/path）的 value → "***"
@@ -21,6 +20,7 @@
   BK_JOURNAL=0 关闭；BK_JOURNAL_RETENTION_DAYS=14 保留天数；BK_JOURNAL_MAX_STR / BK_JOURNAL_MAX_LIST / BK_JOURNAL_MAX_RECEIPT
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import json
 import os
@@ -370,9 +370,9 @@ def _cleanup_old(root: Path):
                     if f.stat().st_mtime < cutoff:
                         f.unlink()
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 373")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 375")
 
 
 def _append(root: Path, entry: dict):
@@ -391,7 +391,7 @@ def _append(root: Path, entry: dict):
                 f.write(line)
     except Exception:
         # 日志失败绝不影响主流程
-        pass
+        _log_ignore(__name__, "line 394")
 
 
 def new_run_id(profile: str) -> str:
@@ -500,13 +500,13 @@ def record_action(kind: str, action: str, profile: str | None, params: dict | No
         from . import dataset
         dataset.observe_journal_entry(entry)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 503")
     # v1.31：拟人度评分的本地事件源（只写隐私最小化的动作节奏/来源信号标签）
     try:
         from . import humanity
         humanity.observe_journal_entry(entry)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 509")
     return entry
 
 
@@ -566,7 +566,7 @@ def record_note(text: str, profile: str | None = None, session=None) -> dict | N
         try:
             entry["url"] = mask_url(session.page.url)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 569")
     _append(journal_root(), entry)
     return entry
 
@@ -616,7 +616,7 @@ def record_cli(argv, profile: str | None, res, duration_ms: float, cmd: str | No
         from . import dataset
         dataset.observe_cli(argv or [], cmd, res if isinstance(res, dict) else {}, duration_ms, profile=profile)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 619")
 
 
 # ---------- 查询 ----------
@@ -650,7 +650,7 @@ def parse_time(value, now: float | None = None) -> float | None:
         try:
             return time.mktime(time.strptime(t[:len(time.strftime(fmt))] if fmt != "%Y-%m-%d %H:%M:%S" else t, fmt))
         except Exception:
-            continue
+            _log_ignore(__name__, "line 653"); continue
     try:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
@@ -682,7 +682,7 @@ def _iter_file(f: Path):
                     if isinstance(obj, dict):
                         yield obj
                 except Exception:
-                    continue
+                    _log_ignore(__name__, "line 685"); continue
     except Exception:
         return
 
@@ -951,6 +951,6 @@ def clear(older_than_days: int | None = None, all_: bool = False) -> dict:
                     f.unlink()
                     removed.append(str(f))
             except Exception:
-                pass
+                _log_ignore(__name__, "line 954")
     return {"ok": True, "removed": len(removed), "files": removed[:50],
             "journal_dir": str(journal_root()), "cli_dir": str(cli_root())}

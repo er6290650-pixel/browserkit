@@ -10,7 +10,7 @@ Linux/macOS 或设置 BK_VAULT_PASSPHRASE 时用 vault_crypto 的 scrypt+HMAC-SH
 （见 `_antileak_allow` 与 `antileak_snapshot`），后续测试时再实现。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import base64
 import hashlib
 import json
@@ -164,7 +164,7 @@ def _dpapi(data: bytes, protect: bool = True) -> bytes | None:
             try:
                 kernel32.LocalFree(blob_out.pbData)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 167")
     except Exception:
         return None
 
@@ -309,13 +309,13 @@ def _atomic_write(path: Path, doc: dict):
         try:
             os.chmod(tmp, 0o600)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 312")
         os.replace(tmp, path)
     except Exception:
         try:
             os.unlink(tmp)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 318")
         raise
 
 

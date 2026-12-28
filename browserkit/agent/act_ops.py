@@ -3,6 +3,7 @@
 Extracted from act.py to flatten branching/nesting in _execute_action.
 """
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 from pathlib import Path
 
@@ -53,7 +54,7 @@ async def _mark_secret(loc) -> None:
     try:
         await loc.evaluate("(el) => { try { el.setAttribute('data-bk-secret', '1'); } catch (e) {} }")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 56")
 
 async def _read_element(loc) -> dict:
     try:
@@ -75,7 +76,7 @@ async def _hittable(loc, timeout_ms: int, label: str, target) -> dict | None:
     try:
         await loc.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 78")
     hit = await loc.evaluate(HIT_TEST_JS)
     if hit.get("ok"):
         return None
@@ -95,16 +96,16 @@ async def _wait_click_navigation(session, loc, before_url: str, timeout_ms: int)
     try:
         await session.page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 5000))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 98")
     try:
         await loc.scroll_into_view_if_needed(timeout=1000)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 102")
     if session.page.url == before_url:
         try:
             await session.page.wait_for_timeout(300)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 107")
 
 
 async def _click_action(session, loc, payload: dict, target, timeout_ms: int) -> tuple:

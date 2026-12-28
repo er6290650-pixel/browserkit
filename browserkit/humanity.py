@@ -14,7 +14,7 @@
 - 本功能为实验性启发式评分，不构成对任何第三方的画像或自动化决策。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import json
 import math
 import os
@@ -181,7 +181,7 @@ def _norm_host(url: str | None = None, host: str | None = None) -> str:
             stored, _, _ = dataset._target_host(str(url))
             return stored or ""
     except Exception:
-        pass
+        _log_ignore(__name__, "line 184")
     return ""
 
 
@@ -299,7 +299,7 @@ def _load_events() -> list[dict]:
                 try:
                     d = json.loads(line)
                 except (ValueError, TypeError):
-                    continue
+                    _log_ignore(__name__, "line 302"); continue
                 if not isinstance(d, dict):
                     continue
                 ts = _safe_float(d.get("ts"), 0.0)
@@ -649,7 +649,7 @@ def _load_state() -> dict:
         if isinstance(d, dict) and isinstance(d.get("profiles"), dict):
             return d
     except (OSError, ValueError, TypeError):
-        pass
+        _log_ignore(__name__, "line 652")
     return {"v": SCHEMA_VERSION, "profiles": {}}
 
 
@@ -661,7 +661,7 @@ def _save_state(doc: dict):
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(p)
     except (OSError, TypeError, ValueError):
-        pass
+        _log_ignore(__name__, "line 664")
 
 
 def _build_alert(snap: dict, prev: dict | None, triggers: list[str]) -> dict:
@@ -823,5 +823,5 @@ def clear(yes: bool = False) -> dict:
                 p.unlink()
                 removed.append(str(p))
         except OSError:
-            pass
+            _log_ignore(__name__, "line 826")
     return {"ok": True, "experimental": EXPERIMENTAL, "removed": removed, "local_only": True}

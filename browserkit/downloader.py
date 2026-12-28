@@ -9,7 +9,6 @@
   stream.record   streamlink → N_m3u8DL-RE（实时合并）    直播录制（阻塞）
   stream.watch    DouyinLiveRecorder                     多平台值守录制（阻塞）
   file.download   aria2 多线程/断点续传/磁力              直链大文件/批量/磁力
-
 两个后端（自动选择）：
   tbx     复用 agent gjb 的 tbx（<agent gjb>/tbx/cli.py），引擎/代理/日志一次到位
   native  找不到 tbx 时直接调用本地引擎（同级 tools/<tool>/... 或 PATH）
@@ -22,6 +21,7 @@
   所有调用都会写入 browserkit 本地日志（bk logs tail --action download 复盘）
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -243,7 +243,7 @@ def tbx_cli() -> Path | None:
             if c.exists():
                 return c
         except Exception:
-            continue
+            _log_ignore(__name__, "line 246"); continue
     return None
 
 
@@ -262,7 +262,7 @@ def tbx_python() -> str:
                 if line and Path(line).exists():
                     return line
             except Exception:
-                pass
+                _log_ignore(__name__, "line 265")
     if Path(sys.executable).exists():
         return sys.executable
     return shutil.which("python") or "python"
@@ -289,7 +289,7 @@ def find_engine(engine_id: str) -> Path | None:
                 if p.exists():
                     return p
             except Exception:
-                continue
+                _log_ignore(__name__, "line 292"); continue
     for name in layout.get("bin", []):
         w = shutil.which(name)
         if w:
@@ -456,7 +456,7 @@ def _parse_json(text: str):
     try:
         return json.loads(s)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 459")
     a, b = s.find("{"), s.rfind("}")
     if a != -1 and b > a:
         try:
@@ -513,7 +513,7 @@ def _iter_files_limited(root: Path, limit: int | None = None):
                         yield p
                         count += 1
                 except OSError:
-                    continue
+                    _log_ignore(__name__, "line 516"); continue
     except OSError:
         return
 
@@ -527,7 +527,7 @@ def _snapshot_dir(d: Path | None) -> dict:
             st = p.stat()
             snap[str(p)] = (st.st_size, st.st_mtime_ns)
         except Exception:
-            continue
+            _log_ignore(__name__, "line 530"); continue
     return snap
 
 
@@ -543,7 +543,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
         try:
             st = p.stat()
         except Exception:
-            continue
+            _log_ignore(__name__, "line 546"); continue
         if before.get(str(p)) == (st.st_size, st.st_mtime_ns):
             continue
         entry = {"path": str(p), "bytes": st.st_size, "kind": _kind_of(p)}
@@ -555,7 +555,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
                         h.update(chunk)
                 entry["sha256"] = h.hexdigest()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 558")
         try:
             fi = probe_file(p)
             if fi.get("ok"):
@@ -567,7 +567,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
                 if fi.get("tool"):
                     entry["format_tool"] = fi["tool"]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 570")
         items.append(entry)
     return items
 
@@ -650,7 +650,7 @@ def export_profile_cookies(profile: str) -> dict:
     try:
         ck_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 653")
     ck_file = ck_dir / f"{profile}.txt"
     try:
         res = client.api_action(profile, "export_cookies", path=str(ck_file), format="netscape")
@@ -665,7 +665,7 @@ def export_profile_cookies(profile: str) -> dict:
     try:
         text = ck_file.read_text(encoding="utf-8", errors="replace")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 668")
     header = netscape_to_header(text)
     return {"ok": True, "cookies_file": str(ck_file), "cookie_header": header,
             "count": int(res.get("count") or 0)}
@@ -1108,7 +1108,7 @@ def probe_file(path) -> dict:
             res["mime"] = mime
             res["description"] = str(desc)[:300] if desc else None
     except Exception:
-        pass
+        _log_ignore(__name__, "line 1111")
     fmt_from_mime = FORMAT_EXT_MAP.get(str(mime or "").lower())
     if not fmt_from_mime:
         try:
@@ -1123,7 +1123,7 @@ def probe_file(path) -> dict:
                     res["methods"].append("puremagic")
                     fmt_from_mime = pext
         except Exception:
-            pass
+            _log_ignore(__name__, "line 1126")
     if fmt_from_mime:
         res["format"] = fmt_from_mime
     elif ext:
@@ -1178,15 +1178,15 @@ def probe_file(path) -> dict:
                         try:
                             res["duration_s"] = round(float(fou["duration"]), 3)
                         except Exception:
-                            pass
+                            _log_ignore(__name__, "line 1181")
                     if fou.get("bit_rate") not in (None, "N/A"):
                         try:
                             res["bit_rate"] = int(fou["bit_rate"])
                         except Exception:
-                            pass
+                            _log_ignore(__name__, "line 1186")
                     res["methods"].append("ffprobe")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1189")
     fmt = str(res.get("format") or "").lower()
     res["format"] = fmt or None
     if res.get("category") not in ("video", "audio") and fmt in FORMAT_CATEGORY:
@@ -1788,7 +1788,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
                     if before.get(str(Path(p))) == (st.st_size, st.st_mtime_ns):
                         continue
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 1791")
                 filtered.append(a)
             arts = filtered
             res["artifacts"] = arts
@@ -1808,7 +1808,7 @@ def run(mode: str = "auto", urls=None, *, profile: str | None = None, cookies: s
                         if fi.get("tool"):
                             a["format_tool"] = fi["tool"]
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 1811")
         total = sum(int(a.get("bytes") or 0) for a in arts)
         res["files"] = len(arts)
         res["total_bytes"] = total

@@ -1,5 +1,6 @@
 """Route policy guardrails for experimental route strategy selection (v1.33)."""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import copy
 import json
@@ -136,7 +137,7 @@ def save_policy(doc: dict, store_path: str | None = None) -> str:
             try:
                 os.remove(tmp)
             except OSError:
-                pass
+                _log_ignore(__name__, "line 139")
     return p
 
 

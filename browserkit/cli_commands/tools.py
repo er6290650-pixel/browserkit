@@ -5,10 +5,19 @@ from .. import dataset, textml
 from .common import add_profile_opt as _add_profile_opt
 
 
-def register(sub):
+def _add_train_common(pp, name_default):
+    pp.add_argument("--data", required=True, help="训练数据文件（JSONL；具体字段见 docs/TEXTML.md）")
+    pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
+
+
+def _add_pred_common(pp, name_default):
+    pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
+    pp.add_argument("--text", action="append", default=None, help="待预测文本，可重复；- 表示从 stdin 读")
+    pp.add_argument("--file", default=None, help="批量预测文件：JSONL（每行 {text,...}）或纯文本每行一条")
+
+def _register_dataset_humanity(sub):
     # v1.28：默认本地、捕获前隐私消除的全量采集（网络/站点技术/命令细节）
-    dp = sub.add_parser("dataset", aliases=["ds"],
-                        help="全量本地数据采集（v1.28）：status / on / off / probe / clean / export / upload / list / clear")
+    dp = sub.add_parser("dataset", aliases=["ds"], help="全量本地数据采集（v1.28）：status / on / off / probe / clean / export / upload / list / clear")
     dsps = dp.add_subparsers(dest="dataset_cmd")
     dsps.add_parser("status", help="查看采集开关、隐私契约、本地记录数与路径（默认）")
     dsps.add_parser("on", help="开启本地全量采集（仅写本机，不自动联网/上传）")
@@ -17,8 +26,7 @@ def register(sub):
     q.add_argument("url")
     q.add_argument("--samples", type=int, default=dataset.DEFAULT_PROBE_SAMPLES, help="TCP 连接延迟采样次数（1–5，默认 3）")
     q.add_argument("--max-bytes", type=int, default=dataset.DEFAULT_PROBE_MAX_BYTES, help="响应体最多读取字节（用于结构分析，不保存正文）")
-    q.add_argument("--bandwidth-bytes", type=int, default=dataset.DEFAULT_BANDWIDTH_BYTES,
-                   help="带宽采样最多读取字节（默认 131072；0=跳过带宽采样）")
+    q.add_argument("--bandwidth-bytes", type=int, default=dataset.DEFAULT_BANDWIDTH_BYTES, help="带宽采样最多读取字节（默认 131072；0=跳过带宽采样）")
     q.add_argument("--timeout", type=float, default=dataset.DEFAULT_TIMEOUT, help="单次网络超时秒数（默认 10）")
     q.add_argument("--no-record", action="store_true", help="只探测不写入本地 dataset")
     q = dsps.add_parser("clean", help="确定性清洗本地 records：时间粗化、隐私审计、生成 clean/records.jsonl 与 summary.json")
@@ -42,8 +50,7 @@ def register(sub):
     q.add_argument("--yes", action="store_true", help="显式确认清理")
 
     # v1.31：拟人度评分（实验性）：最严合集分 + 原始来源标注 + 日常操作分
-    hp = sub.add_parser("humanity", aliases=["hl"],
-                        help="拟人度评分【实验性】：strict 最严合集 / sources 原始来源标注 / daily 日常操作分")
+    hp = sub.add_parser("humanity", aliases=["hl"], help="拟人度评分【实验性】：strict 最严合集 / sources 原始来源标注 / daily 日常操作分")
     hsps = hp.add_subparsers(dest="humanity_cmd")
     hsps.add_parser("status", help="查看拟人度评分状态、阈值与隐私契约（默认）")
     q = hsps.add_parser("score", aliases=["show"], help="查看当前三组分数（本地真实事件计算；不触发告警状态）")
@@ -58,9 +65,9 @@ def register(sub):
     q = hsps.add_parser("clear", help="清理本地拟人度事件与状态（必须 --yes）")
     q.add_argument("--yes", action="store_true")
 
+def _register_textml(sub):
     # v1.29：实验性传统机器学习文本工具链 TextML（六项能力，全部本地 CPU，可选第三方后端）
-    tp = sub.add_parser("textml", aliases=["tml"],
-                        help="TextML【实验性】：tfidf / fasttext / tabular / ner / bm25 / vw 传统机器学习文本工具链")
+    tp = sub.add_parser("textml", aliases=["tml"], help="TextML【实验性】：tfidf / fasttext / tabular / ner / bm25 / vw 传统机器学习文本工具链")
     tsps = tp.add_subparsers(dest="textml_cmd")
     tsps.add_parser("status", help="查看 TextML 状态、内置/可选后端与六项能力（默认）")
     tsps.add_parser("list", help="列出本地已训练的模型与 BM25 索引")
@@ -70,16 +77,10 @@ def register(sub):
     q.add_argument("--task", required=True, choices=["tfidf", "tfidf_linear", "fasttext", "tabular", "ner", "vw"])
     q.add_argument("--name", required=True, help="模型名")
     q.add_argument("--data", required=True, help="带标签评估数据文件（JSONL/TSV，格式同训练数据）")
+    _register_textml_models(tsps)
+    _register_textml_retrieval(tsps)
 
-    def _add_train_common(pp, name_default):
-        pp.add_argument("--data", required=True, help="训练数据文件（JSONL；具体字段见 docs/TEXTML.md）")
-        pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
-
-    def _add_pred_common(pp, name_default):
-        pp.add_argument("--name", default=name_default, help="模型名（默认 %s）" % name_default)
-        pp.add_argument("--text", action="append", default=None, help="待预测文本，可重复；- 表示从 stdin 读")
-        pp.add_argument("--file", default=None, help="批量预测文件：JSONL（每行 {text,...}）或纯文本每行一条")
-
+def _register_textml_models(tsps):
     # 1) TF-IDF + 线性分类
     q = tsps.add_parser("tfidf", help="【实验性】TF-IDF（词+字符 n-gram）+ 线性 softmax 分类器")
     qa = q.add_subparsers(dest="textml_action", required=True)
@@ -146,6 +147,8 @@ def register(sub):
     _add_pred_common(qq, "ner")
 
     # 5) BM25 检索
+
+def _register_textml_retrieval(tsps):
     q = tsps.add_parser("bm25", help="【实验性】本地 BM25 索引与检索")
     qa = q.add_subparsers(dest="textml_action", required=True)
     qq = qa.add_parser("index", help="构建 BM25 索引（JSONL {id,text} 或纯文本每行一篇）")
@@ -180,6 +183,7 @@ def register(sub):
     qq.add_argument("--l2", type=float, default=1e-4)
     qq.add_argument("--seed", type=int, default=42)
 
+def _register_workflows(sub):
     # v1.18：批量模式 & 声明式脚本工作流 + 显式 opt-in 本地 Python 脚本
     bp = sub.add_parser("batch", help="批量模式：一次调用按顺序执行多个既有动作（默认 compact 聚合回执）")
     bps = bp.add_subparsers(dest="batch_cmd")
@@ -244,9 +248,7 @@ def register(sub):
     q = pps.add_parser("validate", help="只校验 pipeline JSON 规格，不调用浏览器")
     q.add_argument("file", help="pipeline 规格 JSON 文件路径；- 表示从 stdin 读")
 
-    # Geodesic Route Memory（实验性功能）：把成功交互炼成参数化最短路线，多种策略在线选择
-    rp = sub.add_parser("route", help="Geodesic 路线记忆【实验性功能】：探索一次→独立校验→固化路线；后续按策略选择最短路径")
-    rps = rp.add_subparsers(dest="route_cmd")
+def _register_route_basic(rps):
     rps.add_parser("strategies", help="列出实验性路线学习策略（ucb/thompson/epsilon_greedy/linucb/greedy）与推荐项")
     q = rps.add_parser("list", help="列出路线库与学习统计（含 policy 分数）")
     q.add_argument("--intent", default=None, help="只列该 intent 的路线")
@@ -287,6 +289,8 @@ def register(sub):
     q = rps.add_parser("traces", help="列出 daemon 内存中最近成功的 batch/script 轨迹（仅元数据；供 distill 使用）")
     q.add_argument("-p", "--profile", default=None, help="只列该 profile 的轨迹")
     q.add_argument("--limit", type=int, default=20, help="最多返回条数（默认 20）")
+
+def _register_route_eval(rps):
     q = rps.add_parser("evaluate", help="离线/模拟评估路线策略【实验性】：DM/IPS/SNIPS/DR 或候选回放 + 95%% CI + 相对基线显著性")
     q.add_argument("--dataset", default=None, help="评估数据 JSON/JSONL（模拟样本带 candidates[]；日志样本带 propensity/reward）；省略=读取自动记录的 decisions.jsonl")
     q.add_argument("--strategies", default=None, help="逗号分隔策略列表（默认全部 5 种；如 ucb,greedy,linucb）")
@@ -321,6 +325,8 @@ def register(sub):
     q = pps.add_parser("rollback", help="回滚到上一默认策略（需 --yes）")
     q.add_argument("--reason", default="", help="回滚原因（写入历史）")
     q.add_argument("--yes", action="store_true")
+
+def _register_route_share(rps):
     q = rps.add_parser("share", help="从本地路线库导出脱敏社区路线包【实验性】（只写本地文件，不自动上传）")
     q.add_argument("--out", required=True, help="输出路线包 JSON 文件路径")
     q.add_argument("--route-id", action="append", default=[], help="只导出指定路线（可重复；省略=全部本地路线）")
@@ -345,6 +351,8 @@ def register(sub):
     cq.add_argument("--route-id", default=None, help="要删除的社区路线 id")
     cq.add_argument("--pack-id", default=None, help="删除某路线包的全部路线")
     cq.add_argument("--yes", action="store_true")
+
+def _register_route_distill(rps):
     q = rps.add_parser("distill", help="把最近一次成功轨迹自动参数化并独立重放校验，通过后固化为路线【实验性】")
     q.add_argument("--intent", required=True, help="要固化的任务意图（如 pricecrawl）")
     q.add_argument("--strategy", default=None, help="实验性策略（随蒸馏后的重放/统计回写透传）")
@@ -364,3 +372,14 @@ def register(sub):
     q.add_argument("--no-learn", action="store_true", help="只重放校验，不固化路线")
     q.add_argument("--dry-run", action="store_true", help="不执行浏览器，只返回蒸馏候选的校验计划")
     q.add_argument("--compact", action="store_true", help="使用精简 batch 回执（默认）")
+
+def register(sub):
+    _register_dataset_humanity(sub)
+    _register_textml(sub)
+    _register_workflows(sub)
+    rp = sub.add_parser("route", help="Geodesic 路线记忆【实验性功能】：探索一次→独立校验→固化路线；后续按策略选择最短路径")
+    rps = rp.add_subparsers(dest="route_cmd")
+    _register_route_basic(rps)
+    _register_route_eval(rps)
+    _register_route_share(rps)
+    _register_route_distill(rps)

@@ -1,4 +1,5 @@
 """登录态导出/导入：Playwright storage_state（cookies + localStorage）、Netscape cookies.txt、Cookie 请求头。"""
+from .log_utils import ignore as _log_ignore
 import json
 import time
 from pathlib import Path
@@ -65,7 +66,7 @@ async def import_state(context, path):
                     await context.add_cookies([c])
                     added += 1
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 68")
     origins_ok = 0
     ls_items = 0
     for o in data.get("origins", []):
@@ -84,12 +85,12 @@ async def import_state(context, path):
                 ls_items += len(items)
             origins_ok += 1
         except Exception:
-            pass
+            _log_ignore(__name__, "line 87")
         finally:
             try:
                 await page.close()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 92")
     return {"ok": True, "path": str(p), "cookies_added": added,
             "origins_restored": origins_ok, "local_storage_items": ls_items}
 

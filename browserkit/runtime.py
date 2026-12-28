@@ -9,6 +9,7 @@
 所有值都是真实值；只做「陈述与拦截」，不伪造时间/IP。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import hashlib
 import os
@@ -185,7 +186,7 @@ class RuntimeState:
         try:
             dom = urlsplit(url or "").hostname
         except Exception:
-            pass
+            _log_ignore(__name__, "line 188")
         if dom and self.domain and dom != self.domain:
             self.pending.append({
                 "kind": "nav.domain_changed", "from": self.domain, "to": dom,
@@ -361,7 +362,7 @@ async def apply_staged(session) -> dict | None:
                 try:
                     await session.page.evaluate("(s) => { (0, eval)(s); }", script)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 364")
                 results.append({"i": i, "op": "init_script", "ok": True})
             else:
                 errors.append({"i": i, "error": f"未知 op: {kind}"})

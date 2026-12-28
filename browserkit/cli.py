@@ -1,4 +1,5 @@
 """browserkit 命令行（bk）。所有动作命令输出 JSON，方便 Agent 直接解析。"""
+from .log_utils import ignore as _log_ignore
 import argparse
 import json
 import sys
@@ -7,7 +8,6 @@ import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
-
 from . import __version__, client, config, downloader, engine_health, journal, modes, output, paths, proxy_pool
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 from .agent.contract import attach_next_command  # noqa: E402
@@ -59,7 +59,7 @@ def _log_cli_result(obj):
         journal.record_cli(ctx.get("argv") or [], ctx.get("profile"), obj, (time.time() - ctx.get("t0", time.time())) * 1000,
                            cmd=ctx.get("cmd"))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 62")
 
 
 def _redact_argv(argv):
@@ -90,7 +90,7 @@ def out(obj, code=0):
                                           fields=_OUT_OPTS.get("fields"),
                                           est_tokens=bool(_OUT_OPTS.get("est_tokens")))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 93")
     _log_cli_result(obj)
     print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
     if code:
@@ -203,7 +203,7 @@ def main(argv=None):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 206")
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     clean_argv = _extract_output_opts(raw_argv)
@@ -211,7 +211,7 @@ def main(argv=None):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 214")
     parser = build_parser()
     args = parser.parse_args(clean_argv)
     cmd = args.cmd

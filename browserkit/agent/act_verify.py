@@ -10,6 +10,56 @@ from .contract import (
 )
 
 
+def _expect_ok(expect: dict, after: dict, readback: dict, meta: dict | None = None) -> list[str]:
+    failed = []
+    if not isinstance(expect, dict):
+        return failed
+    meta = meta or {}
+    url = after.get("url") or ""
+    title = after.get("title") or ""
+    page_text = ((after.get("text") or {}).get("content") or "")
+    if expect.get("url_contains") and expect["url_contains"] not in url:
+        failed.append("url_contains")
+    if expect.get("url_equals") and expect["url_equals"] != url:
+        failed.append("url_equals")
+    if expect.get("title_contains") and expect["title_contains"] not in title:
+        failed.append("title_contains")
+    if expect.get("text_contains") and str(expect["text_contains"]).lower() not in page_text.lower():
+        failed.append("text_contains")
+    if expect.get("text_not_contains") and str(expect["text_not_contains"]).lower() in page_text.lower():
+        failed.append("text_not_contains")
+    if "new_tab" in expect:
+        if bool(meta.get("new_tab")) != bool(expect.get("new_tab")):
+            failed.append("new_tab")
+    if "blocked" in expect:
+        has = bool(after.get("blocked"))
+        if has != bool(expect["blocked"]):
+            failed.append("blocked")
+    spec = expect.get("element_appears")
+    if spec:
+        found = False
+        txt = page_text.lower()
+        for e in after.get("elements") or []:
+            if spec.get("role") and e.get("role") != spec.get("role"):
+                continue
+            nm = (e.get("name") or "").lower()
+            want = str(spec.get("name_contains") or "").lower()
+            if want and want not in nm and want not in txt:
+                continue
+            found = True
+            break
+        if not found:
+            failed.append("element_appears")
+    if "value_equals" in expect:
+        want = str(expect.get("value_equals"))
+        if readback.get("input_type") == "password":
+            if readback.get("value_len") != len(want):
+                failed.append("value_equals")
+        elif readback.get("value") != want:
+            failed.append("value_equals")
+    return failed
+
+
 def _evaluate_outcome(action: str, payload: dict, readback: dict, target_el, before: dict, after: dict,
                       change: dict, tab_info: dict, target) -> tuple:
     expect = payload.get("expect")

@@ -9,6 +9,7 @@
   用页面坐标系 + 平滑轨迹（缓动 + 轻微弧线 + 分段移动），不绑定具体站点或 canvas 结构。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import asyncio
 import math
@@ -151,7 +152,7 @@ async def select_control(page, locator, *, values=None, label=None, index=None,
     try:
         await locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 154")
     # 展开：优先平滑点击（Chromium），失败退回原生 click
     try:
         if engine_kind == "chromium":
@@ -168,14 +169,14 @@ async def select_control(page, locator, *, values=None, label=None, index=None,
         try:
             await page.keyboard.press("ArrowDown")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 171")
         opts = await _wait_options(page, token, timeout_s=1.5)
     if not opts:
         # 再点一次（首次可能被焦点/动画吞掉）
         try:
             await locator.click(timeout=min(timeout_ms, 5000))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 178")
         opts = await _wait_options(page, token, timeout_s=1.5)
 
     hit = _match_option(opts, wanted=wanted, want_index=want_index)
@@ -183,7 +184,7 @@ async def select_control(page, locator, *, values=None, label=None, index=None,
         try:
             await page.keyboard.press("Escape")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 186")
         avail = [o.get("text") or o.get("label") or o.get("value") for o in opts[:12]]
         return {"ok": False, "mode": "aria_combobox", "selected": [], "requested": wanted,
                 "options": avail, "error": "未找到匹配的 role=option 选项"}
@@ -225,7 +226,7 @@ async def select_control(page, locator, *, values=None, label=None, index=None,
         try:
             await page.evaluate("(t) => document.querySelectorAll(`[data-bk-opt-pick=\"${t}\"]`).forEach(el => el.removeAttribute('data-bk-opt-pick'))", opt_token)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 228")
 
     await asyncio.sleep(0.18)
     try:
@@ -261,7 +262,7 @@ async def perform_hold(page, locator, *, hold_ms: int = 5000, button: str = "lef
     try:
         await locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 264")
     box = None
     for _ in range(8):
         try:
@@ -306,13 +307,13 @@ async def perform_hold(page, locator, *, hold_ms: int = 5000, button: str = "lef
                 try:
                     await page.mouse.move(jx, jy)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 309")
         actual = round((time.perf_counter() - t0) * 1000, 1)
     finally:
         try:
             await page.mouse.up(button=button)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 315")
     await asyncio.sleep(0.12)
     return {"ok": True, "held_ms": actual, "requested_ms": hold_ms, "button": button,
             "point": [round(x, 1), round(y, 1)],
@@ -325,7 +326,7 @@ async def _locator_point(locator, *, timeout_ms: int, label: str, center: bool =
     try:
         await locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 328")
     box = None
     for _ in range(8):
         try:
@@ -382,12 +383,12 @@ async def perform_drag(page, source_locator=None, *, dest_locator=None,
             await dest_locator.wait_for(state="visible", timeout=timeout_ms)
             await dest_locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
         except Exception:
-            pass
+            _log_ignore(__name__, "line 385")
         if source_locator is not None:
             try:
                 await source_locator.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
             except Exception:
-                pass
+                _log_ignore(__name__, "line 390")
             x1, y1, source_box = await _locator_point(source_locator, timeout_ms=timeout_ms, label="拖拽源", center=False)
         x2, y2, dest_box = await _locator_point(dest_locator, timeout_ms=timeout_ms, label="拖拽目标", center=True)
     elif dest_point is not None:
@@ -438,7 +439,7 @@ async def perform_drag(page, source_locator=None, *, dest_locator=None,
         try:
             await page.mouse.up(button=button)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 441")
     actual_ms = round((time.perf_counter() - t0) * 1000, 1)
     await asyncio.sleep(0.08)
     return {

@@ -13,7 +13,6 @@
 5. **在线学习（实验性）**：每条路线维护奖励/成本统计（平滑平均奖励 + 近期 EMA），
    默认用成本感知 UCB 选路，也可切换 thompson / epsilon_greedy / linucb / greedy 对比策略；
    失败路线自动降权，新路线获得探索机会；LinUCB 额外维护 6 维 URL 上下文线性统计。
-
 边界 / Boundaries
 -----------------
 - 纯标准库 + 本地 JSON 文件，原子写入；不保存用户变量值（``--var`` 不落盘），不保存页面正文。
@@ -22,6 +21,7 @@
 - 路线学习整体标注为实验性功能，暂不保证跨版本参数/存储格式兼容。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import copy
 import hashlib
@@ -321,7 +321,7 @@ def save_store(doc: dict, path: str | None = None) -> str:
             try:
                 os.remove(tmp)
             except OSError:
-                pass
+                _log_ignore(__name__, "line 324")
     return p
 
 
@@ -380,13 +380,13 @@ def store_lock(path: str | None = None, timeout: float = 10.0):
                 elif fcntl is not None:
                     fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
-            pass
+            _log_ignore(__name__, "line 383")
         finally:
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
-                    pass
+                    _log_ignore(__name__, "line 389")
             tlock.release()
 
 
@@ -727,7 +727,7 @@ def mark_experimental(out: Any, strategy: Any = None) -> Any:
         try:
             out.setdefault("learning_strategy", normalize_strategy(strategy))
         except RouteError:
-            pass
+            _log_ignore(__name__, "line 730")
     return out
 
 
@@ -1108,7 +1108,7 @@ def update_stats(route: dict, *, verified: bool, cost: dict, error: str | None =
         try:
             _update_linucb_stats(s, route, context, reward)
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 1111")
     route["stats"] = s
     return s
 

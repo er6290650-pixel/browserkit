@@ -11,7 +11,7 @@ Claude for Chrome 权限确认 / OpenAI Atlas 确认与来源-目标约束）落
 不提供绕过登录/验证码/访问控制/付费墙/风控/限流能力；不自动联网、不把网页内容上传。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import os
 import re
 import secrets
@@ -408,7 +408,7 @@ def profile_mode(profile_cfg: dict | None = None) -> str:
         if rv in MODES:
             return rv
     except Exception:
-        pass
+        _log_ignore(__name__, "line 411")
     return DEFAULT_MODE
 
 
@@ -464,7 +464,7 @@ def _state(session) -> dict:
         try:
             setattr(session, "_prompt_guard_state", st)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 467")
     return st
 
 
@@ -511,7 +511,7 @@ def _scan_caps(session) -> tuple[int, int]:
         mt = int(snap.get("max_text") or mt)
         fr = int(snap.get("max_frames") or fr)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 514")
     return max(500, min(50000, mt)), max(1, min(3, fr))
 
 
@@ -561,7 +561,7 @@ async def inspect_page(session, force: bool = False, max_text: int | None = None
             hidden_count += int(sc.get("hidden_count") or 0)
             merged_findings.extend(sc.get("findings") or [])
         except Exception:
-            continue
+            _log_ignore(__name__, "line 564"); continue
     scan = {"url": merged_url or cur_url, "title": merged_title,
             "findings": _dedupe(merged_findings), "hidden_count": hidden_count,
             "frames": frames_n}
@@ -811,7 +811,7 @@ async def status(session) -> dict:
         if getattr(session, "page", None) is not None and mode != "off":
             await inspect_page(session, force=False)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 814")
     out = {"ok": True, "profile": getattr(session, "profile", None),
            "guard": state_summary(session, mode=mode), "describe": describe_mode(mode),
            "disclaimer": {"zh": DISCLAIMER_ZH, "en": DISCLAIMER_EN}}

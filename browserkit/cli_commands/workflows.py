@@ -1,4 +1,5 @@
 """CLI workflow commands: batch / script / crawl / pipeline."""
+from ..log_utils import ignore as _log_ignore
 import json, sys
 from pathlib import Path
 from .. import batch, client, config, pipeline, spec
@@ -192,7 +193,7 @@ def _cmd_crawl(args):
             if pc.get("engine"):
                 p_spec["engine"] = pc.get("engine")
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 195")
         v = pipeline.validate_spec(p_spec, workers=workers)
         if not v["ok"]:
             return {"ok": False, "code": "PIPELINE_INVALID", "errors": v["errors"], "mode": "crawl",

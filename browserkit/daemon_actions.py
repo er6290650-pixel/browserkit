@@ -5,10 +5,10 @@ Daemon-owned session tables and helper entrypoints are resolved lazily through
 """
 
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import asyncio
 import time
-
 from browserkit import adaptive, diagnostics, engine_health, journal, privacy, privacy_vault, prompt_guard
 from browserkit import result_store, runtime, safety, telemetry
 from browserkit.agent import agent_act, agent_candidates, agent_observe, agent_state
@@ -174,7 +174,7 @@ async def _handle_fetch(p, profile=None):
         try:
             r = prompt_guard.attach_external_result(r, action="fetch", profile=profile)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 177")
     return r
 
 
@@ -236,7 +236,7 @@ async def _handle_action_inner(payload):
             try:
                 journal.record_session_end(s, "dead")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 239")
             await _daemon()._close_session_safe(s)
             return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
                     "error": "浏览器会话已断开（窗口被关闭或进程崩溃）。请重新 open / browser_open 后再操作"})
@@ -277,7 +277,7 @@ async def _handle_action_inner(payload):
                     if grisk.get("irreversible"):
                         risk = grisk
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 280")
             if risk.get("irreversible"):
                 token = payload.get("confirm_token")
                 if token:
@@ -330,12 +330,12 @@ async def _handle_action_inner(payload):
             try:
                 res["engine_health"] = engine_health.brief(profile, session=s, report=res)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 333")
         if action in ("goto", "back", "forward", "reload", "tabs") and s.page is not None:
             try:
                 rt.note_nav(s.page.url)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 338")
         rt.note_action(action, payload.get("target") or payload.get("url") or payload.get("selector"))
         if action in ("goto", "back", "forward", "reload", "snapshot", "tabs"):
             await runtime.inject_clock(s)
@@ -343,14 +343,14 @@ async def _handle_action_inner(payload):
             try:
                 s._media_cache = None
             except Exception:
-                pass
+                _log_ignore(__name__, "line 346")
         if error is not None:
             raise error
         if isinstance(res, dict):
             try:
                 res = await prompt_guard.enrich_result(s, action, res, payload)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 353")
         await _daemon()._attach_auto(s, res, action)
         return _daemon()._decorate(s, res, ctx)
 
@@ -390,7 +390,7 @@ async def handle_action(payload):
                             res.setdefault("env_related", diag.get("env_related"))
                     res = attach_next_command(res, profile)
                 except Exception:  # noqa: BLE001
-                    pass
+                    _log_ignore(__name__, "line 393")
             res = _daemon()._fire_plugin_hooks(res, "after_action", profile, t0, action=action)
         return res
     except _daemon()._ProfileBusy:
@@ -420,7 +420,7 @@ async def handle_action(payload):
                         out.setdefault("failure_class", diag.get("class"))
                         out.setdefault("env_related", diag.get("env_related"))
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 423")
             try:
                 # exception_guidance 在不知道 profile 时已补过一次 command，这里清掉按真实 profile 重算
                 na = out.get("next_action")
@@ -428,11 +428,11 @@ async def handle_action(payload):
                     na.pop("command", None)
                 out = enrich_failure(out, context="/action")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 431")
             try:
                 out = privacy.apply_action_result(out, action=action, params=params, profile=profile)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 435")
             res = out
             return res
         raise
@@ -446,12 +446,12 @@ async def handle_action(payload):
                 journal.record_action("note" if action == "note" else "action", action, profile, params,
                                       fake_res, dur, session=s, extra=extra)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 449")
             if action != "note":
                 try:
                     telemetry.observe_action(profile, action, params, fake_res, dur, session=s, kind="action")
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 454")
 
 
 async def _handle_v1_inner(kind, payload):
@@ -518,7 +518,7 @@ async def handle_v1(kind, payload):
             try:
                 res = attach_next_command(res, profile)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 521")
         return res
     except _daemon()._ProfileBusy:
         res = {"schema_version": "agent-browser/v1", "status": "busy", "ok": False,
@@ -534,10 +534,10 @@ async def handle_v1(kind, payload):
         try:
             journal.record_action("v1", "v1_" + str(kind), profile, params, fake_res, dur, session=s)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 537")
         try:
             telemetry.observe_action(profile, "v1_" + str(kind), params, fake_res, dur,
                                      session=s, kind="action")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 542")
 

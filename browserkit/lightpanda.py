@@ -14,6 +14,7 @@ Lightpanda（https://github.com/lightpanda-io/browser）是用 Zig 从零编写�
   - 不打包进仓库或绿色包（AGPL-3.0 边界），不自动安装；非沙箱，外部进程以当前用户权限运行。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import shutil
@@ -90,7 +91,7 @@ def binary() -> Path | None:
             if p.exists() and p.is_file():
                 return p
         except OSError:
-            pass
+            _log_ignore(__name__, "line 93")
         w = shutil.which(env)
         if w:
             return Path(w)
@@ -106,7 +107,7 @@ def binary() -> Path | None:
             if p.exists() and p.is_file():
                 return p
         except OSError:
-            pass
+            _log_ignore(__name__, "line 109")
     return None
 
 

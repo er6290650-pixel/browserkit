@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -14,7 +15,6 @@ import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
-
 from .. import __version__, paths
 
 from ._base import (
@@ -87,7 +87,7 @@ def _extract_extension_archive(src, dest):
             try:
                 tmpz.unlink()
             except OSError:
-                pass
+                _log_ignore(__name__, "line 90")
         return dest, "crx", False
     if src.suffix.lower() == ".zip" or zipfile.is_zipfile(src):
         _extract_zip(src, dest)
@@ -259,13 +259,13 @@ def discover_local_extensions(include_browser=True, limit=150):
             try:
                 profs = [d for d in root.iterdir() if d.is_dir() and (d / "Extensions").is_dir()]
             except Exception:
-                continue
+                _log_ignore(__name__, "line 262"); continue
             for prof in sorted(profs):
                 ext_root = prof / "Extensions"
                 try:
                     ext_dirs = sorted(x for x in ext_root.iterdir() if x.is_dir())
                 except Exception:
-                    continue
+                    _log_ignore(__name__, "line 268"); continue
                 for ed in ext_dirs:
                     if len(browser_exts) >= limit:
                         break
@@ -273,14 +273,14 @@ def discover_local_extensions(include_browser=True, limit=150):
                         vers = sorted([v for v in ed.iterdir() if v.is_dir() and (v / "manifest.json").is_file()],
                                       key=lambda v: (v.stat().st_mtime, v.name))
                     except Exception:
-                        continue
+                        _log_ignore(__name__, "line 276"); continue
                     if not vers:
                         continue
                     vd = vers[-1]
                     try:
                         meta = inspect_extension(vd)
                     except Exception:
-                        continue
+                        _log_ignore(__name__, "line 283"); continue
                     if not meta.get("ok"):
                         continue
                     browser_exts.append({

@@ -10,10 +10,10 @@
   POST /pipeline          Geodesic 并行流水线 {spec: {...}}（多隔离 worker；spec.mode=route 时并行执行/探索路线）
   POST /route             Geodesic 路线记忆 {action: list|show|explain|run|distill|traces|remove|reset, ...}
   POST /shutdown          关闭守护进程（会先关闭所有浏览器）
-
 1.1.0：单实例保护（端口已有同服务则直接退出）、打开/关闭串行锁、会话存活检测（崩溃/被关返回 SESSION_DEAD）、
 可选空闲回收（--idle-ttl / 环境变量 BK_IDLE_TTL，单位秒，0=关闭）。
 """
+from .log_utils import ignore as _log_ignore
 import argparse
 import asyncio
 import gc
@@ -105,12 +105,12 @@ def write_token_file(token: str) -> None:
     try:
         os.chmod(tmp, 0o600)
     except OSError:
-        pass
+        _log_ignore(__name__, "line 108")
     os.replace(tmp, p)
     try:
         os.chmod(p, 0o600)
     except OSError:
-        pass
+        _log_ignore(__name__, "line 113")
 
 
 def _warn_swallow(context: str, exc: BaseException | None = None) -> None:
@@ -119,7 +119,7 @@ def _warn_swallow(context: str, exc: BaseException | None = None) -> None:
         detail = f"{type(exc).__name__}: {exc}" if exc is not None else ""
         print(f"[warn] {context}{': ' + detail if detail else ''}", file=sys.stderr, flush=True)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 122")
 
 def _rss_mb() -> float | None:
     """当前 daemon 进程常驻内存（MB）；Windows 用 GetProcessMemoryInfo，Linux 读 /proc/self/statm。"""
@@ -345,7 +345,7 @@ async def _close_evicted(name: str, s) -> None:
     try:
         journal.record_session_end(s, "memory_pressure")
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 348")
     warnings = await _close_session_safe(s)
     if warnings:
         _warn_swallow(f"memory eviction close warnings {name}: {warnings}")
@@ -436,7 +436,7 @@ def _kill_session_children(s) -> dict:
     try:
         setattr(s, "_child_pids", [])
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 439")
     if not pids:
         return {"requested": [], "killed": [], "failed": []}
     try:
@@ -463,7 +463,7 @@ async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
             try:
                 await asyncio.wait({task}, timeout=1.0)
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 466")
             out.append(f"close timeout after {tmo:.1f}s; aborted wait")
         else:
             try:
@@ -488,7 +488,7 @@ async def _close_session_safe(s, timeout: float | None = None) -> list[str]:
                         if proctree.pid_alive(pid):
                             alive_now.append(pid)
                     except Exception:  # noqa: BLE001
-                        pass
+                        _log_ignore(__name__, "line 491")
                 if not alive_now:
                     break
                 await asyncio.sleep(0.05)
@@ -617,7 +617,7 @@ async def _attach_auto(s, res, action):
         if isinstance(auto, dict):
             res.update(auto)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 620")
     return res
 
 
@@ -639,14 +639,14 @@ def _decorate(s, res, ctx):
         try:
             res.setdefault("session_clock", s.rt.clock_view())
         except Exception:
-            pass
+            _log_ignore(__name__, "line 642")
     rid = _run_id(s)
     if rid:
         res.setdefault("run_id", rid)
     try:
         res = attach_next_command(res, getattr(s, "profile", None))
     except Exception:
-        pass
+        _log_ignore(__name__, "line 649")
     return res
 
 
@@ -754,7 +754,7 @@ async def _handle_open_inner(payload):
             try:
                 journal.record_session_end(s, "dead")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 757")
             SESSIONS.pop(profile, None)
             await _close_session_safe(s)
             s = None
@@ -795,12 +795,12 @@ async def _handle_open_inner(payload):
                 if hb.get("status") in ("degraded", "unsupported"):
                     snap["engine_health_alert"] = hb
             except Exception:
-                pass
+                _log_ignore(__name__, "line 798")
             if journal.get_run(s) is None:
                 try:
                     journal.session_start(s, profile)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 803")
             return {"ok": True, "already_open": True, "run_id": _run_id(s), **s.info(), **snap}
         # P1 准入：全局会话上限 + 系统内存压力（高压力先淘汰最旧空闲会话，仍高压则拒绝新开）
         admission_err, admission_warnings = await _admission_check(profile)
@@ -822,7 +822,7 @@ async def _handle_open_inner(payload):
                 if leaked:
                     proctree.kill_pids(leaked)
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 825")
             if ephemeral_created:
                 _cleanup_ephemeral(profile)
             return enrich_failure({**e.to_dict(), "profile": profile})
@@ -832,7 +832,7 @@ async def _handle_open_inner(payload):
                 if leaked:
                     proctree.kill_pids(leaked)
             except Exception:  # noqa: BLE001
-                pass
+                _log_ignore(__name__, "line 835")
             if ephemeral_created:
                 _cleanup_ephemeral(profile)
             code = getattr(e, "code", None)
@@ -874,11 +874,11 @@ async def _handle_open_inner(payload):
             if hb.get("status") in ("degraded", "unsupported"):
                 snap["engine_health_alert"] = hb
         except Exception:
-            pass
+            _log_ignore(__name__, "line 877")
         try:
             journal.session_start(s, profile)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 881")
         out = {"ok": True, "already_open": False, "run_id": _run_id(s), **s.info(), **snap}
         if admission_warnings:
             out["memory_warning"] = {
@@ -912,7 +912,7 @@ def _fire_plugin_hooks(res, event, profile, t0, action=None):
             if fired.get("results"):
                 res["plugin_hooks"] = fired["results"]
     except Exception:
-        pass
+        _log_ignore(__name__, "line 915")
     return res
 
 
@@ -940,11 +940,11 @@ async def handle_open(payload):
         try:
             journal.record_action("open", "open", profile, params, fake_res, dur, session=s)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 943")
         try:
             telemetry.observe_action(profile, "open", params, fake_res, dur, session=s, kind="open")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 947")
 
 
 async def _handle_close_inner(payload):
@@ -1010,7 +1010,7 @@ async def handle_close(payload):
                 journal.record_session_end(s, reason=reason, res=res, duration_ms=dur)
             journal.record_action("close", "close", profile, params, res, dur, session=s)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 1013")
 
 
 async def _dispatch(s, action, p):
@@ -1182,7 +1182,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 obj = attach_next_command(obj)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1185")
         body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")

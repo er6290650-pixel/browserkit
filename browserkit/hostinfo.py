@@ -7,6 +7,7 @@ v1.20.1：用于让无头 Chromium 的 screen / devicePixelRatio 与本机真实
 环境手动指定逻辑屏幕基线；探测失败返回 None，调用方保持原行为。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import re
@@ -66,13 +67,13 @@ def _windows_screen():
                     if ww > 0 and wh > 0:
                         work_w, work_h = ww, wh
             except Exception:
-                pass
+                _log_ignore(__name__, "line 69")
         finally:
             if prev is not None:
                 try:
                     user32.SetThreadDpiAwarenessContext(prev)
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 75")
         if w < 100 or h < 100 or dpi < 48 or dpi > 768:
             return None
         scale = dpi / 96.0

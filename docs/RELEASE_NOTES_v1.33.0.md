@@ -1,0 +1,34 @@
+# v1.33.0 Release Notes / 发行说明
+
+> 主题：技术债清理、静态缺陷修复与质量门禁补齐。源码版本号 `1.33.0`；此前实验性能力保持标注与兼容。
+
+## 变更 / Changes
+
+1. **超长调度函数拆分**
+   - `browserkit/mcp_server.py:call_tool` → `browserkit/mcp_handlers.py` 分组处理器 + 工具名映射；
+   - `browserkit/cli_commands/dispatch.py:dispatch_command` → `browserkit/cli_commands/dispatch_cmds.py` 分组处理器链；
+   - `browserkit/cli_commands/route.py:_cmd_route` → `browserkit/cli_commands/route_cmds.py` 小函数；
+   - `browserkit/cli_commands/tools.py:register` 按 dataset/humanity、textml、workflows、route 能力域拆分。
+2. **静默吞错清理**
+   - 新增 `browserkit/log_utils.py`（`ignore` 调试日志），将 `pass`/`continue` 型静默吞错改为可控 DEBUG 日志，保留 best-effort 行为与异常边界；
+   - 维护性基线指标 `swallowed_except`：`290 → 0`。
+3. **静态检查发现并修复的真实缺陷**
+   - `agent/act_verify._evaluate_outcome` 调用 `_expect_ok` 未导入（`expect` 非空时会 `NameError`）：将 `_expect_ok` 归位到 `act_verify.py` 并在 `act.py` 引用；
+   - CLI `spec` 分发缺少 `parser` 参数：分发处理器统一接收并传递 `parser`；
+   - `mcp_handlers` 补齐原 `mcp_server` 使用的 `config`、`dataset` 模块引用。
+4. **质量门禁与 CI**
+   - `pyproject.toml`：`dev` 增加 `pytest-cov`、`ruff`；新增 `[tool.ruff]` 与 `[tool.coverage.report]` 配置；
+   - CI `unit`：ruff 致命规则（E9/F63/F7/F82/F811）+ 覆盖率阈值 60%；
+   - CI `import-smoke`：去除重复单测，仅编译与 import 冒烟；
+   - CI 新增 `textml-optional-backends`：安装 `scikit-learn`、`jieba`、`rank-bm25` 做真实可选后端回归；
+   - `windows-smoke` 保留跨平台单元测试与绿色包冒烟。
+5. **文档与版本**
+   - `pyproject.toml`、`browserkit/__init__.py`、README、`docs/SKILL.md`、`docs/reference.md` 同步 `1.33.0`；
+   - README 更新 v1.33.0 摘要与 TextML 说明；`docs/FEATURES.md` 增加维护性门禁条目；`docs/RELEASE.md` 更新 CI 四 job 说明。
+
+## 验证 / Verification
+
+- `python scripts/check_maintainability.py`：OK（`lines=42111, long_funcs=42, max_nesting=10, broad_except=759, swallowed_except=0`）
+- `python -m ruff check --select E9,F63,F7,F82,F811 browserkit proxyd scripts`：All checks passed
+- `python -m pytest tests/unit -q`：357 passed, 2 skipped（新增可选后端回归在本地无 sklearn/jieba 时 skip，CI 安装真实后端执行）
+- `python -m pytest tests/unit -q --cov=browserkit --cov-fail-under=60`：覆盖率约 64.7%

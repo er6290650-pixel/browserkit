@@ -5,6 +5,7 @@
 不联网、不上传；不是安全擦除工具。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import time
@@ -61,7 +62,7 @@ def _walk(root: Path) -> list[Path]:
                 if _is_file(p):
                     out.append(p)
     except OSError:
-        pass
+        _log_ignore(__name__, "line 64")
     return out
 
 
@@ -85,7 +86,7 @@ def _files_for(category: str) -> list[Path]:
                 if any(p.resolve().is_relative_to(s) for s in skip):
                     continue
             except (OSError, ValueError):
-                pass
+                _log_ignore(__name__, "line 88")
             out.append(p)
         return out
     if category == "screenshots":
@@ -135,7 +136,7 @@ def _stats(files: list[Path]) -> dict:
         try:
             st = p.stat()
         except OSError:
-            continue
+            _log_ignore(__name__, "line 138"); continue
         total += int(st.st_size)
         ts = float(st.st_mtime)
         newest = max(newest, ts) if newest else ts
@@ -228,7 +229,7 @@ def clean(what=None, older_than_days: float = 14, dry_run: bool = True, yes: boo
             try:
                 st = p.stat()
             except OSError:
-                continue
+                _log_ignore(__name__, "line 231"); continue
             if st.st_mtime <= cutoff:
                 files.append((p, int(st.st_size)))
         c_match = len(files)

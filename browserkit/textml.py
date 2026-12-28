@@ -12,7 +12,7 @@
 不会自动上传；可用 `bk textml clear --yes` 或 `bk data clean --what textml --yes` 清理。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import hashlib
 import importlib.util
 import json
@@ -166,7 +166,7 @@ def _parse_ngrams(value) -> tuple:
         try:
             n = int(str(x).strip())
         except Exception:
-            continue
+            _log_ignore(__name__, "line 169"); continue
         if 1 <= n <= 8 and n not in out:
             out.append(n)
     return tuple(sorted(out)) or DEFAULT_CHAR_NGRAMS
@@ -468,7 +468,7 @@ def _iter_jsonl(raw: str):
                         return doc[key]
                 return [doc]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 471")
     out = []
     for line in text.splitlines():
         line = line.strip()
@@ -479,7 +479,7 @@ def _iter_jsonl(raw: str):
             if isinstance(obj, dict):
                 out.append(obj)
         except Exception:
-            continue
+            _log_ignore(__name__, "line 482"); continue
     return out
 
 
@@ -813,7 +813,7 @@ def _train_fasttext_real(examples: list[dict], name: str, epoch: int, lr: float,
         try:
             os.remove(tmp_path)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 816")
 
 
 def train_fasttext(dataset: str, name: str = "fasttext", backend: str = "auto",
@@ -924,7 +924,7 @@ def _struct_features(features: dict) -> dict:
                     scaled = math.copysign(math.log1p(min(abs(fv), 1e12)), fv)
                     out[f"n:{key}"] = round(scaled, 6)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 927")
         elif isinstance(v, (list, tuple, set)):
             for item in list(v)[:32]:
                 s = str(item)[:80]
@@ -1380,7 +1380,7 @@ def clear(yes: bool = False) -> dict:
                     removed += 1
                     bytes_removed += p.stat().st_size
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 1383")
         shutil.rmtree(root, ignore_errors=True)
     return _ok(task="clear", removed_files=removed, removed_bytes=bytes_removed, dir=str(root))
 

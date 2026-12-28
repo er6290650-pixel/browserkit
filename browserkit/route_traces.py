@@ -1,5 +1,6 @@
 """Route trace ring buffer helpers extracted from route.py (bounded, in-memory only)."""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import copy
 import json
@@ -33,7 +34,7 @@ def _trace_ts(trace: dict, fallback: float) -> float:
             from datetime import datetime
             return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
         except (ValueError, TypeError):
-            pass
+            _log_ignore(__name__, "line 36")
     return fallback
 
 
@@ -76,7 +77,7 @@ def prune_traces(ring, now: float | None = None) -> dict:
             ring.clear()
             ring.extend(keep)
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 79")
     return {"dropped": dropped, "count": len(keep), "bytes": total}
 
 

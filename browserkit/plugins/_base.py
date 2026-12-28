@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -14,7 +15,6 @@ import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
-
 from .. import __version__, paths
 
 SCHEMA = 1
@@ -97,7 +97,7 @@ def load_config(force=False):
             if isinstance(raw, dict):
                 data.update({k: raw[k] for k in raw if k in data})
         except Exception:
-            pass
+            _log_ignore(__name__, "line 100")
     data["disabled"] = sorted({str(x) for x in (data.get("disabled") or []) if x})
     data["registries"] = [str(x) for x in (data.get("registries") or []) if x]
     _CFG_CACHE.update({"path": str(p), "mtime": mt, "data": data})
@@ -134,7 +134,7 @@ def toolkit_root():
         try:
             cs = str(c.resolve())
         except OSError:
-            continue
+            _log_ignore(__name__, "line 137"); continue
         if cs in seen:
             continue
         seen.add(cs)
@@ -644,7 +644,7 @@ def _tree_stats(src):
             try:
                 size += (Path(root) / f).stat().st_size
             except OSError:
-                pass
+                _log_ignore(__name__, "line 647")
     return n, size
 
 
@@ -686,7 +686,7 @@ def _download_bytes(url, dest):
             Path(dest).write_bytes(b)
             return
     except OSError:
-        pass
+        _log_ignore(__name__, "line 689")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme in ("", "file"):
         p = Path(urllib.parse.unquote(parsed.path) if parsed.scheme == "file" else url)
@@ -922,7 +922,7 @@ def _log_event(name, obj):
         with open(d / name, "a", encoding="utf-8") as f:
             f.write(json.dumps(obj, ensure_ascii=False) + "\n")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 925")
 
 
 def run_plugin(pid, args=None, stdin=None, timeout=60, profile=None, hook_event=None, extra_context=None):
@@ -1195,7 +1195,7 @@ def doctor():
                     item["errors"] = [f"CLI 不存在: {cmd}"]
                     issues.append({"id": r["id"], "errors": item["errors"]})
             except Exception:
-                pass
+                _log_ignore(__name__, "line 1198")
         plugins.append(item)
     cfg = load_config()
     return {"ok": not issues, "version": __version__, "checked": len(plugins),

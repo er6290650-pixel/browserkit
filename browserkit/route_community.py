@@ -6,6 +6,7 @@
 向量作为可选融合基线；也可以通过 embedder 注入外部向量模型。检索结果保留分项分数，便于审计。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import copy
 import hashlib
@@ -19,7 +20,6 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
-
 from . import paths, privacy, route
 
 PACK_FORMAT = "geodesic.route-pack/v1"
@@ -79,7 +79,7 @@ def _atomic_write_json(path: str, doc: dict) -> str:
             try:
                 os.remove(tmp)
             except OSError:
-                pass
+                _log_ignore(__name__, "line 82")
     return path
 
 
@@ -147,7 +147,7 @@ def _private_refs(value: Any, path: str = "") -> list[str]:
             try:
                 u = urllib.parse.urlsplit(m.group(0))
             except ValueError:
-                continue
+                _log_ignore(__name__, "line 150"); continue
             if (u.hostname and _is_private_host(u.hostname)) or (u.scheme or "").lower() == "file":
                 out.append(f"{path} -> {m.group(0)[:120]}")
     return out

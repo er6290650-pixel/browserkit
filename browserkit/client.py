@@ -1,4 +1,5 @@
 """守护进程客户端：自动拉起守护进程 + HTTP JSON 调用。"""
+from .log_utils import ignore as _log_ignore
 import json
 import os
 import subprocess
@@ -41,7 +42,7 @@ def _http(method, path, payload=None, timeout=240):
         try:
             detail = e.read().decode("utf-8", "replace")[:500]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 44")
         raise ConnectionError(f"browserkit 守护进程 HTTP {e.code}: {detail or e}") from e
     except (urllib.error.URLError, ConnectionError, OSError) as e:
         raise ConnectionError(f"无法连接 browserkit 守护进程 ({BASE}): {e}") from e
@@ -81,7 +82,7 @@ def _terminate_mismatched_daemon(h):
     try:
         _http("POST", "/shutdown", {}, timeout=8)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 84")
     deadline = time.time() + 4
     while time.time() < deadline:
         time.sleep(0.25)
@@ -97,7 +98,7 @@ def _terminate_mismatched_daemon(h):
             else:
                 os.kill(pid, 15)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 100")
         deadline = time.time() + 4
         while time.time() < deadline:
             time.sleep(0.25)

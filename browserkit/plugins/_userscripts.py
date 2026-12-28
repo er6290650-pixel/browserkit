@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import hashlib
 import json
@@ -169,7 +170,7 @@ def discover_ecosystem_userscripts(limit=80):
                     continue
                 meta, err = _parse_userscript_meta(raw.decode("utf-8-sig", errors="replace"))
             except Exception:
-                continue
+                _log_ignore(__name__, "line 172"); continue
             if err:
                 continue
             out.append({"path": str(p), "name": meta.get("name"), "version": meta.get("version"),

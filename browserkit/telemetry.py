@@ -16,7 +16,7 @@
   指纹历史（不写新文件）；开启后则使用紧凑事件文件，避免重复保存原始回执。
 """
 from __future__ import annotations
-
+from .log_utils import ignore as _log_ignore
 import hashlib
 import json
 import os
@@ -148,7 +148,7 @@ def _read_config_raw() -> dict:
             base["repo_upload"] = False
             return base
     except Exception:
-        pass
+        _log_ignore(__name__, "line 151")
     return _default_config()
 
 
@@ -353,7 +353,7 @@ def _append_event(event: dict) -> dict:
                 tmp.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
                 tmp.replace(p)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 356")
         return {"ok": True, "recorded": True, "enabled": True, "bytes": len(line.encode("utf-8"))}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "recorded": False, "error": f"{type(e).__name__}: {e}"}
@@ -457,9 +457,9 @@ def _line_count_and_bytes() -> tuple[int, int]:
                 if isinstance(json.loads(ln), dict):
                     count += 1
             except Exception:
-                continue
+                _log_ignore(__name__, "line 460"); continue
     except Exception:
-        pass
+        _log_ignore(__name__, "line 462")
     return count, size
 
 
@@ -482,7 +482,7 @@ def load_events(days: int | None = None, now: float | None = None) -> list[dict]
             try:
                 e = json.loads(ln)
             except Exception:
-                continue
+                _log_ignore(__name__, "line 485"); continue
             if not isinstance(e, dict):
                 continue
             ts = _safe_float(e.get("ts"), 3)

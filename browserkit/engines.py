@@ -1,4 +1,5 @@
 """双引擎启动器：camoufox（Camoucat/Camoufox Firefox 内核）与 chromium（Patchright + 系统 Chrome/Edge）。"""
+from .log_utils import ignore as _log_ignore
 import asyncio
 import json
 import platform
@@ -123,13 +124,13 @@ async def _native_ua_metadata(ctx):
         if isinstance(meta, dict) and meta.get("platformVersion") and meta.get("brands"):
             return meta
     except Exception:
-        pass
+        _log_ignore(__name__, "line 126")
     finally:
         if page is not None:
             try:
                 await page.close()
             except Exception:
-                pass
+                _log_ignore(__name__, "line 132")
     return None
 
 
@@ -170,10 +171,10 @@ async def _install_headless_overrides(ctx, channel, clean_ua, locale, screen):
                 if screen_params:
                     await cdp.send("Emulation.setDeviceMetricsOverride", screen_params)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 173")
             sessions.append(cdp)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 176")
 
     for page in list(ctx.pages):
         await _apply(page)
@@ -184,18 +185,18 @@ async def _install_headless_overrides(ctx, channel, clean_ua, locale, screen):
             tasks.add(t)
             t.add_done_callback(tasks.discard)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 187")
 
     try:
         ctx.on("page", _on_page)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 192")
     # 保留引用，防止 CDP session 被提前回收；随 ctx 一起关闭
     try:
         setattr(ctx, "_bk_headless_cdp_sessions", sessions)
         setattr(ctx, "_bk_headless_cdp_tasks", tasks)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 198")
     return sessions
 
 
@@ -233,7 +234,7 @@ def _merge_chromium_prefs(user_dir: Path, updates: dict) -> None:
                     intl[k] = v
         prefs_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 236")
 
 
 def _locale_accept_chain(locale):
@@ -326,7 +327,7 @@ async def _open_camoufox(cfg, proxy_dict, headless, user_dir):
         firefox_prefs.setdefault("signon.rememberSignons", False)
         kwargs["firefox_user_prefs"] = firefox_prefs
     except Exception:
-        pass
+        _log_ignore(__name__, "line 329")
     if proxy_dict:
         kwargs["proxy"] = proxy_dict
     # geoip：配置为 None 且本次有代理 → 自动开启（按出口 IP 匹配时区/语言/地理位置，需本地 GeoIP 库，已随内核缓存）
@@ -417,7 +418,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
                 win_h = max(600, min(ah, int(round(sh * 0.94))))
                 args.append(f"--window-size={win_w},{win_h}")
             except Exception:
-                pass
+                _log_ignore(__name__, "line 420")
     # v1.14：第三方 Chromium 扩展（仅会话内加载，不改系统 Chrome；由 profile.extensions attach 后注入）
     ext_dirs = list(cfg.get("_extension_dirs") or [])
     if ext_dirs:
@@ -459,7 +460,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
         try:
             await pw.stop()
         except Exception:
-            pass
+            _log_ignore(__name__, "line 462")
         raise RuntimeError(
             f"Chromium(Patchright) 引擎启动失败: {e}。需本机安装 Chrome/Edge，或执行 `python -m patchright install chromium`"
         ) from e
@@ -470,7 +471,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
             try:
                 await _install_headless_overrides(ctx, channel, clean_ua, locale, headless_screen)
             except Exception:
-                pass
+                _log_ignore(__name__, "line 473")
     # v1.9 eco 节能：按资源类型拦截图片/媒体/字体（Route 级拦截，不依赖页面配合；不影响 HTML/JS/CSS/XHR）
     blocked_types = set()
     if cfg.get("block_images"):
@@ -490,9 +491,9 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
                 try:
                     await route.continue_()
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 493")
         try:
             await ctx.route("**/*", _block_heavy_assets)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 497")
     return EngineHandle("chromium", ctx, pw=pw)

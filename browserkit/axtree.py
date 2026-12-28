@@ -6,6 +6,7 @@
 输出统一为扁平节点列表：{"role", "name", "depth", "ref"?}，可直接给 AI 当页面骨架，省掉大量 refs 文本。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 AX_JS = r"""
 (args) => {
@@ -152,9 +153,9 @@ async def ax_tree(session, max_nodes: int = 200) -> dict:
                 try:
                     await cdp.detach()
                 except Exception:
-                    pass
+                    _log_ignore(__name__, "line 155")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 157")
     # 2) 回退：DOM/ARIA 语义树（两引擎通用）
     try:
         data = await _dom_ax(session, max_nodes)

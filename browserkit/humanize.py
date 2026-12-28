@@ -6,6 +6,7 @@
   滚动做惯性衰减并偶尔停顿，模拟阅读。
 - Chromium(Patchright) 走本模块；Camoufox 引擎在驱动层已开 humanize=True。
 """
+from .log_utils import ignore as _log_ignore
 import asyncio
 import math
 import random
@@ -96,7 +97,7 @@ async def human_click(page, locator, button="left", click_count=1):
     try:
         await locator.scroll_into_view_if_needed(timeout=5000)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 99")
     box = await locator.bounding_box()
     if not box:
         await locator.click(button=button, click_count=click_count)

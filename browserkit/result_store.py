@@ -3,6 +3,7 @@
 只读写本机文件，不联网、不上传；文件内容可能包含页面数据，沿用 browserkit 本地数据目录权限。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import json
 import os
@@ -43,9 +44,9 @@ def _prune(keep: str, limit: int = MAX_FILES):
                 try:
                     p.unlink()
                 except OSError:
-                    pass
+                    _log_ignore(__name__, "line 46")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 48")
 
 
 def save_text(session=None, action: str = "text", text: str = "", meta: dict | None = None) -> dict:
@@ -78,7 +79,7 @@ def save_text(session=None, action: str = "text", text: str = "", meta: dict | N
                 if os.path.exists(tmp):
                     os.unlink(tmp)
             except OSError:
-                pass
+                _log_ignore(__name__, "line 81")
         _prune(rid)
         return {"ok": True, "id": rid, "path": str(d / f"{rid}.json"), "chars": len(body), "bytes": len(raw)}
     except Exception as e:  # noqa: BLE001
@@ -119,7 +120,7 @@ def list_results(limit: int = 50) -> dict:
                               "profile": doc.get("profile"), "chars": int(doc.get("chars") or 0),
                               "created_at": doc.get("created_at"), "path": str(p)})
             except Exception:
-                continue
+                _log_ignore(__name__, "line 122"); continue
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "code": "RESULT_LIST_FAILED", "error": f"{type(e).__name__}: {e}"[:160]}
     return {"ok": True, "count": len(items), "results": items, "dir": str(results_dir())}
@@ -172,7 +173,7 @@ def stats() -> dict:
                 total += p.stat().st_size
                 count += 1
             except OSError:
-                continue
+                _log_ignore(__name__, "line 175"); continue
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 177")
     return {"count": count, "bytes": total, "max_files": MAX_FILES, "max_result_bytes": MAX_BYTES}

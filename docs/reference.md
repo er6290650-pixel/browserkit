@@ -1,6 +1,6 @@
 # browserkit Reference / 参考手册（CLI · MCP · REST）
 
-工具根目录：`<repo>\`（当前版本 1.32.2）
+工具根目录：`<repo>\`（当前版本 1.33.0）
 
 ## 1. CLI 命令（`bk.cmd`）
 

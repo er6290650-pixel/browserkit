@@ -1,5 +1,6 @@
 """HTTP POST dispatch and exception-response helpers for daemon.py."""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import sys
@@ -50,7 +51,7 @@ def _handle_post_exception(handler, path: str, exc: Exception, module=None) -> N
     try:
         print(f"[error] {route_path}: {trace}", file=sys.stderr, flush=True)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 53")
     debug = os.environ.get("BK_DEBUG") == "1"
     if debug:
         out["trace"] = trace

@@ -4,6 +4,7 @@ daemon 在 open 前记录后代 PID 快照，open 成功后的新增后代归属
 close 超时或关闭后残留时按 PID 强杀，避免浏览器/渲染子进程泄漏。
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import os
 import signal
@@ -70,9 +71,9 @@ def _proc_parent_map() -> dict[int, int]:
                 rest = raw.rsplit(")", 1)[1].strip().split()
                 out[int(name)] = int(rest[1])
             except Exception:  # noqa: BLE001
-                continue
+                _log_ignore(__name__, "line 73"); continue
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 75")
     if out:
         return out
     try:
@@ -82,7 +83,7 @@ def _proc_parent_map() -> dict[int, int]:
             if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
                 out[int(parts[0])] = int(parts[1])
     except Exception:  # noqa: BLE001
-        pass
+        _log_ignore(__name__, "line 85")
     return out
 
 
@@ -158,7 +159,7 @@ def kill_pids(pids) -> dict:
         try:
             n = int(p)
         except Exception:  # noqa: BLE001
-            continue
+            _log_ignore(__name__, "line 161"); continue
         if n > 0 and n != os.getpid() and n not in targets:
             targets.append(n)
     before = [p for p in targets if pid_alive(p)]
@@ -173,7 +174,7 @@ def kill_pids(pids) -> dict:
             else:
                 os.kill(pid, signal.SIGKILL)
         except Exception:  # noqa: BLE001
-            pass
+            _log_ignore(__name__, "line 176")
     deadline = time.time() + 1.5
     while time.time() < deadline:
         alive = [p for p in before if pid_alive(p)]

@@ -11,7 +11,7 @@ Flow:
 5. `export_proposal` emits a community pack (pack_import/pack_export/feeds).
 """
 from __future__ import annotations
-
+from ..log_utils import ignore as _log_ignore
 import json
 import re
 import time
@@ -97,7 +97,7 @@ def collect_from_journal(days: int = 14, dry_run: bool = False) -> dict:
                     try:
                         e = json.loads(line)
                     except Exception:
-                        continue
+                        _log_ignore(__name__, "line 100"); continue
                     if not isinstance(e, dict):
                         continue
                     ts = float(e.get("ts") or 0)
@@ -147,7 +147,7 @@ def collect_from_journal(days: int = 14, dry_run: bool = False) -> dict:
                     if act in ("wait_clear", "captcha") and ok is False:
                         h["challenge_signals"] += 1
         except Exception:
-            continue
+            _log_ignore(__name__, "line 150"); continue
     if dry_run:
         return {"ok": True, "dry_run": True, "scanned_entries": scanned, "hosts": len(agg),
                 "top": _top_hosts(agg)[:10], "privacy": _PRIVACY_NOTE}
@@ -238,7 +238,7 @@ def list_feedback(site: str | None = None, kind: str | None = None, limit: int =
                 try:
                     rec = json.loads(line)
                 except Exception:
-                    continue
+                    _log_ignore(__name__, "line 241"); continue
                 if not isinstance(rec, dict):
                     continue
                 if host and rec.get("site") != host:

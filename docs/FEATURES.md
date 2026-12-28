@@ -2,6 +2,14 @@
 
 > 本页保存 README 原先的完整能力表，按版本演进记录全部能力；先看 [README](../README.md) 了解项目与 30 秒上手。
 
+## v1.33.0 维护性与质量门禁 / Maintainability & quality gates (v1.33.0)
+
+- 调度层拆分：`mcp_server.call_tool` → `mcp_handlers.py` 分组处理器；`cli_commands/dispatch.py` → `dispatch_cmds.py` 分组处理器；`cli_commands/route.py` → `route_cmds.py`；`cli_commands/tools.py` 按能力域拆分为注册函数（`route_cmds.py` 等新文件均保持单函数 <100 行目标）。
+- 异常处理：新增 `log_utils.ignore`，把静默 `pass/continue` 吞错改为 `DEBUG` 日志（保留 best-effort 行为、不改变控制流）；维护性门禁 `swallowed_except` 290 → 0。
+- 静态缺陷修复：`agent/act_verify.py` 将 `_expect_ok` 与调用方同模块化修复 `NameError`；CLI 分发显式传递 `parser`，修复 `bk spec` 分发；`mcp_handlers` 补齐 `config` / `dataset` 引用。
+- 质量门禁：CI `unit` job 增加 `ruff` 致命错误检查（E9/F63/F7/F82/F811）与 `pytest-cov` 覆盖率下限 60%；`import-smoke` 仅保留编译与入口 import；新增 `textml-optional-backends` job 安装 `scikit-learn/jieba/rank-bm25` 跑真实可选后端回归；`windows-smoke` 保留跨平台单测。
+- 版本：`1.32.2` → `1.33.0`，同步 `browserkit/__init__.py`、`pyproject.toml`、README 与参考文档。
+
 ## Why browserkit / 为什么选择 browserkit
 
 | Capability / 能力 | Summary / 说明 |

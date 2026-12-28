@@ -1,5 +1,6 @@
 """v1.26：失败分类与自诊断证据包（仅本地落盘，不自动上传）。"""
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import asyncio
 import json
@@ -161,10 +162,10 @@ async def capture(session, action: str, payload: dict | None, error=None, code: 
         try:
             ready = str(await _aw(page.evaluate("document.readyState"), 1.5) or "")
         except Exception:
-            pass
+            _log_ignore(__name__, "line 164")
         diag["page"] = {"url": str(url)[:300], "title": str(title)[:200], "ready_state": ready}
     except Exception:
-        pass
+        _log_ignore(__name__, "line 167")
 
     # 视口截图
     if d is not None:
@@ -174,7 +175,7 @@ async def capture(session, action: str, payload: dict | None, error=None, code: 
             if vp.exists() and vp.stat().st_size > 0:
                 shots["viewport"] = str(vp)
         except Exception:
-            pass
+            _log_ignore(__name__, "line 177")
 
     # 元素证据 + Top3 候选
     if target:
@@ -197,19 +198,19 @@ async def capture(session, action: str, payload: dict | None, error=None, code: 
                         if html:
                             el["outer_html"] = str(html)[:_DIAG_TEXT_LIMIT]
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 200")
                     try:
                         txt = await _aw(first.inner_text(timeout=1000), 1.5)
                         if txt is not None:
                             el["text"] = str(txt).strip()[:300]
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 206")
                     try:
                         box = await _aw(first.bounding_box(), 1.5)
                         if box:
                             el["box"] = {k: round(float(v), 1) for k, v in box.items() if v is not None}
                     except Exception:
-                        pass
+                        _log_ignore(__name__, "line 212")
                     if d is not None:
                         try:
                             ep = d / f"{base}-element.png"
@@ -217,17 +218,17 @@ async def capture(session, action: str, payload: dict | None, error=None, code: 
                             if ep.exists() and ep.stat().st_size > 0:
                                 shots["element"] = str(ep)
                         except Exception:
-                            pass
+                            _log_ignore(__name__, "line 220")
                     el["matches"] = count
                     diag["element"] = el
         except Exception:
-            pass
+            _log_ignore(__name__, "line 224")
         try:
             cands = await _aw(page.evaluate(_CANDIDATE_JS, str(target)), 2.5)
             if isinstance(cands, list):
                 diag["candidates"] = [c for c in cands if isinstance(c, dict)][:_CANDIDATE_LIMIT]
         except Exception:
-            pass
+            _log_ignore(__name__, "line 230")
 
     if shots:
         diag["screenshots"] = shots

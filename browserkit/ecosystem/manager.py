@@ -10,6 +10,7 @@ Design: management logic lives here; CLI (`ecosystem/cli.py`) and MCP are thin
 adapters. Never prints secrets; report contains only metadata.
 """
 from __future__ import annotations
+from ..log_utils import ignore as _log_ignore
 
 import html
 import time
@@ -62,13 +63,13 @@ def _unified_plugin_records(include_all: bool = False) -> list[dict]:
         for e in plugins.extension_list(include_browser=False).get("installed") or []:
             ext_map[e.get("id")] = e
     except Exception:
-        pass
+        _log_ignore(__name__, "line 65")
     us_map = {}
     try:
         for u in plugins.userscript_list(include_ecosystem=False).get("installed") or []:
             us_map[u.get("id")] = u
     except Exception:
-        pass
+        _log_ignore(__name__, "line 71")
     out = []
     for r in lst.get("plugins") or []:
         rid = r.get("id")

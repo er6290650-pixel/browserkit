@@ -35,6 +35,7 @@ are explicitly authorized to automate and comply with target-site terms and appl
 responsible for all real effects and consequences of the scripts you run.
 """
 from __future__ import annotations
+from .log_utils import ignore as _log_ignore
 
 import argparse
 import contextlib
@@ -333,7 +334,7 @@ def run_python_script(code: str, *, file_name: str = "<script>", profile: str = 
         if root_str and root_str not in extra_paths:
             extra_paths.append(root_str)
     except Exception:
-        pass
+        _log_ignore(__name__, "line 336")
     old_pp = env.get("PYTHONPATH") or ""
     parts = [p for p in old_pp.split(os.pathsep) if p]
     for p in reversed(extra_paths):
@@ -374,7 +375,7 @@ def run_python_script(code: str, *, file_name: str = "<script>", profile: str = 
                         parsed = json.loads(line)
                         break
                     except Exception:
-                        continue
+                        _log_ignore(__name__, "line 377"); continue
     if isinstance(parsed, dict):
         parsed.setdefault("timeout_s", timeout_f)
         return parsed
@@ -407,7 +408,7 @@ def _child_main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
-        pass
+        _log_ignore(__name__, "line 410")
     sys.stdout.write(json.dumps(env, ensure_ascii=False, default=str))
     sys.stdout.flush()
     return 0
