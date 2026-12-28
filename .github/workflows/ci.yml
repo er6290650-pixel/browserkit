@@ -22,7 +22,7 @@ jobs:
       - name: "Static error gate (ruff - syntax/undefined names/duplicate defs/unused imports)"
         run: ruff check browserkit proxyd scripts
       - name: Unit tests with coverage gate
-        run: pytest -q tests/unit --cov=browserkit --cov-report=term --cov-fail-under=60
+        run: python -m pytest -q tests/unit --cov=browserkit --cov-report=term --cov-fail-under=60
 
   import-smoke:
     runs-on: ubuntu-latest
@@ -52,7 +52,7 @@ jobs:
       - name: Smoke bundle on Windows
         run: python scripts/smoke_bundle.py --bundle dist/browserkit-lite-ci.zip
       - name: Unit tests (Windows)
-        run: pytest -q tests/unit
+        run: python -m pytest -q tests/unit
 
   textml-optional-backends:
     runs-on: ubuntu-latest
@@ -66,4 +66,4 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest requests puremagic scikit-learn jieba rank-bm25
       - name: Optional backend regression
-        run: pytest -q tests/unit/test_textml.py tests/unit/test_textml_optional_backends.py
+        run: python -m pytest -q tests/unit/test_textml.py tests/unit/test_textml_optional_backends.py
