@@ -61,6 +61,32 @@ def test_three_score_tables_and_source_label_are_preserved(hl_env):
     assert all(x["source"] != "cloudflare_official" for x in sc["sources"])
 
 
+def test_three_scores_are_always_on_from_first_action(hl_env):
+    # 不能等遇到风控才开启：第一条普通动作起三组分数就该常驻可评（无证据时也给出 provisional 分）
+    assert _observe("p1", "example.com", "goto", 1000000.5, dur=2100.0)["recorded"] is True
+    snap = humanity.snapshot(profile="p1", now=1000001.0)
+    assert snap["always_on"] is True
+    sc = snap["scores"]
+    assert sc["daily"]["generic"] is not None and sc["daily"]["generic"] < 100
+    assert sc["daily"]["provisional"] is True and "warmup_samples" in sc["daily"]["drivers"]
+    assert sc["strict"]["score"] is not None and sc["strict"]["worst_source"]
+    for src in sc["sources"]:
+        assert src["score"] is not None, f"{src['source']} should be scored from first action"
+        assert src["label"] != f"{src['source']}_unknown"
+        assert not src["observed"] and src["evidence"] == []
+    # 站点特化仍必须等真实历史基线，不能用首条数据硬编站点分
+    assert sc["daily"]["site"] is None and sc["daily"]["site_status"] == "insufficient"
+    # 无挑战信号、无显著下降时仍保持静默，只更新 last_seen
+    assert humanity.check_alert(profile="p1", now=1000002.0) is None
+    assert humanity.state_path().exists()
+    # 补足 3 条普通动作后预热罚分消失，分数回到稳定口径
+    for i in range(2):
+        _observe("p1", "example.com", "snap", 1000003.0 + i * 3.4, dur=2500.0)
+    snap2 = humanity.snapshot(profile="p1", now=1000011.0)
+    assert snap2["scores"]["daily"]["provisional"] is False
+    assert "warmup_samples" not in snap2["scores"]["daily"]["drivers"]
+
+
 def test_daily_site_specialization_uses_local_history_baseline(hl_env):
     # 基线（>30 分钟前）建立 same-site 的日常节奏
     base = 1000000.0

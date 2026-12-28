@@ -2,11 +2,13 @@
 
 > **实验性功能（Experimental）/ 暂不完善**：评分规则、阈值、字段与本地事件格式都可能调整。`strict` 与 `sources` 是**本地可解释代理规则（local surrogate）**，不是 Cloudflare / Akamai / DataDome / reCAPTCHA / hCaptcha 的官方评分。
 
-拟人度评分是独立模块：只读取本地 journal 动作事件，回答三个问题：
+拟人度评分是独立模块：只读取本地 journal 动作事件，**随每次动作常驻计算**（不是遇到风控才开启），回答三个问题：
 
 1. **最严合集分**：按常用封控规则（Cloudflare / Akamai / DataDome / reCAPTCHA / hCaptcha / 通用 WAF）看，现在最危险的一项是多少？
 2. **来源原始标注**：是哪一个来源、因为什么信号拉低的？（保留 `cf_low`、`recaptcha_low` 等原始类别，不混成一个黑盒）
 3. **日常操作分**：当前行为相对本机日常操作是否异常？含跨站通用分子分 `generic` 与站点特化子分 `site`。
+
+**常驻口径**：从第一条真实动作起就给出三组可评分数（`provisional: true`、低置信，并带 `warmup_samples` 预热罚分）；累计 3 条动作后去掉预热罚分转为稳定口径。分源分始终由当前完整 `daily`（含 `site`）计算，**没有任何“先遇到风控/挑战信号才计算”的开关**。`strict/sources/daily` 在每个浏览器回合后台刷新并更新 `last_seen`；只有“显著变化/新来源告警”的提示仍按事件触发，避免每回合灌水。站点特化分仍要求同站真实历史 ≥8 条、4 个间隔；不足时 `site=null / insufficient`，不硬编。
 
 ## 快速开始
 
@@ -53,20 +55,20 @@ bk humanity clear --yes  # 清理 data/humanity 事件与 last_seen 状态
 ### 2. `sources` / `labels` — 保留来源原始类别
 
 - 每个来源独立保留：`source / name / score / label / band / confidence / observed / evidence`。
-- `label` 形如 `cf_low`、`akamai_low`、`datadome_low`、`recaptcha_low`、`hcaptcha_low`、`waf_low`；无足够证据时为 `<prefix>_unknown`。
+- `label` 形如 `cf_low`、`cf_mid`、`cf_ok`、`cf_unknown` 等；只要已有动作样本，六路来源分都会常驻计算（首条动作起 `provisional`），仅完全没有事件时才为 `<prefix>_unknown`。
 - `observed: true` 表示本地真实观测到了该来源的信号（例如 `cf_challenge`、`recaptcha_challenge`），不是纯行为推断。
 - `labels` 只输出来源告警（低分或实际观测到信号），方便管家用极短文本提示；**不会把 Cloudflare 低分合并成“网络异常”这类模糊总结**。
 
 ### 3. `daily` — 日常操作分
 
-- `generic`：跨站通用启发式，基于最近 30 分钟窗口（最多 24 条真实动作）：操作间隔方差/规律性、单分钟突发、耗时规律、动作单调性、最近挑战/封禁信号与失败率。
+- `generic`：跨站通用启发式，基于最近 30 分钟窗口（最多 24 条真实动作）：操作间隔方差/规律性、单分钟突发、耗时规律、动作单调性、最近挑战/封禁信号与失败率。**从第 1 条动作起就出分**；样本 <3 时为 `provisional`（n=1 预热罚 25 分、n=2 罚 12 分、置信度 0.12+0.10×n），避免把“没样本”误当成安全分。
 - `site`：站点特化分，用同一站点**更早的本地历史**（至少 8 条、4 个有效间隔）作为自身日常基线，比较当前节奏是否突然变快/变规律/变单一，或首次在该站出现挑战。
-- 样本不足时 `site = null` 且 `site_status: "insufficient"`，不补假分；`daily.score` 在站点分可用时取 `0.6*generic + 0.4*site` 的保守加权，否则只用 `generic`。
+- 采样：`MIN_EVENTS=1`、`WARMUP_EVENTS=3`、`SITE_MIN_EVENTS=8`、`SITE_MIN_INTERVALS=4`；`DROP_ALERT=15.0`、`LOW_SCORE=60`、`WARN_SCORE=80`、`COOLDOWN_S=20`。分源分（`cf_*/akamai_*/...`）始终用完整 `daily.score`（含站点特化）作为行为基底，再叠加该来源的观测/通用信号证据；所以正常操作也会持续更新来源分，而不是等风控挑战出现才算。
 - 分数解释：≥80 `good`，60–79 `caution`，40–59 `risky`，<40 `bad`，样本不足 `insufficient`。
 
 ## 自动提示（管家事件，不是每回合仪表盘）
 
-- 平时静默：正常访问不会把分数塞进每回合上下文。
+- 评分常驻运行，提示按事件触发：正常访问时三组分数仍在每次动作后后台刷新并写入 `last_seen`，只是不会把分数塞进每回合上下文。
 - 仅当以下情况由自动上下文注入 `humanity` 一条极短提示：
   - `strict / daily / generic / site` 相比上次显著下降（默认 `≥15` 分）；
   - 任一分数从 ≥60 跌到 <60；

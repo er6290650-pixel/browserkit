@@ -34,7 +34,8 @@ LOCAL_ONLY = True
 WINDOW = 24
 LOOKBACK_S = 1800.0
 BASELINE_MAX_AGE_S = 30 * 86400.0
-MIN_EVENTS = 3
+MIN_EVENTS = 1
+WARMUP_EVENTS = 3
 SITE_MIN_EVENTS = 8
 SITE_MIN_INTERVALS = 4
 DROP_ALERT = 15.0
@@ -378,11 +379,16 @@ def _band(score: float | None, status: str = "ok") -> str:
 
 
 def _generic_daily(m: dict) -> dict:
+    """常驻日常分：从第一条真实动作起就给 provisional 分，样本 >=3 后去掉预热罚分。"""
     if m["n"] < MIN_EVENTS:
         return {"score": None, "band": "insufficient", "status": "insufficient",
                 "confidence": 0.0, "drivers": []}
     drivers: list[str] = []
     penalty = 0.0
+    # 预热期：不是“等风控再开”，而是从第一条动作就常驻评分；样本少时明确标记 provisional 并降置信
+    if m["n"] < WARMUP_EVENTS:
+        penalty += 25.0 if m["n"] == 1 else 12.0
+        drivers.append("warmup_samples")
     # 节奏过快 / 单分钟突发太多
     if m["burst_60s"] >= 25:
         penalty += 25.0
@@ -433,9 +439,9 @@ def _generic_daily(m: dict) -> dict:
         penalty += 4.0
         drivers.append("failure")
     score = _round(_clamp(100.0 - penalty), 1)
-    conf = _round(min(0.95, 0.25 + m["n"] / 20.0), 2)
+    conf = _round(min(0.95, 0.12 + 0.10 * m["n"]), 2)
     return {"score": score, "band": _band(score), "status": "ok", "confidence": conf,
-            "drivers": drivers}
+            "provisional": m["n"] < WARMUP_EVENTS, "drivers": drivers}
 
 
 def _site_daily(events: list[dict], host: str, now_events: list[dict], cur_m: dict) -> dict:
@@ -598,9 +604,11 @@ def snapshot(profile: str | None = None, url: str | None = None, host: str | Non
         "site_samples": site.get("samples", 0),
         "site_confidence": site.get("confidence", 0.0),
         "confidence": daily_generic.get("confidence", 0.0),
+        "provisional": bool(daily_generic.get("provisional")),
         "drivers": sorted(set((daily_generic.get("drivers") or []) + (site.get("drivers") or []))),
     }
-    sources, strict = _vendor_sources(m, daily_generic)
+    # 三组分数常驻：分源分始终吃当前完整 daily（含站点特化），不再只在出现挑战信号后才计算
+    sources, strict = _vendor_sources(m, daily)
     # 站点分也参与 strict 的最严合集（不改变 sources 的来源语义）
     if site.get("status") == "ok" and site.get("score") is not None:
         if strict.get("score") is None or float(site["score"]) < float(strict["score"]):
@@ -611,6 +619,8 @@ def snapshot(profile: str | None = None, url: str | None = None, host: str | Non
         "ok": True,
         "experimental": EXPERIMENTAL,
         "local_only": LOCAL_ONLY,
+        "always_on": True,
+        "evaluated_at": _now_iso(now),
         "profile": profile,
         "site": site_key or None,
         "window_s": LOOKBACK_S,
@@ -793,16 +803,16 @@ def status() -> dict:
         "state_file": str(state_path()),
         "thresholds": {"drop_alert": DROP_ALERT, "low_score": LOW_SCORE, "warn_score": WARN_SCORE,
                        "window": WINDOW, "lookback_s": LOOKBACK_S, "site_min_events": SITE_MIN_EVENTS,
-                       "min_events": MIN_EVENTS},
+                       "min_events": MIN_EVENTS, "warmup_events": WARMUP_EVENTS},
         "scoring": {
-            "strict": "所有来源（Cloudflare/Akamai/DataDome/reCAPTCHA/hCaptcha/通用 WAF）与日常分的最严合集，本地代理规则",
-            "sources": "保留来源类别的分源分与标签（如 cf_low / recaptcha_low）",
-            "daily": "基于本地真实操作节奏/动作多样性/挑战与失败信号的日常拟人度，含 generic 与 site 两个子分",
-            "note": "strict/sources 不是厂商官方评分；样本不足返回 insufficient，不用假数据补分。",
+            "strict": "所有来源（Cloudflare/Akamai/DataDome/reCAPTCHA/hCaptcha/通用 WAF）与日常分的最严合集，本地代理规则；随每次动作常驻计算",
+            "sources": "保留来源类别的分源分与标签（如 cf_low / recaptcha_low）；始终由当前完整 daily 计算，不等待风控信号才开启",
+            "daily": "基于本地真实操作节奏/动作多样性/挑战与失败信号的日常拟人度，含 generic 与 site 两个子分；首条动作起给出 provisional 分，3 条起稳定",
+            "note": "strict/sources 不是厂商官方评分；站点特化样本不足返回 insufficient，不用假数据补分；通用分样本 <3 时明确标 provisional 并降置信。",
         },
         "privacy": dict(PRIVACY_CONTRACT),
         "disclaimer": {"zh": DISCLAIMER},
-        "hint": "bk humanity score [-p profile] [--url URL] 查看；正常时不会自动注入，只有拟人度显著变化或来源告警才由管家提示。",
+        "hint": "三组分数随每次动作常驻计算（第一条动作起 provisional，3 条起稳定），不是遇到风控才开；bk humanity score [-p profile] [--url URL] 查看，只有显著变化或来源告警才由管家提示。",
     }
 
 
