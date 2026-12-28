@@ -736,8 +736,8 @@ def _cmd_route(args):
             return route.assign_variant({"unit": getattr(args, "unit", None),
                                          "variants": getattr(args, "variants", None),
                                          "salt": getattr(args, "salt", None)})
-        strategy = route.normalize_strategy(getattr(args, "strategy", None))
-        seed = getattr(args, "seed", None)
+        strategy = route.normalize_strategy(getattr(args, "strategy", None)); seed = getattr(args, "seed", None)
+        if sub in ("community", "share"): return route.route_community_cli(args, sub)
         if sub == "traces":
             payload = {"action": "traces"}
             if getattr(args, "profile", None):
@@ -976,8 +976,8 @@ def _cmd_route(args):
             return route.mark_experimental(out, strategy)
 
         # 复用模式：从路线库按所选策略选择（默认成本感知 UCB）
-        sel = route.select_route(doc, intent, url, route_id=getattr(args, "route_id", None),
-                                 strategy=strategy, seed=seed)
+        sel, community_meta = route.select_with_community(doc, intent, url, route_id=getattr(args, "route_id", None),
+                                   strategy=strategy, seed=seed, local_path=route.store_path())
         if not sel.get("route"):
             return route.mark_experimental({"ok": False, "code": "ROUTE_NOT_FOUND",
                                             "error": f"没有匹配 intent={intent!r} 且 URL 对应 host 的路线",
@@ -998,7 +998,7 @@ def _cmd_route(args):
                          "route": {"id": rid, "name": route_obj.get("name"), "match": route_obj.get("match"),
                                    "verify": route_obj.get("verify")},
                          "selection": {"selected": sel["selected"], "policy": sel["policy"],
-                                       "candidates": sel["candidates"], "strategy": strategy,
+                                       "candidates": sel["candidates"], "strategy": strategy, "community_used": bool(community_meta), "community": community_meta,
                                        "explore_choice": sel.get("explore_choice")}})
             return route.mark_experimental(plan, strategy)
         res, _ = _route_run_once(route_obj, url=url, profile=profile, extra_vars=extra_vars)
@@ -1028,12 +1028,12 @@ def _cmd_route(args):
                         "policy_after": route.policy_explain(route_obj, total, strategy=strategy, context=context),
                         "stats": route._normalize_stats(route_obj["stats"])}
         out["selection"] = {"selected": sel["selected"], "candidates": sel["candidates"],
-                            "strategy": strategy, "explore_choice": sel.get("explore_choice")}
+                            "strategy": strategy, "community_used": bool(community_meta), "community": community_meta, "explore_choice": sel.get("explore_choice")}
         out["verification"] = verification
         out["cost"] = cost
         out["reward"] = cost["success_reward"] if verification["ok"] else 0.0
         out["learned"] = False
-        out["stats_updated"] = not skip_stats
+        out["stats_updated"] = not skip_stats; out["community_used"] = bool(community_meta)
         out["path"] = route.store_path()
         if not skip_stats:
             info = route.log_run_decision(route.store_path(), intent=intent, url=url, route_id=rid,

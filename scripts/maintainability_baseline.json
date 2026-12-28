@@ -21,7 +21,8 @@
     "browserkit/privacy.py": 592,
     "browserkit/privacy_vault.py": 671,
     "browserkit/prompt_guard.py": 871,
-    "browserkit/route.py": 1894,
+    "browserkit/route.py": 1725,
+    "browserkit/route_community.py": 679,
     "browserkit/route_eval.py": 947,
     "browserkit/session.py": 2477,
     "browserkit/telemetry.py": 865,
@@ -30,7 +31,7 @@
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 810,
-    "lines": 40274,
+    "lines": 41089,
     "long_funcs": 47,
     "max_nesting": 15,
     "swallowed_except": 304

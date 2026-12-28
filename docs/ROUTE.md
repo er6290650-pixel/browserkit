@@ -381,3 +381,44 @@ python -m pytest tests/unit -q
 - 成功 `api_batch` 抓取 `example.com` 后进入轨迹环；`api_route traces` 返回 1 条元数据。
 - `api_route distill`（显式 `text_contains:["文档示例"]`）自动把 `goto` 参数化为 `${u}`，独立重放通过并固化 `smoke-read@example.com`（`source=distilled`），路线步骤中不含原始 `https://example.com/` 字面量；再次 `api_route run` 复用成功，`stats.trials=2`、`reward=0.9606`。
 - `/pipeline mode=route` 2 workers 并行探索 `example.com` / `example.org`：2/2 成功、各固化 `smoke-pipe@example.com` / `smoke-pipe@example.org`、`roundtrips=1`、workers_opened=2；省略 steps 再跑 2/2 复用成功，两条路线 `trials` 均变为 2。
+
+## 6. 社区路线复用（实验性）
+
+目标：本地没跑过的新站点/新任务，可以直接复用社区共享的声明式路线，而不是从零探索；同时避免把隐私或本机地址带出去。
+
+### 路线包与隐私
+
+- 格式：`geodesic.route-pack/v1`，包含 `pack_id / name / author / license / created_at / routes / checksum(sha256)`。
+- 导出只保留可复用字段（`id/intent/name/description/match/steps/verify/max_seconds/max_steps/source=community`），去掉统计/时间/本地状态；所有字符串用 `privacy.sanitize_text(..., DEFAULT_HIDE)` 递归清洗，并额外遮蔽 `token=... / sk-...` 等常见凭据写法。
+- 导出与导入均拒绝 `localhost`、回环/私网/链路本地 IP、`.local/.internal` 以及 `file://` 引用；导入校验 JSON、format、checksum、路线 schema，单包 ≤ 2MB / 200 条。
+- 默认**只写本地** `data/routes/community.json`（与本地 `routes.json` 分离），不自动上传；HTTP(S) 包需要用户显式给 URL。
+- 导入时若 id 与本地路线冲突会改名（避免覆盖本地学习统计），重复导入幂等。
+
+### 检索策略：BM25 为主，向量为可选融合
+
+- 默认 `BM25（字段：id/intent/name/description/match.host/path_prefix）+ 结构化加分（intent 精确 / host / path_prefix）+ 确定性 char n-gram hashing 向量`，权重 `0.50*bm25_norm + 0.20*vector + 0.30*structured`，每条结果输出 `bm25/vector/structured/final/compatible/why`。
+- 不强制下载嵌入模型：公开文本检索基准（OMPA）显示短结构化文本上 BM25 已是很强基线（R@5≈0.970、MRR@10≈0.919），加本地 MiniLM 的 hybrid 仅提升到 R@5≈0.979–0.981、MRR@10≈0.931–0.933；因此默认零依赖方案把向量作为轻量补充，需要更强语义召回时可通过 `embedder` 回调注入外部向量模型。
+- 自动回退只接受 `compatible=true` 的路线（intent 精确匹配 + `match_url` 的 host/path/regex 规则匹配），避免跨意图/跨站点误用；返回 `why` 说明兼容性与分项分数。
+- 参考思路：分层记忆/先决条件校验（HMT, arXiv 2603.07024）提示平面轨迹在跨站时易 workflow mismatch，因此社区包仍以显式 `match/verify` 为先决条件，而不是仅靠文本相似度自动执行。
+
+### 使用方式
+
+```bash
+# 从本地库导出脱敏路线包（只写本地）
+bk route share --out community-pack.json --author alice --license MIT
+
+# 导入（本地文件或 http/https URL）
+bk route community import --file community-pack.json
+bk route community import --url https://example.com/community-pack.json
+
+# 检索社区路线（可只看 compatible）
+bk route community search --query 价格 --intent pricecrawl --url https://shop.example/p/1 --compatible-only
+
+# 查看/删除
+bk route community list
+bk route community remove --route-id pricecrawl@shop.example --yes
+```
+
+- 复用路径：`bk route run --intent ... --url ...` / daemon `/route` / MCP `browser_route` 在本地无匹配路线时自动回退社区库；dry-run 不触浏览器，首次真正执行成功后才把社区路线固化进本地 `routes.json`（保留 `source=community` 与 `community` provenance），之后本地优先。
+- MCP `browser_route` action 新增：`community_search / community_import / community_share / community_list / community_remove`。
+- 已知限制（experimental）：还没有中心化社区索引/签名信任链/评分审核；未知 embedder 质量需自行验证；社区路线仍可能因站点改版失效，复用失败会按既有失败统计降权并提示重新探索或蒸馏。

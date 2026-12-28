@@ -5,7 +5,7 @@ description: 操控带浏览器环境隔离（Browser Profile Isolation）的自
 
 # browserkit — Managed Browser Automation Skill / 受管浏览器自动化技能
 
-- 工具本体：`<repo>\`（版本 1.31.1，以 `bk.cmd --version` 为准）
+- 工具本体：`<repo>\`（版本 1.32.0，以 `bk.cmd --version` 为准）
 - 调用方式 A（推荐，已接 MCP 时）：MCP 工具 `browser_*` / `profile_*` / `proxy_*` / `doctor`
 - 调用方式 B（没有 MCP 时）：命令行 `bk.cmd`，所有动作输出 JSON，字段 `ok` 表示成功
 
