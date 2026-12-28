@@ -394,7 +394,7 @@ def _fit_auto_context(out: dict, max_bytes: int) -> dict:
     if isinstance(bl, list):
         while len(bl) > 1 and _json_size(out) > max_bytes:
             bl.pop()
-    # 5) 丢弃可选块
+    # 5) 丢弃可选块（humanity 是低字节高优先级告警，不参与丢弃）
     for key in ("downloads_digest", "errors_digest", "net_digest", "blockers", "dataset_digest"):
         if _json_size(out) <= max_bytes:
             break
@@ -624,6 +624,20 @@ class Session:
             max_bytes = 0
         return dataset.runtime_digest(max_errors=max_errors, max_bytes=max_bytes)
 
+    def humanity_alert(self):
+        """v1.31：仅在拟人度显著变化/新来源告警时返回管家提示；正常静默，不每回合输出分数。"""
+        from . import humanity
+        if not humanity.enabled():
+            return None
+        try:
+            cur_url = getattr(self.page, "url", "") or ""
+        except Exception:
+            cur_url = ""
+        try:
+            return humanity.check_alert(profile=self.profile, url=cur_url)
+        except Exception:
+            return None
+
     async def context_summary(self, action: str | None = None):
         """v1.10：每回合自动注入的统一上下文（page_state/blockers/media_sniff/net_digest/errors/downloads/trust/dataset）。"""
         t0 = time.perf_counter()
@@ -696,6 +710,12 @@ class Session:
             ds = self.dataset_digest()
             if ds:
                 out["dataset_digest"] = ds
+        except Exception:
+            pass
+        try:
+            ha = self.humanity_alert()
+            if ha:
+                out["humanity"] = ha
         except Exception:
             pass
         try:

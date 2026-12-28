@@ -501,6 +501,12 @@ def record_action(kind: str, action: str, profile: str | None, params: dict | No
         dataset.observe_journal_entry(entry)
     except Exception:
         pass
+    # v1.31：拟人度评分的本地事件源（只写隐私最小化的动作节奏/来源信号标签）
+    try:
+        from . import humanity
+        humanity.observe_journal_entry(entry)
+    except Exception:
+        pass
     return entry
 
 

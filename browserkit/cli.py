@@ -10,9 +10,9 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from . import (__version__, batch, client, config, data_clean, dataset, downloader, engine_health, ephemeral, journal, modes,  # noqa: E402
-               output, paths, pipeline, plugins, preferences, privacy, privacy_vault, prompt_guard, proxy_pool, proxy_sources,
-               result_store, route, safety, session, spec, telemetry, textml)
+from . import (__version__, batch, client, config, data_clean, dataset, downloader, engine_health, ephemeral, humanity,
+               journal, modes, output, paths, pipeline, plugins, preferences, privacy, privacy_vault, prompt_guard,
+               proxy_pool, proxy_sources, result_store, route, safety, session, spec, telemetry, textml)
 from .engines import CHROME_CANDIDATES, EDGE_CANDIDATES  # noqa: E402
 from .agent.contract import attach_next_command, enrich_failure  # noqa: E402
 
@@ -217,6 +217,22 @@ def _cmd_dataset(args):
         return {"ok": True, "count": len(recs), "records": recs,
                 "note": "仅本地隐私消除记录；公开域名保留，IP/内网主机仅短哈希。"}
     return dataset.status()
+
+
+def _cmd_humanity(args):
+    sub = getattr(args, "humanity_cmd", None) or "status"
+    if sub == "clear":
+        return humanity.clear(yes=bool(getattr(args, "yes", False)))
+    if sub in ("on", "enable"):
+        return humanity.set_enabled(True)
+    if sub in ("off", "disable"):
+        return humanity.set_enabled(False)
+    if sub in ("score", "show"):
+        res = humanity.snapshot(profile=getattr(args, "profile", None),
+                                url=getattr(args, "url", None), host=getattr(args, "host", None))
+        res["hint"] = "三组分数：strict=常用封控规则最严合集（本地代理）；sources/labels=保留来源类别（如 cf_low）；daily=日常操作分（generic + site）。正常时不会自动注入，变化显著才提示。"
+        return res
+    return humanity.status()
 
 
 def _read_pred_inputs(args, allow_features: bool = False):
@@ -1532,6 +1548,20 @@ def build_parser():
     q = dsps.add_parser("clear", help="清理本地 dataset 记录与导出（保留 config.json；必须 --yes）")
     q.add_argument("--yes", action="store_true", help="显式确认清理")
 
+    # v1.31：拟人度评分（实验性）：最严合集分 + 原始来源标注 + 日常操作分
+    hp = sub.add_parser("humanity", aliases=["hl"],
+                        help="拟人度评分【实验性】：strict 最严合集 / sources 原始来源标注 / daily 日常操作分")
+    hsps = hp.add_subparsers(dest="humanity_cmd")
+    hsps.add_parser("status", help="查看拟人度评分状态、阈值与隐私契约（默认）")
+    q = hsps.add_parser("score", aliases=["show"], help="查看当前三组分数（本地真实事件计算；不触发告警状态）")
+    q.add_argument("-p", "--profile", default=None, help="只统计该 profile 的事件")
+    q.add_argument("--url", default=None, help="当前页面 URL（用于站点特化键；不落盘路径/查询串）")
+    q.add_argument("--host", default=None, help="显式指定站点（如 example.com；IP/内网会哈希）")
+    hsps.add_parser("on", help="开启拟人度本地事件采集/打分")
+    hsps.add_parser("off", help="关闭拟人度本地事件采集/打分（保留已有数据）")
+    q = hsps.add_parser("clear", help="清理本地拟人度事件与状态（必须 --yes）")
+    q.add_argument("--yes", action="store_true")
+
     # v1.29：实验性传统机器学习文本工具链 TextML（六项能力，全部本地 CPU，可选第三方后端）
     tp = sub.add_parser("textml", aliases=["tml"],
                         help="TextML【实验性】：tfidf / fasttext / tabular / ner / bm25 / vw 传统机器学习文本工具链")
@@ -2503,6 +2533,14 @@ def main(argv=None):
                 return out({"ok": False, "experimental": True, "code": "TEXTML_CLI_ERROR",
                             "error": f"{type(e).__name__}: {e}",
                             "hint": "bk textml status；详见 docs/TEXTML.md"}, 1)
+        if cmd in ("humanity", "hl"):
+            try:
+                res = _cmd_humanity(args)
+                return out(res, 0 if res.get("ok") is not False else 1)
+            except Exception as e:  # noqa: BLE001
+                return out({"ok": False, "experimental": True, "code": "HUMANITY_CLI_ERROR",
+                            "error": f"{type(e).__name__}: {e}",
+                            "hint": "bk humanity status / bk humanity score；详见 docs/HUMANITY.md"}, 1)
         if cmd == "batch":
             try:
                 res = _cmd_batch(args)

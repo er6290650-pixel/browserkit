@@ -3,7 +3,7 @@
 **像人一样操作，像机器一样执行 —— 让每一次浏览器自动化都走最短路径。**  
 **Human-shaped shell. Machine-grade core. Shortest-path browser automation for AI agents.**
 
-[![version](https://img.shields.io/badge/version-1.30.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases)
+[![version](https://img.shields.io/badge/version-1.31.0-blue.svg)](https://github.com/er6290650-pixel/geodesic-browser/releases)
 [![python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
@@ -387,6 +387,13 @@ bk textml bm25 index --data docs.jsonl --name bm_demo               # pure-Pytho
 bk textml bm25 search --name bm_demo --query "支付结算" --top-k 5
 bk textml vw train --data cls.jsonl --name vw_demo                  # VW adapter, hashing-trick online fallback
 bk textml list && bk textml clear --yes                             # inspect / clear data/textml artifacts
+
+# v1.31 (experimental): humanity scoring — strict / source labels / daily operation, local-only
+bk humanity status                    # scoring contract, thresholds & privacy boundaries
+bk humanity score -p demo             # strict worst-case + original source labels (cf_low/...) + daily(generic/site)
+bk humanity off                       # disable local humanity events/scoring (BK_HUMANITY=0 equivalent)
+bk humanity clear --yes               # clear data/humanity events & last_seen
+bk data clean --what humanity --yes   # or clean through the unified local data cleaner
 bk telemetry off                      # stop collecting (keeps existing local telemetry)
 bk telemetry clear --yes              # remove local telemetry events
 bk batch validate flow.json           # v1.18: validate steps JSON, return redacted plan (no browser)
@@ -416,6 +423,8 @@ TextML (v1.29) is an **experimental** local classical-ML text toolkit (TF-IDF li
 
 Dataset runtime digest (v1.30) reuses the v1.28 privacy-eliminated local dataset and auto-adds a compact `dataset_digest` (`on/records/bytes/kinds/cmd/errors/network`) to each browser turn. It is generated locally from `records.jsonl` incrementally (no re-reading the whole file per turn), has fixed per-mode byte budgets (eco ≤160B, lite ≤280B, heavy ≤420B) and is delta-only by default; it never contains raw IPs, domains/hosts, URL paths, page text, cookies, selectors or input values. Disable the injected digest with `BK_DATASET_INJECT=0` without affecting local capture or `bk dataset` commands; see [`docs/DATASET.md`](docs/DATASET.md) §3.4.
 
+Humanity scoring (v1.31, **experimental**) is an independent local-only module with three result tables: `strict` (worst-case over local surrogate rules for Cloudflare/Akamai/DataDome/reCAPTCHA/hCaptcha/generic WAF), `sources/labels` (original source categories preserved, e.g. `cf_low` with evidence `cf_challenge`; these are **not** vendor-official scores) and `daily` (generic + site-specific baseline from real local operation events). Normal turns stay silent; only significant drops, new source alerts or newly observed challenge/block signals inject a short `humanity` hint into auto-context. Events store only action/timing/profile/host-or-hash/fixed signal tags, never URL paths/queries, page text, selectors, input values, cookies or raw errors; disable with `BK_HUMANITY=0`, clear with `bk humanity clear --yes`. See [`docs/HUMANITY.md`](docs/HUMANITY.md) for formulas, privacy boundaries and the full experimental disclaimer.
+
 Prompt-injection guard (v1.22) is a local deterministic mitigation layer: web text is explicitly marked untrusted, common injection/exfiltration signals and hidden DOM instructions are scanned, and risky actions can reuse the confirmation brake. It is **not** a model judge, sandbox, or a 100% guarantee, and it does not provide capabilities to bypass login, CAPTCHA, access controls, paywalls, risk controls or rate limits; see the full bilingual disclaimer in [`docs/MODES.md`](docs/MODES.md).
 
 Context efficiency features (v1.23) only optimize local tool receipts, pagination, local result handles under `data/results` and prompt-guard scan caps: they do **not** control or guarantee prompt-cache hits on any model/provider, never upload page content or result files, and local result files may contain page text and should be treated as local sensitive data. See [`docs/CONTEXT.md`](docs/CONTEXT.md) for the cache-friendly integration checklist, context budget guidance and the full bilingual disclaimer.
@@ -432,6 +441,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Act / 交互** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait / inject / ack`
 - **Identity & access / 身份与访问** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
 - **Trust & privacy / 信任与隐私** `trust / privacy`
+- **Humanity scoring (v1.31, experimental) / 拟人度评分** `humanity` (`status / score / on / off / clear --yes`；strict 最严合集 + sources 来源标注 + daily 日常操作分；本地计算，正常静默)
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
 - **Local data cleanup / 本地数据清理 (v1.24)** `data` (`status / clean [--what ...] [--older-than N] [--dry-run|--yes]`；默认预演，永不触碰隐私库/密钥/profiles/config/plugins)
 - **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
