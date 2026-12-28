@@ -20,6 +20,7 @@ from .contract import (
     guidance_for,
 )
 from .observe import agent_observe
+from .act_verify import _build_act_result, _evaluate_outcome
 
 _HANDLE_RE = re.compile(r"^h_[A-Za-z0-9_]+$")
 
@@ -420,102 +421,76 @@ async def _run_fill_many(session, before: dict, payload: dict, timeout_ms: int, 
     return result
 
 
-async def agent_act(session, payload: dict | None = None) -> dict:
-    payload = payload or {}
-    before = getattr(session, "_agent_last_obs", None)
-    snapshot_id = payload.get("snapshot_id")
-    if not before:
-        return _stale("还没有当前快照，请先调用 /v1/observe", code="SNAPSHOT_REQUIRED")
-    if not snapshot_id:
-        return _stale("act 需要携带 snapshot_id", code="SNAPSHOT_REQUIRED")
-    if snapshot_id != before.get("snapshot_id"):
-        return _stale("snapshot_id 已过期，请重新 observe", code="STALE_SNAPSHOT",
-                      details={"current_snapshot_id": before.get("snapshot_id"), "given": snapshot_id})
-
-    action = str(payload.get("action") or "").strip()
-    if action not in ACTION_WHITELIST:
-        return _failed(f"不支持的动作: {action!r}", code="INVALID_ACTION")
-    target = payload.get("target") or payload.get("handle")
-    timeout_ms = max(1000, min(120000, int(payload.get("timeout_ms") or 15000)))
-    timeout = timeout_ms / 1000.0
-    observe_after = payload.get("observe_after", True)
-    if action == "fill_many":
-        return await _run_fill_many(session, before, payload, timeout_ms, bool(observe_after))
-    try:
-        before_pages = [p for p in session.ctx.pages if not p.is_closed()]
-    except Exception:
-        before_pages = []
-
-    # 目标元素前置校验
-    target_el = None
-    loc = None
-    frame_idx = None
+async def _prepare_target(session, before: dict, payload: dict, action: str, target, dest_target):
+    """前置校验目标元素与拖拽目标；返回 (错误响应, 目标上下文)。"""
+    if action not in TARGET_REQUIRED:
+        return None, {"target_el": None, "loc": None, "frame_idx": None,
+                      "dest_loc": None, "dest_target": dest_target}
+    if not target:
+        return _failed(f"{action} 需要 target handle", code="TARGET_REQUIRED"), None
+    if not _HANDLE_RE.match(str(target)):
+        return _failed(f"非法 handle: {target!r}", code="INVALID_HANDLE"), None
+    target_el = next((e for e in (before.get("elements") or []) if e.get("handle") == target), None)
+    if target_el is None:
+        return _stale(f"handle {target} 不属于当前快照", code="STALE_HANDLE",
+                      details={"snapshot_id": before.get("snapshot_id")}), None
+    st = target_el.get("state") or {}
+    if not st.get("visible", True) or not st.get("enabled", True):
+        return _failed(f"元素不可操作: {target}", code="ELEMENT_NOT_ACTIONABLE",
+                       details={"state": st, "role": target_el.get("role"), "name": target_el.get("name")}), None
+    # 危险动作策略
+    risk = target_el.get("risk") or "safe"
+    if risk in ("destructive", "payment") and not payload.get("confirm_risk"):
+        return _blocked(
+            "risk_confirm",
+            f"操作命中风险类型 {risk}，需要人工确认",
+            details={"handle": target, "name": target_el.get("name"), "risk": risk},
+            blocked_obj={"reason": "risk_confirm", "risk": risk, "handle": target,
+                         "name": target_el.get("name"), "human_required": True},
+        ), None
+    found = await _find_handle(session, str(target))
+    if not found:
+        return _stale(f"handle {target} 已不在 DOM 中，请重新 observe", code="STALE_HANDLE"), None
+    frame_idx, _fr, loc = found
     dest_loc = None
-    dest_target = payload.get("to_target") or payload.get("to_handle") or payload.get("dest_target")
-    if action in TARGET_REQUIRED:
-        if not target:
-            return _failed(f"{action} 需要 target handle", code="TARGET_REQUIRED")
-        if not _HANDLE_RE.match(str(target)):
-            return _failed(f"非法 handle: {target!r}", code="INVALID_HANDLE")
-        for e in before.get("elements") or []:
-            if e.get("handle") == target:
-                target_el = e
-                break
-        if target_el is None:
-            return _stale(f"handle {target} 不属于当前快照", code="STALE_HANDLE",
-                          details={"snapshot_id": before.get("snapshot_id")})
-        st = target_el.get("state") or {}
-        if not st.get("visible", True) or not st.get("enabled", True):
-            return _failed(f"元素不可操作: {target}", code="ELEMENT_NOT_ACTIONABLE",
-                           details={"state": st, "role": target_el.get("role"), "name": target_el.get("name")})
-        # 危险动作策略
-        risk = target_el.get("risk") or "safe"
-        if risk in ("destructive", "payment") and not payload.get("confirm_risk"):
-            return _blocked(
-                "risk_confirm",
-                f"操作命中风险类型 {risk}，需要人工确认",
-                details={"handle": target, "name": target_el.get("name"), "risk": risk},
-                blocked_obj={"reason": "risk_confirm", "risk": risk, "handle": target,
-                             "name": target_el.get("name"), "human_required": True},
-            )
-        found = await _find_handle(session, str(target))
-        if not found:
-            return _stale(f"handle {target} 已不在 DOM 中，请重新 observe", code="STALE_HANDLE")
-        frame_idx, _fr, loc = found
-        # 拖拽目标：handle（须属于当前快照）或页面坐标或 dx/dy 偏移
-        if action in ("drag", "drag_to"):
-            has_point = payload.get("to_x") is not None and payload.get("to_y") is not None
-            has_offset = payload.get("dx") is not None or payload.get("dy") is not None
-            if dest_target:
-                if not _HANDLE_RE.match(str(dest_target)):
-                    return _failed(f"非法 to_target handle: {dest_target!r}", code="INVALID_HANDLE")
-                dest_el = next((e for e in (before.get("elements") or [])
-                                if e.get("handle") == dest_target), None)
-                if dest_el is None:
-                    return _stale(f"to_target {dest_target} 不属于当前快照", code="STALE_HANDLE",
-                                  details={"snapshot_id": before.get("snapshot_id")})
-                dst_state = dest_el.get("state") or {}
-                if not dst_state.get("visible", True) or not dst_state.get("enabled", True):
-                    return _failed(f"拖拽目标不可操作: {dest_target}", code="ELEMENT_NOT_ACTIONABLE",
-                                   details={"handle": dest_target, "state": dst_state})
-                found_dest = await _find_handle(session, str(dest_target))
-                if not found_dest:
-                    return _stale(f"to_target {dest_target} 已不在 DOM 中，请重新 observe", code="STALE_HANDLE")
-                _dfr_idx, _dfr, dest_loc = found_dest
-            elif not has_point and not has_offset:
-                return _failed(
-                    "drag 需要 to_target（目标元素 handle）、to_x+to_y（页面坐标）或 dx/dy（偏移）之一",
-                    code="TARGET_REQUIRED", details={"action": action},
-                )
+    # 拖拽目标：handle（须属于当前快照）或页面坐标或 dx/dy 偏移
+    if action in ("drag", "drag_to"):
+        has_point = payload.get("to_x") is not None and payload.get("to_y") is not None
+        has_offset = payload.get("dx") is not None or payload.get("dy") is not None
+        if dest_target:
+            if not _HANDLE_RE.match(str(dest_target)):
+                return _failed(f"非法 to_target handle: {dest_target!r}", code="INVALID_HANDLE"), None
+            dest_el = next((e for e in (before.get("elements") or [])
+                            if e.get("handle") == dest_target), None)
+            if dest_el is None:
+                return _stale(f"to_target {dest_target} 不属于当前快照", code="STALE_HANDLE",
+                              details={"snapshot_id": before.get("snapshot_id")}), None
+            dst_state = dest_el.get("state") or {}
+            if not dst_state.get("visible", True) or not dst_state.get("enabled", True):
+                return _failed(f"拖拽目标不可操作: {dest_target}", code="ELEMENT_NOT_ACTIONABLE",
+                               details={"handle": dest_target, "state": dst_state}), None
+            found_dest = await _find_handle(session, str(dest_target))
+            if not found_dest:
+                return _stale(f"to_target {dest_target} 已不在 DOM 中，请重新 observe", code="STALE_HANDLE"), None
+            _dfr_idx, _dfr, dest_loc = found_dest
+        elif not has_point and not has_offset:
+            return _failed(
+                "drag 需要 to_target（目标元素 handle）、to_x+to_y（页面坐标）或 dx/dy（偏移）之一",
+                code="TARGET_REQUIRED", details={"action": action},
+            ), None
+    return None, {"target_el": target_el, "loc": loc, "frame_idx": frame_idx,
+                  "dest_loc": dest_loc, "dest_target": dest_target}
 
-    t_exec0 = time.perf_counter()
-    error = None
+
+async def _execute_action(session, action: str, payload: dict, loc, target, timeout_ms: int,
+                          timeout: float, dest_loc, dest_target) -> tuple:
+    """执行单个动作；返回 (res, readback, 错误响应或 None)。"""
     readback = {}
     try:
         if action == "navigate":
             url = payload.get("url") or payload.get("value")
             if not url:
-                return _failed("navigate 需要 url", code="URL_REQUIRED")
+                return None, readback, _failed("navigate 需要 url", code="URL_REQUIRED")
             res = await session.goto(str(url), wait_until=payload.get("wait_until") or "domcontentloaded",
                                      timeout=timeout_ms)
         elif action == "click":
@@ -525,8 +500,9 @@ async def agent_act(session, payload: dict | None = None) -> dict:
                 pass
             hit = await loc.evaluate(HIT_TEST_JS)
             if not hit.get("ok"):
-                return _failed(hit.get("reason") or "元素不可点击", code=hit.get("code") or "HIT_TEST_FAILED",
-                               details={"handle": target, "occluder": hit.get("occluder")})
+                return None, readback, _failed(
+                    hit.get("reason") or "元素不可点击", code=hit.get("code") or "HIT_TEST_FAILED",
+                    details={"handle": target, "occluder": hit.get("occluder")})
             button = payload.get("button") or "left"
             click_count = int(payload.get("click_count") or 1)
             before_url = session.page.url
@@ -568,8 +544,9 @@ async def agent_act(session, payload: dict | None = None) -> dict:
                 pass
             hit = await loc.evaluate(HIT_TEST_JS)
             if not hit.get("ok"):
-                return _failed(hit.get("reason") or "元素不可长按", code=hit.get("code") or "HIT_TEST_FAILED",
-                               details={"handle": target, "occluder": hit.get("occluder")})
+                return None, readback, _failed(
+                    hit.get("reason") or "元素不可长按", code=hit.get("code") or "HIT_TEST_FAILED",
+                    details={"handle": target, "occluder": hit.get("occluder")})
             hold_ms = payload.get("hold_ms", payload.get("duration_ms", payload.get("ms", 5000)))
             held = await ui.perform_hold(
                 session.page, loc,
@@ -587,8 +564,9 @@ async def agent_act(session, payload: dict | None = None) -> dict:
                 pass
             hit = await loc.evaluate(HIT_TEST_JS)
             if not hit.get("ok"):
-                return _failed(hit.get("reason") or "元素不可拖拽", code=hit.get("code") or "HIT_TEST_FAILED",
-                               details={"handle": target, "occluder": hit.get("occluder")})
+                return None, readback, _failed(
+                    hit.get("reason") or "元素不可拖拽", code=hit.get("code") or "HIT_TEST_FAILED",
+                    details={"handle": target, "occluder": hit.get("occluder")})
             dst_pt = None
             if payload.get("to_x") is not None and payload.get("to_y") is not None:
                 dst_pt = (float(payload["to_x"]), float(payload["to_y"]))
@@ -645,14 +623,15 @@ async def agent_act(session, payload: dict | None = None) -> dict:
                 v = payload["index"]
                 idxs = [int(x) for x in v] if isinstance(v, (list, tuple)) else [int(v)]
             else:
-                return _failed("select 需要 values/label/text/index 之一", code="SELECT_VALUE_REQUIRED")
+                return None, readback, _failed("select 需要 values/label/text/index 之一", code="SELECT_VALUE_REQUIRED")
             sel_res = await ui.select_control(
                 session.page, loc, values=vals, label=labs, index=idxs,
                 timeout_ms=timeout_ms, engine_kind=session.engine_kind,
             )
             if not sel_res.get("ok"):
-                return _failed(sel_res.get("error") or "下拉选项未找到", code="SELECT_OPTION_NOT_FOUND",
-                               details={"handle": target, "options": sel_res.get("options")})
+                return None, readback, _failed(
+                    sel_res.get("error") or "下拉选项未找到", code="SELECT_OPTION_NOT_FOUND",
+                    details={"handle": target, "options": sel_res.get("options")})
             res = {"ok": True, "selected": sel_res.get("selected") or [],
                    "mode": sel_res.get("mode"), "requested": sel_res.get("requested")}
             if sel_res.get("mode") == "aria_combobox":
@@ -666,15 +645,15 @@ async def agent_act(session, payload: dict | None = None) -> dict:
                 files = [files]
             resolved = []
             for f in files or []:
-                p = Path(str(f))
-                if not p.is_absolute():
-                    p = paths.ROOT / p
-                p = p.resolve()
-                if not p.exists():
-                    return _failed(f"待上传文件不存在: {p}", code="FILE_NOT_FOUND")
-                resolved.append(str(p))
+                fp = Path(str(f))
+                if not fp.is_absolute():
+                    fp = paths.ROOT / fp
+                fp = fp.resolve()
+                if not fp.exists():
+                    return None, readback, _failed(f"待上传文件不存在: {fp}", code="FILE_NOT_FOUND")
+                resolved.append(str(fp))
             if not resolved:
-                return _failed("upload 需要至少一个文件路径", code="FILES_REQUIRED")
+                return None, readback, _failed("upload 需要至少一个文件路径", code="FILES_REQUIRED")
             await loc.wait_for(state="attached", timeout=timeout_ms)
             await loc.set_input_files(resolved, timeout=timeout_ms)
             res = {"ok": True, "uploaded": [Path(x).name for x in resolved], "count": len(resolved)}
@@ -684,16 +663,60 @@ async def agent_act(session, payload: dict | None = None) -> dict:
             res = await session.wait(seconds=payload.get("seconds"), selector=payload.get("selector"),
                                      text=payload.get("text"), timeout=timeout_ms)
         else:
-            return _failed(f"动作未实现: {action}", code="ACTION_NOT_IMPLEMENTED")
+            return None, readback, _failed(f"动作未实现: {action}", code="ACTION_NOT_IMPLEMENTED")
 
         if loc is not None and action in ("fill", "type", "upload"):
             readback = await _read_element(loc)
         elif loc is not None and action == "select" and readback.get("selected") is None:
             readback = await _read_element(loc)
+        return res, readback, None
     except Exception as e:  # noqa: BLE001
-        error = error_obj("ACTION_EXCEPTION", f"{type(e).__name__}: {e}")
-        return _failed(f"{type(e).__name__}: {e}", code="ACTION_EXCEPTION",
-                       details={"action": action, "target": target})
+        return None, readback, _failed(
+            f"{type(e).__name__}: {e}", code="ACTION_EXCEPTION",
+            details={"action": action, "target": target})
+
+
+
+
+async def agent_act(session, payload: dict | None = None) -> dict:
+    payload = payload or {}
+    before = getattr(session, "_agent_last_obs", None)
+    snapshot_id = payload.get("snapshot_id")
+    if not before:
+        return _stale("还没有当前快照，请先调用 /v1/observe", code="SNAPSHOT_REQUIRED")
+    if not snapshot_id:
+        return _stale("act 需要携带 snapshot_id", code="SNAPSHOT_REQUIRED")
+    if snapshot_id != before.get("snapshot_id"):
+        return _stale("snapshot_id 已过期，请重新 observe", code="STALE_SNAPSHOT",
+                      details={"current_snapshot_id": before.get("snapshot_id"), "given": snapshot_id})
+
+    action = str(payload.get("action") or "").strip()
+    if action not in ACTION_WHITELIST:
+        return _failed(f"不支持的动作: {action!r}", code="INVALID_ACTION")
+    target = payload.get("target") or payload.get("handle")
+    timeout_ms = max(1000, min(120000, int(payload.get("timeout_ms") or 15000)))
+    timeout = timeout_ms / 1000.0
+    observe_after = payload.get("observe_after", True)
+    if action == "fill_many":
+        return await _run_fill_many(session, before, payload, timeout_ms, bool(observe_after))
+    try:
+        before_pages = [p for p in session.ctx.pages if not p.is_closed()]
+    except Exception:
+        before_pages = []
+
+    dest_target = payload.get("to_target") or payload.get("to_handle") or payload.get("dest_target")
+    err, tctx = await _prepare_target(session, before, payload, action, target, dest_target)
+    if err is not None:
+        return err
+    target_el = tctx["target_el"]
+    loc = tctx["loc"]
+    dest_loc = tctx["dest_loc"]
+
+    t_exec0 = time.perf_counter()
+    res, readback, act_err = await _execute_action(
+        session, action, payload, loc, target, timeout_ms, timeout, dest_loc, dest_target)
+    if act_err is not None:
+        return act_err
     tab_info = {"new_tab": False, "tab_count": 0, "url": ""}
     if action in ("click", "press", "hold", "drag", "drag_to"):
         tab_info = await _maybe_switch_new_tab(session, before_pages)
@@ -707,108 +730,9 @@ async def agent_act(session, payload: dict | None = None) -> dict:
         "captcha_timeout": payload.get("captcha_timeout"),
     })
     change = _observed_change(before, after)
-
-    # 显式预期
-    expect = payload.get("expect")
-    expect_failed = _expect_ok(expect or {}, after, readback, {"new_tab": tab_info.get("new_tab")}) if expect else []
-
-    # 自动后置校验
-    status = STATUS_VERIFIED
-    verify_error = None
-    if action in ("fill", "type"):
-        want = str(payload.get("text", ""))
-        pwd = (readback.get("input_type") or "").lower() == "password" or (target_el or {}).get("type") == "password"
-        got = readback.get("value")
-        if pwd:
-            ok_val = readback.get("value_len") == len(want)
-        else:
-            ok_val = got == want
-        if not ok_val:
-            status = STATUS_NOT_VERIFIED
-            verify_error = error_obj("VALUE_NOT_CONFIRMED", "输入后读回值与预期不一致",
-                                     {"handle": target, "expected_len": len(want),
-                                      "actual_len": readback.get("value_len")})
-    elif action == "select":
-        sel = readback.get("selected")
-        if sel is not None and len(sel) == 0:
-            status = STATUS_NOT_VERIFIED
-            verify_error = error_obj("SELECT_NOT_CONFIRMED", "下拉选择后没有选中值", {"handle": target})
-    elif action == "upload":
-        if readback.get("files") == 0:
-            status = STATUS_NOT_VERIFIED
-            verify_error = error_obj("UPLOAD_NOT_CONFIRMED", "文件输入框未收到文件", {"handle": target})
-    elif action in ("click", "press", "hold", "drag", "drag_to"):
-        changed = (change["url_changed"] or change["title_changed"] or change["dom_changed"]
-                   or change["text_changed"] or change["blocked_changed"]
-                   or tab_info.get("new_tab"))
-        if not changed:
-            status = STATUS_NOT_VERIFIED
-            verify_error = error_obj("NO_OBSERVED_CHANGE", "动作已发出，但页面没有可观察变化",
-                                     {"action": action, "target": target})
-    elif action == "scroll":
-        prev_y = (((before.get("page_state") or {}).get("scroll")) or {}).get("y")
-        new_y = (((after.get("page_state") or {}).get("scroll")) or {}).get("y")
-        max_y = (((after.get("page_state") or {}).get("scroll")) or {}).get("max_y") or 0
-        if prev_y == new_y and max_y > 0:
-            status = STATUS_NOT_VERIFIED
-            verify_error = error_obj("NO_SCROLL_CHANGE", "滚动后位置没有变化",
-                                     {"before_y": prev_y, "after_y": new_y, "max_y": max_y})
-
-    if expect_failed:
-        status = STATUS_NOT_VERIFIED
-        verify_error = error_obj("EXPECTATION_FAILED", "未满足显式 expect", {"failed": expect_failed})
-
-    blocked = after.get("blocked")
-    if blocked:
-        status = STATUS_BLOCKED
-        verify_error = error_obj(str(blocked.get("reason") or "BLOCKED").upper(),
-                                 "页面进入需要外部处理的阻塞状态", blocked)
-
-    result = {
-        "schema_version": SCHEMA_VERSION,
-        "status": status,
-        "action": action,
-        "target": target,
-        "snapshot_id": after.get("snapshot_id"),
-        "settled": settle.get("settled"),
-        "settle_ms": settle.get("waited_ms"),
-        "exec_ms": exec_ms,
-        "new_tab": bool(tab_info.get("new_tab")),
-        "tab_count": tab_info.get("tab_count"),
-        "observed_change": change,
-        "blocked": blocked,
-        "error": verify_error,
-        "timing_ms": {"exec": exec_ms, "settle": settle.get("waited_ms")},
-    }
-    if after.get("captcha_auto"):
-        result["captcha_auto"] = after.get("captcha_auto")
-    if action in ("fill", "type"):
-        # 不返回明文，仅返回校验摘要
-        result["input_readback"] = {
-            "value_len": readback.get("value_len"),
-            "input_type": readback.get("input_type") or (target_el or {}).get("type"),
-            "invalid": bool(readback.get("invalid")),
-        }
-    if action == "upload":
-        result["uploaded_count"] = readback.get("files")
-    if action == "select":
-        result["select"] = {"mode": res.get("mode"), "selected": res.get("selected"),
-                            "requested": res.get("requested")}
-    if action == "hold":
-        result["hold"] = {"held_ms": res.get("held_ms"), "requested_ms": res.get("requested_ms"),
-                          "button": res.get("button"), "box": res.get("box")}
-    if action in ("drag", "drag_to"):
-        result["drag"] = {
-            "to_target": dest_target,
-            "from_point": res.get("from_point"),
-            "to_point": res.get("to_point"),
-            "dx": res.get("dx"),
-            "dy": res.get("dy"),
-            "steps": res.get("steps"),
-            "duration_ms": res.get("duration_ms"),
-            "source_box": res.get("source_box"),
-            "dest_box": res.get("dest_box"),
-        }
-    if observe_after:
-        result["observation"] = after
+    status, verify_error, blocked = _evaluate_outcome(
+        action, payload, readback, target_el, before, after, change, tab_info, target)
+    result = _build_act_result(action, target, after, settle, exec_ms, tab_info, change, blocked,
+                               verify_error, readback, target_el, res, dest_target, observe_after)
+    result["status"] = status
     return result

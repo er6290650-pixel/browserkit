@@ -1,6 +1,6 @@
 {
   "file_caps": {
-    "browserkit/agent/act.py": 814,
+    "browserkit/agent/act.py": 738,
     "browserkit/agent/observe.py": 551,
     "browserkit/batch.py": 1244,
     "browserkit/captcha.py": 767,
@@ -30,7 +30,7 @@
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 833,
-    "lines": 40232,
+    "lines": 40274,
     "long_funcs": 47,
     "max_nesting": 15,
     "swallowed_except": 309
