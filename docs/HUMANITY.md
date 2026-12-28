@@ -76,6 +76,7 @@ bk humanity clear --yes  # 清理 data/humanity 事件与 last_seen 状态
   - 冷启动首次即观测到实际挑战/封禁信号。
 - 提示包含：`level`、`strict`、`daily`、`labels`、`delta`、`why`、`msg`、`suggest`；不包含原始 URL/正文等。
 - 无新变化不重复提示；`last_seen` 保存在 `data/humanity/last_seen.json`。
+- 历史趋势：每次触发告警并写状态时，会向 `data/humanity/state.json` 顶层 `history` 追加一条分数点（ts/at/profile/site/strict/daily/generic/site_score/labels，最多保留 300 条；只存分数与标签/站点键，不存 URL 路径、正文、标题或输入值）。`bk humanity history [-p profile] [--limit 20]`（别名 `trend`）返回 `summary.trend`（improving/declining/stable/no_data）及 strict/daily/generic/site 的 count/latest/min/max/avg/delta。历史只记录触发告警的时点，不是逐动作全量时间序列；本地文件可用 `bk humanity clear --yes` 清理。
 
 ## 数据与隐私
 

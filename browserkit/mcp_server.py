@@ -220,7 +220,7 @@ TOOLS = [
     {"name": "browser_textml",
      "description": "实验性传统机器学习文本工具链 TextML（v1.29，experimental，全部本地 CPU、不联网、不上传）：零依赖可运行，可选第三方包缺失时自动回退或返回 BACKEND_MISSING。六项能力：task=tfidf（TF-IDF 词+字符 n-gram + 线性 softmax）、fasttext（fastText 适配器/内置 hashed n-gram 回退）、tabular（文本 TF-IDF + 结构化/枚举特征融合线性模型）、ner（结构化感知机序列标注 BIO+Viterbi）、vw（Vowpal Wabbit 适配器/内置 hashing-trick 在线线性回退），以及 bm25_index/bm25_search 本地 BM25 检索。action=status/list/clear、train（需 task+dataset+name）、predict（需 task+name+texts，tabular 可带 rows 或 features）、ner_tag（需 name+texts）、bm25_index（需 dataset+name）、bm25_search（需 name+query）。模型和 BM25 索引可能含训练词表或原文，默认保存在本机 data/textml/，不会自动上传；clear 需 yes=true；数据格式详见 docs/TEXTML.md。",
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["status", "list", "clear", "train", "predict", "ner_tag", "bm25_index", "bm25_search"]},
+         "action": {"type": "string", "enum": ["status", "list", "clear", "train", "predict", "ner_tag", "eval", "vw_update", "bm25_index", "bm25_search"]},
          "task": {"type": "string", "enum": ["tfidf", "tfidf_linear", "fasttext", "tabular", "ner", "vw"]},
          "dataset": S, "name": S, "backend": S,
          "epochs": I, "epoch": I, "lr": {"type": "number"}, "l2": {"type": "number"},
@@ -242,9 +242,9 @@ TOOLS = [
          "final_snapshot": {"type": ["boolean", "object"], "description": "true 或 {max_refs,max_text,include_text,include_frames,ax,max_ax_nodes}；false=不附带"},
          "dry_run": B}, "required": ["steps"]}},
     {"name": "browser_route",
-     "description": "Geodesic 路线记忆【实验性功能 / experimental，暂不完善，参数与策略可能调整】：磁盘路线库不占 LLM 上下文，所有回执带 experimental=true。action=strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset。strategies 列出 5 种学习策略与推荐项：ucb（默认，成本感知 UCB，当前最推荐）/thompson/epsilon_greedy/linucb/greedy。run：给 intent+url，可用 strategy 与 seed 切换策略；不带 steps 时按策略复用最佳路线并更新奖励统计（失败降权；带 context 同步更新 LinUCB），带 steps 时按显式步骤探索、独立 verify 通过后自动固化。每次复用自动写 decisions.jsonl 决策日志（脱敏 URL、含 propensity/verified/reward，供离线评估）。evaluate：对策略做离线/模拟评估，支持 dataset 路径或 samples；带 candidates[] 的样本做 simulated_replay 顺序模拟，只有日志动作/奖励/propensity 的样本做 DM/IPS/SNIPS/DR；输出 95% CI、相对 baseline 的配对 bootstrap p 值与 Bonferroni 校正。assign：按 unit+salt 哈希稳定分流 strategy，便于在线 A/B。distill：把最近一次成功的 browser_batch/script 轨迹确定性参数化（fill/type/set 字面量与额外 URL 转 ${inputN}/${linkN} 占位符、不落盘字面量；upload 轨迹拒绝），再独立重放校验通过后固化；verify 省略会生成弱校验并在 distill.warnings 标注。traces 只列 daemon 内存中的轨迹元数据。remove/reset 需 yes=true。社区路线（本地优先+社区回退）：community_search/community_import/community_share/community_list/community_remove；包格式 geodesic.route-pack/v1，导入校验 checksum/私网，导出脱敏默认隐藏密钥；默认 BM25+轻量 char-ngram 向量+结构化检索并返回分项分数，自动回退仅用 intent 精确且 host/path 匹配的 compatible 路线。仅用于自有或获授权站点，不绕过登录/验证码/访问控制。",
+     "description": "Geodesic 路线记忆【实验性功能 / experimental，暂不完善，参数与策略可能调整】：磁盘路线库不占 LLM 上下文，所有回执带 experimental=true。action=strategies/list/show/explain/run/distill/traces/evaluate/assign/policy_show/policy_evaluate/policy_promote/policy_rollback/remove/reset。strategies 列出 5 种学习策略与推荐项：ucb（默认，成本感知 UCB，当前最推荐）/thompson/epsilon_greedy/linucb/greedy。run：给 intent+url，可用 strategy 与 seed 切换策略；不带 steps 时按策略复用最佳路线并更新奖励统计（失败降权；带 context 同步更新 LinUCB），带 steps 时按显式步骤探索、独立 verify 通过后自动固化。每次复用自动写 decisions.jsonl 决策日志（脱敏 URL、含 propensity/verified/reward，供离线评估）。evaluate：对策略做离线/模拟评估，支持 dataset 路径或 samples；带 candidates[] 的样本做 simulated_replay 顺序模拟，只有日志动作/奖励/propensity 的样本做 DM/IPS/SNIPS/DR；输出 95% CI、相对 baseline 的配对 bootstrap p 值与 Bonferroni 校正。assign：按 unit+salt 哈希稳定分流 strategy，便于在线 A/B。policy_show/policy_evaluate/policy_promote/policy_rollback：管理默认策略与规则护栏（min_samples/min_reward_improvement/min_success_delta/显著性/Bonferroni/漂移），evaluate 满足全部护栏时可用 apply=true + yes=true 自动切换，并可 rollback。distill：把最近一次成功的 browser_batch/script 轨迹确定性参数化（fill/type/set 字面量与额外 URL 转 ${inputN}/${linkN} 占位符、不落盘字面量；upload 轨迹拒绝），再独立重放校验通过后固化；verify 省略会生成弱校验并在 distill.warnings 标注。traces 只列 daemon 内存中的轨迹元数据。remove/reset 需 yes=true。社区路线（本地优先+社区回退）：community_search/community_import/community_share/community_list/community_remove；包格式 geodesic.route-pack/v1，导入校验 checksum/私网，导出脱敏默认隐藏密钥；默认 BM25+轻量 char-ngram 向量+结构化检索并返回分项分数，自动回退仅用 intent 精确且 host/path 匹配的 compatible 路线。仅用于自有或获授权站点，不绕过登录/验证码/访问控制。",
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["strategies", "list", "show", "explain", "run", "distill", "traces", "evaluate", "assign", "remove", "reset", "community_search", "community_import", "community_share", "community_list", "community_remove"]},
+         "action": {"type": "string", "enum": ["strategies", "list", "show", "explain", "run", "distill", "traces", "evaluate", "assign", "policy_show", "policy_evaluate", "policy_promote", "policy_rollback", "remove", "reset", "community_search", "community_import", "community_share", "community_list", "community_remove"]},
          "strategy": {"type": "string", "enum": ["ucb", "thompson", "epsilon_greedy", "linucb", "greedy"],
                       "description": "实验性路线学习策略；默认 ucb（推荐），其余策略仅建议对比实验"},
          "seed": I,
@@ -263,7 +263,7 @@ TOOLS = [
          "unit": S,
          "variants": {"type": ["string", "array", "object"],
                       "description": "assign 用：ucb,greedy 或 ucb:50,greedy:50 / 对象权重"},
-         "salt": S}}},
+         "salt": S, "apply": B, "guardrails": {"type": "object", "description": "policy_evaluate 用：护栏覆盖"}, "reason": S}}},
     {"name": "browser_pipeline",
      "description": "Geodesic 并行流水线（一次调用/一次 daemon 请求完成多 job，最多 8 个隔离临时 profile worker，结束强制回收）：spec 为 pipeline 规格（jobs + steps 模板）或路线并行规格（mode=route，必填 intent；带 steps+可选 verify 则对各 job URL 并行探索并固化路线，省略 steps 则并行复用已学路线并更新统计）。路线并行属实验性功能（experimental），可选 strategy（默认 ucb）与 seed。每 job 独立超时、结果保序、on_error=continue/stop；路线并行结果含 route/verification/reward。dry_run=true 只校验。仅用于自有或获授权站点，不绕过登录/验证码/访问控制/付费墙/风控/限流。",
      "inputSchema": {"type": "object", "properties": {
@@ -590,16 +590,16 @@ def call_tool(name, args):
             return textml.clear(yes=bool(args.get("yes")))
         if act == "bm25_index":
             if not args.get("dataset") or not args.get("name"):
-                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
-                        "error": "bm25_index 需要 dataset 与 name"}
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS", "error": "bm25_index 需要 dataset 与 name"}
             return textml.index_bm25(
                 args["dataset"], name=args["name"], k1=args.get("k1", 1.5), b=args.get("b", 0.75),
                 char_ngrams=args.get("char_ngrams", "2,3"), use_jieba=bool(args.get("jieba")))
         if act == "bm25_search":
             if not args.get("name") or not args.get("query"):
-                return {"ok": False, "experimental": True, "code": "BAD_ARGS",
-                        "error": "bm25_search 需要 name 与 query"}
+                return {"ok": False, "experimental": True, "code": "BAD_ARGS", "error": "bm25_search 需要 name 与 query"}
             return textml.search_bm25(args["name"], args["query"], top_k=int(args.get("top_k") or 5))
+        if act in ("eval", "vw_update"):
+            return textml.mcp_eval_update(act, args)
         if act == "train":
             if not task or not args.get("dataset") or not args.get("name"):
                 return {"ok": False, "experimental": True, "code": "BAD_ARGS",
@@ -616,7 +616,7 @@ def call_tool(name, args):
             if args.get("include_word") is not None:
                 kw["include_word"] = bool(args.get("include_word"))
             if task in ("ner",):
-                kw = {k: v for k, v in kw.items() if k in ("epochs", "seed", "backend")}
+                kw = {k: v for k, v in kw.items() if k in ("epochs", "seed", "backend", "test_ratio")}
             if task in ("fasttext",):
                 kw = {k: v for k, v in kw.items() if k in ("backend", "epochs", "lr", "seed", "epoch", "word_ngrams", "dim", "nbits")}
             if task in ("vw", "vowpalwabbit"):
@@ -649,7 +649,7 @@ def call_tool(name, args):
             return textml.predict_task(task, args["name"], texts)
         return {"ok": False, "experimental": True, "code": "BAD_ACTION",
                 "error": f"未知 action: {act}",
-                "hint": "status/list/clear/train/predict/ner_tag/bm25_index/bm25_search"}
+                "hint": "status/list/clear/train/predict/ner_tag/eval/vw_update/bm25_index/bm25_search"}
     if name == "browser_batch":
         mode = args.get("mode") or "batch"
         steps = args.get("steps")

@@ -36,6 +36,8 @@ LOOKBACK_S = 1800.0
 BASELINE_MAX_AGE_S = 30 * 86400.0
 MIN_EVENTS = 1
 WARMUP_EVENTS = 3
+from .humanity_history import (HISTORY_MAX, history, append_history as _append_history,
+                               labels_compact as _labels_compact, label_sig as _label_sig)
 SITE_MIN_EVENTS = 8
 SITE_MIN_INTERVALS = 4
 DROP_ALERT = 15.0
@@ -662,17 +664,6 @@ def _save_state(doc: dict):
         pass
 
 
-def _labels_compact(snap: dict, limit: int = 4) -> list[dict]:
-    out = []
-    for x in (snap.get("scores", {}).get("labels") or [])[:limit]:
-        out.append({"source": x.get("source"), "label": x.get("label"), "evidence": (x.get("evidence") or [])[:3]})
-    return out
-
-
-def _label_sig(labels: list[dict]) -> list[str]:
-    return sorted({str(x.get("label")) for x in labels if x.get("label")})
-
-
 def _build_alert(snap: dict, prev: dict | None, triggers: list[str]) -> dict:
     sc = snap.get("scores") or {}
     strict = sc.get("strict") or {}
@@ -785,6 +776,7 @@ def check_alert(profile: str | None = None, url: str | None = None, host: str | 
             prev_for_state["alerted_at"] = cur["ts"]
         doc.setdefault("v", SCHEMA_VERSION)
         doc.setdefault("profiles", {})[key] = prev_for_state
+        _append_history(doc, key, snap, now)
         _save_state(doc)
     return alert
 
@@ -801,6 +793,8 @@ def status() -> dict:
         "events_file": str(events_path()),
         "events": len(evs),
         "state_file": str(state_path()),
+        "history_count": len(_load_state().get("history") or []),
+        "history_max": HISTORY_MAX,
         "thresholds": {"drop_alert": DROP_ALERT, "low_score": LOW_SCORE, "warn_score": WARN_SCORE,
                        "window": WINDOW, "lookback_s": LOOKBACK_S, "site_min_events": SITE_MIN_EVENTS,
                        "min_events": MIN_EVENTS, "warmup_events": WARMUP_EVENTS},
@@ -812,7 +806,9 @@ def status() -> dict:
         },
         "privacy": dict(PRIVACY_CONTRACT),
         "disclaimer": {"zh": DISCLAIMER},
-        "hint": "三组分数随每次动作常驻计算（第一条动作起 provisional，3 条起稳定），不是遇到风控才开；bk humanity score [-p profile] [--url URL] 查看，只有显著变化或来源告警才由管家提示。",
+        "hint": ("三组分数随每次动作常驻计算（第一条动作起 provisional，3 条起稳定），不是遇到风控才开；"
+                 "bk humanity score [-p profile] [--url URL] 查看当前分数，bk humanity history [-p profile] 查看本地历史趋势；"
+                 "只有显著变化或来源告警才由管家提示。"),
     }
 
 

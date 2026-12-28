@@ -71,6 +71,14 @@ bk data clean --what textml --dry-run
 - 持久化：模型保存在 `data/textml/models/<name>.json`（或可选 fastText/VW 的 `.bin`/`.vw` + 元数据）；BM25 索引在 `data/textml/indexes/<name>.json`。可用 `BK_TEXTML_DIR` 改根目录。
 - 预测回执：`predictions[]`（`text`、`label`、`confidence`（softmax 概率）、`scores` 前 5）、NER 的 `results[]`（`tokens`、`labels`、`entities[{type,start,end,text}]`）、BM25 的 `results[]`（`id`、`score`、`text` 前 400 字符、`text_chars`、`truncated`）。
 
+
+## 4.1 评估、在线更新与 holdout（实验性）
+
+- 分类训练（tfidf/fasttext/vw/tabular）的 `metrics` 新增 `macro_precision / macro_recall / confusion`（`confusion` 为真实标签→预测标签计数），原 accuracy/macro-F1 保留。
+- `bk textml eval --task <tfidf|fasttext|vw|tabular|ner> --name <model> --data <jsonl>` / MCP `browser_textml action=eval`：用带标签数据集重新评估模型；分类任务额外返回最多 20 条 `error_examples`，NER 返回 token accuracy 与实体级 precision/recall/F1（tp/fp/fn/sequences/tokens）。
+- `bk textml vw update --name <model> --data <jsonl> [--epochs 1] [--lr 0.1] [--l2 1e-4] [--seed 42]` / MCP `browser_textml action=vw_update`：只支持内置 `vw_builtin`（外部 VW 模型返回 `BACKEND_UNSUPPORTED`），在已有权重与类别上继续 SGD，不重置；未知标签返回 `UPDATE_FAILED`；`metrics.last_update` 记录 before/after 与累计样本数。
+- NER 训练支持 `--test-ratio`（MCP `train` 参数白名单同步）：按比例切 holdout，`metrics.holdout` 给出 `token_accuracy / entity_precision / entity_recall / entity_f1 / tp / fp / fn / sequences / tokens`；`samples` 为训练集数量，`config.test_ratio` 记录切分比例。
+
 ## 5. MCP：`browser_textml`
 
 | action | 必填/常用参数 | 说明 |
@@ -80,6 +88,8 @@ bk data clean --what textml --dry-run
 | `clear` | `yes=true` | 清理 `data/textml`（缺 `yes` 返回 `CONFIRM_REQUIRED`） |
 | `train` | `task`, `dataset`, `name`；`epochs`/`lr`/`l2`/`seed`/`backend`/`char_ngrams`/`jieba`/`test_ratio`/`max_features` 等 | 训练 tfidf/fasttext/tabular/ner/vw |
 | `predict` | `task`, `name`, `texts` 或 `text`；tabular 可传 `rows` 或 `features` | 预测；`task=ner` 等价标注 |
+| `eval` | `task`, `name`, `dataset` | 用指定标注集重新评估已训练模型（分类返回 accuracy/macro-P/R/F1/混淆矩阵与最多 20 条错例；NER 返回 token accuracy 与实体 P/R/F1） |
+| `vw_update` | `name`, `dataset`；`epochs`/`lr`/`l2`/`seed` | 对内置 `vw_builtin` 模型做增量在线更新（不重置已有权重），返回 before/after 指标与累计样本数 |
 | `ner_tag` | `name`, `texts` | NER 标注（自动 `task=ner`） |
 | `bm25_index` | `dataset`, `name`；`k1`/`b`/`char_ngrams`/`jieba` | 构建本地 BM25 索引 |
 | `bm25_search` | `name`, `query`；`top_k`（默认 5） | 检索 |

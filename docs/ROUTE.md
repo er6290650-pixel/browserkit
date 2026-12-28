@@ -422,3 +422,24 @@ bk route community remove --route-id pricecrawl@shop.example --yes
 - 复用路径：`bk route run --intent ... --url ...` / daemon `/route` / MCP `browser_route` 在本地无匹配路线时自动回退社区库；dry-run 不触浏览器，首次真正执行成功后才把社区路线固化进本地 `routes.json`（保留 `source=community` 与 `community` provenance），之后本地优先。
 - MCP `browser_route` action 新增：`community_search / community_import / community_share / community_list / community_remove`。
 - 已知限制（experimental）：还没有中心化社区索引/签名信任链/评分审核；未知 embedder 质量需自行验证；社区路线仍可能因站点改版失效，复用失败会按既有失败统计降权并提示重新探索或蒸馏。
+
+## 7. 策略护栏、自动切换与回滚（实验性）
+
+> 全部为实验性能力：默认仍为 `ucb`，自动切换必须显式 `--apply --yes`（CLI）或 `apply=true, yes=true`（MCP/daemon）。
+
+- `policy.json` 与路线库同目录（`BK_ROUTE_POLICY_PATH` 可覆盖），记录 `active_strategy / previous_strategy / guardrails / history / updated_at / updated_by / reason`。
+- 默认护栏：`min_samples=30`、`min_reward_improvement=0.02`、`min_success_delta=-0.01`、`require_significant=true`（Bonferroni 校正后）、`require_no_drift=true`、`max_eval_warnings=0`。
+- 评估时逐候选策略检查：样本量、相对当前 active baseline 的 reward 提升、配对 bootstrap 显著性、成功率护栏、阻塞性 warning（置信区间不可靠/方差/漂移/路线库为空/propensity 覆盖等）、策略漂移；满足全部护栏且 reward 提升最大的策略才进入 `eligible`。
+- 生效优先级：单次请求显式 `strategy` > 显式 `default`（调用方默认）> 环境变量 `BK_ROUTE_STRATEGY` > `policy.json` 的 `active_strategy` > `ucb`。
+- `rollback` 回滚到 `previous_strategy`（没有则回 `ucb`），并在两策略间支持反复切换；每次 promote/rollback 都追加历史记录。
+
+```bash
+bk route policy show
+bk route policy evaluate --dataset samples.json --strategies ucb,greedy,thompson
+bk route policy evaluate --dataset samples.json --apply --yes
+bk route policy promote --strategy greedy --reason "离线评估通过" --yes
+bk route policy rollback --reason "线上回退" --yes
+```
+
+- MCP `browser_route` 新增 action：`policy_show / policy_evaluate / policy_promote / policy_rollback`，支持 `apply / guardrails / reason / yes`。
+- 已知限制（experimental）：护栏基于离线/模拟评估与本地日志，不能替代线上真实 A/B；样本量、漂移判定与显著性是统计护栏，不是效果保证。

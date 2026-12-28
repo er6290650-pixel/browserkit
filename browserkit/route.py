@@ -646,10 +646,11 @@ def matching_routes(doc: dict, intent: str, url: str) -> list[dict]:
 
 
 def normalize_strategy(raw: Any = None, *, default: str | None = None) -> str:
-    """归一化路线学习策略名；请求 > default > 环境变量 BK_ROUTE_STRATEGY > ucb。"""
-    val = raw
+    """归一化策略名；请求 > default > BK_ROUTE_STRATEGY > policy.active_strategy > ucb。"""
+    val = raw or default
     if val is None or (isinstance(val, str) and not val.strip()):
-        val = default if default is not None else (os.environ.get(ENV_ROUTE_STRATEGY) or DEFAULT_ROUTE_STRATEGY)
+        from .route_policy import default_strategy
+        val = default_strategy(default)
     key = str(val).strip().lower().replace(" ", "_")
     key = STRATEGY_ALIASES.get(key, key)
     if key not in STRATEGY_META:
@@ -674,18 +675,18 @@ def strategies_info() -> dict:
         elif name == "linucb":
             item["params"] = {"dim": LINUCB_DIM, "alpha": LINUCB_ALPHA, "prior_lambda": LINUCB_PRIOR_LAMBDA}
         items.append(item)
+    from . import route_policy
     return {
         "ok": True, "mode": "route", "action": "strategies",
         "experimental": True, "stability": ROUTE_LEARNING_STABILITY,
         "experimental_note": ROUTE_LEARNING_NOTE,
-        "default_strategy": DEFAULT_ROUTE_STRATEGY,
-        "recommended": DEFAULT_ROUTE_STRATEGY,
-        "strategy_names": list(STRATEGY_NAMES),
-        "strategies": items,
+        "default_strategy": DEFAULT_ROUTE_STRATEGY, "recommended": DEFAULT_ROUTE_STRATEGY,
+        **route_policy.strategies_fields(),
+        "strategy_names": list(STRATEGY_NAMES), "strategies": items,
         "learning_paths": copy.deepcopy(LEARNING_PATHS),
         "hint": ("当前最推荐 ucb（成本感知 UCB，稳定可解释）；其余为实验性对比策略。"
-                 "用 bk route explain/run --strategy <name> 切换，同一请求可加 --seed 复现随机策略；"
-                 "用 bk route evaluate 做离线/模拟评估，用 bk route assign 做确定性在线 A/B 分流。"),
+                 "用 bk route explain/run --strategy <name> 切换，同一请求可加 --seed 复现随机策略；用 bk route evaluate 做离线/模拟评估，"
+                 "用 bk route assign 做确定性在线 A/B 分流；用 bk route policy show/evaluate/promote/rollback 管理默认策略护栏与回滚。"),
     }
 
 
@@ -1228,10 +1229,10 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
 
     if action == "strategies":
         return strategies_info()
-    if action == "evaluate":
-        return evaluate_routes(req, path=p)
-    if action == "assign":
-        return assign_variant(req)
+    if action == "evaluate": return evaluate_routes(req, path=p)
+    if action == "assign": return assign_variant(req)
+    if action.startswith("policy_"):
+        from .route_policy import handle_action; return handle_action(action, req, store_path=p)
     strategy = normalize_strategy(req.get("strategy"))
 
     if action == "list":
@@ -1315,8 +1316,7 @@ async def execute_request(req: dict, *, call_batch, path: str | None = None) -> 
         return mark_experimental(handle_action(action, req, local_path=p), strategy)
 
     if action != "run":
-        return mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}",
-                                  "hint": "strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset"}, strategy)
+        return mark_experimental({"ok": False, "code": "USAGE", "error": f"未知 route 子命令: {action}", "hint": "strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset/policy"}, strategy)
 
     intent = normalize_intent(req.get("intent"))
     url = _validate_run_url(req.get("url"))

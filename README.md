@@ -161,7 +161,7 @@ bk route show pricecrawl@shop.example
 - **路线存磁盘、不占 LLM 上下文**：`data/routes/routes.json`；运行时 `--var` 不落盘；写临界区带进程内 + 跨进程文件锁。
 - **独立校验**：`verify` 支持 `require_ok / text_contains / text_regex / min_text_chars / url_contains / title_contains` 等；不盲信 `ok:true`。
 - **奖励 = 成功 − 成本**：耗时 + 步数归一化后计算奖励；默认 UCB 同时利用长期均值、近期 EMA 与探索奖励，适应站点改版；其他策略（thompson / epsilon_greedy / linucb / greedy）为实验性对比路线，`bk route strategies` 查看详情。
-- **科学评估（实验性）**：每次复用追加脱敏 `decisions.jsonl`（含 `propensity`/`verified`/`reward`）；`bk route evaluate` 支持候选回放模拟与日志离线评估（DM/IPS/SNIPS/DR），输出 95% CI、配对 bootstrap p 值、Bonferroni 与漂移提示；`bk route assign` 提供确定性 A/B 分流。**“UCB 最推荐”仍需真实数据检验，不是已证明结论。**
+- **科学评估（实验性）**：每次复用追加脱敏 `decisions.jsonl`（含 `propensity`/`verified`/`reward`）；`bk route evaluate` 支持候选回放模拟与日志离线评估（DM/IPS/SNIPS/DR），输出 95% CI、配对 bootstrap p 值、Bonferroni 与漂移提示；`bk route assign` 提供确定性 A/B 分流；`bk route policy show/evaluate/promote/rollback` 提供护栏校验、显式确认的自动切换与可回滚策略，`policy.json` 与路线库同目录。**“UCB 最推荐”仍需真实数据检验，不是已证明结论。**
 - **daemon / MCP**：`POST /route`、MCP `browser_route`（strategies/evaluate/assign/run/distill/traces/list/show/explain/remove/reset，支持 `strategy`/`seed`/`strategies`/`baseline`/`bootstrap`/`unit`/`variants` 等并标注实验性）与 `browser_pipeline`；成功轨迹只驻留 daemon 内存，重启清空。
 - **路线并行（实验性）**：`/pipeline` 的 `mode:"route"` 用多个隔离临时 worker 并行探索（带 `steps+verify`）或复用已有路线（省略 `steps`）；可选 `strategy`/`seed`；回执含每 job `route/verification/reward`。
 - **行业对标**（Skyvern cached code、Stagehand caching、ReUseIt、Holon、AWM、WebCoach）与完整公式、蒸馏规则、边界见 [`docs/ROUTE.md`](docs/ROUTE.md)。
@@ -445,7 +445,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Act / 交互** `click / hover / hold / drag / select / upload / fill / type / press / scroll / wait / inject / ack`
 - **Identity & access / 身份与访问** `export-state / import-state / export-cookies / profile / proxy / captcha / fp`
 - **Trust & privacy / 信任与隐私** `trust / privacy`
-- **Humanity scoring (v1.31, experimental) / 拟人度评分** `humanity` (`status / score / on / off / clear --yes`；strict 最严合集 + sources 来源标注 + daily 日常操作分；本地计算，正常静默)
+- **Humanity scoring (v1.31, experimental) / 拟人度评分** `humanity` (`status / score / history [--limit N] / on / off / clear --yes`；strict 最严合集 + sources 来源标注 + daily 日常操作分；本地计算，正常静默；`history` 返回本地分数历史与趋势摘要)
 - **Local preferences / 本地偏好** `pref` (`status / show / learn / apply / export / reset`)
 - **Local data cleanup / 本地数据清理 (v1.24)** `data` (`status / clean [--what ...] [--older-than N] [--dry-run|--yes]`；默认预演，永不触碰隐私库/密钥/profiles/config/plugins)
 - **Plugins & marketplace / 插件与市场** `plugin` (`status / list / search / index / info / install / remove / enable / disable / run / new / validate / doctor / hooks / hook / registry`)
@@ -457,7 +457,7 @@ Lightpanda external fetch backend (v1.19) is **optional, self-installed, not bun
 - **Batch & script workflow / 批量与脚本工作流 (v1.18)** `batch` (`run / validate`) · `script` (`run / validate`；JSON 流程；`.py` 需显式 `--allow-code`，非沙箱，MCP 不暴露)
 - **Geodesic Pipeline / 并行流水线** `pipeline` (`run <file> [--workers N] [--dry-run] / validate <file>`) · `crawl <urls> --workers 2..8`（每 worker 独立临时 profile，结果保序，失败默认 continue）；`spec.mode:"route"` 并行探索/复用路线
 - **Geodesic Route Memory / 路线记忆（实验性）** `route` (`strategies / evaluate / assign / run / list / show / explain / distill / traces / remove / reset`，支持 `--strategy`/`--seed`/`--dataset`/`--strategies`/`--baseline`/`--bootstrap`/`--unit`/`--variants`)；探索成功自动固化，默认成本感知 UCB 在线选最短路线，另提供 thompson/epsilon_greedy/linucb/greedy 实验性对比策略；决策日志 + 离线/模拟评估 + CI/显著性 + 确定性 A/B 分流；成功轨迹确定性蒸馏；MCP `browser_route`；见 [`docs/ROUTE.md`](docs/ROUTE.md)
-- **TextML / 传统机器学习文本工具链（实验性，v1.29）** `textml` (`status / list / clear --yes / tfidf train|predict / fasttext train|predict / tabular train|predict / ner train|tag / bm25 index|search / vw train|predict`)；六项本地 CPU 文本能力：TF-IDF 线性分类、fastText 适配（缺失回退 hashed n-gram）、文本+结构化特征融合、结构化感知机 NER、纯 Python BM25 检索、VW 在线学习适配（缺失回退 hashing-trick）；零第三方依赖可运行，模型/索引默认本地 `data/textml/`，不联网不上传；MCP `browser_textml`；见 [`docs/TEXTML.md`](docs/TEXTML.md)
+- **TextML / 传统机器学习文本工具链（实验性，v1.29）** `textml` (`status / list / clear --yes / tfidf train|predict / fasttext train|predict / tabular train|predict / ner train|tag / bm25 index|search / vw train|predict`)；六项本地 CPU 文本能力：TF-IDF 线性分类、fastText 适配（缺失回退 hashed n-gram）、文本+结构化特征融合、结构化感知机 NER、纯 Python BM25 检索、VW 在线学习适配（缺失回退 hashing-trick）；零第三方依赖可运行，模型/索引默认本地 `data/textml/`，不联网不上传；MCP `browser_textml`；新增实验性 `textml eval`（分类 macro P/R/F1/混淆矩阵/错例，NER 实体 P/R/F1）、`textml vw update`（内置在线模型增量更新不重置）、NER `--test-ratio` holdout 指标；见 [`docs/TEXTML.md`](docs/TEXTML.md)
 - **Dataset runtime digest / 全量数据集精简摘要自动注入 (v1.30)** 每回合自动上下文新增 `dataset_digest{on,records,bytes,kinds,cmd,errors,network}`；增量读取本地 `records.jsonl`，eco/lite/heavy 上限 ≤160/280/420B、错误码 Top1/2/3，delta 模式下不变化不重发；无原始 IP/域名/URL/正文/Cookie/选择器/输入值；`BK_DATASET_INJECT=0` 可关闭注入；MCP/CLI 无新增工具；见 [`docs/DATASET.md`](docs/DATASET.md)
 - **Unified downloader / 统一下载器 (v1.8)** `bk download [auto|video|info|gallery|xhs|stream|record|watch|file|sniff|probe]`
 

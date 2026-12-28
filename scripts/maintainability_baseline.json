@@ -13,7 +13,7 @@
     "browserkit/ecosystem/feedback.py": 509,
     "browserkit/ecosystem/sites.py": 1189,
     "browserkit/fingerprint.py": 550,
-    "browserkit/humanity.py": 831,
+    "browserkit/humanity.py": 827,
     "browserkit/journal.py": 956,
     "browserkit/mcp_server.py": 1071,
     "browserkit/pipeline.py": 1072,
@@ -27,12 +27,12 @@
     "browserkit/route_eval.py": 947,
     "browserkit/session.py": 2179,
     "browserkit/telemetry.py": 865,
-    "browserkit/textml.py": 1426
+    "browserkit/textml.py": 1419
   },
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 762,
-    "lines": 41196,
+    "lines": 42148,
     "long_funcs": 46,
     "max_nesting": 10,
     "swallowed_except": 290

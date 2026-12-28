@@ -58,6 +58,8 @@ def _cmd_textml(args):
         return textml.list_models()
     if sub == "clear":
         return textml.clear(yes=bool(getattr(args, "yes", False)))
+    if sub == "eval":
+        return textml.evaluate_task(args.task, args.name, args.data)
     if sub == "bm25":
         act = getattr(args, "textml_action", None) or "index"
         if act == "index":
@@ -65,6 +67,9 @@ def _cmd_textml(args):
                                       char_ngrams=args.char_ngrams, use_jieba=bool(args.jieba))
         return textml.search_bm25(args.name, args.query, top_k=args.top_k)
     act = getattr(args, "textml_action", None) or "train"
+    if sub == "vw" and act == "update":
+        return textml.update_vw(args.name, args.data, epochs=args.epochs, lr=args.lr,
+                                l2=args.l2, seed=args.seed)
     if act == "train":
         kw = {}
         for k in ("backend", "epochs", "lr", "l2", "min_df", "max_features", "char_ngrams",
@@ -72,7 +77,7 @@ def _cmd_textml(args):
             if hasattr(args, k):
                 kw[k] = getattr(args, k)
         if sub == "ner":
-            kw = {k: kw[k] for k in ("epochs", "seed", "backend") if k in kw}
+            kw = {k: kw[k] for k in ("epochs", "seed", "backend", "test_ratio") if k in kw}
         if sub in ("fasttext", "vw"):
             keep = {"backend", "epochs", "lr", "seed", "nbits"}
             if sub == "fasttext":
@@ -94,6 +99,9 @@ def _cmd_humanity(args):
         return humanity.set_enabled(True)
     if sub in ("off", "disable"):
         return humanity.set_enabled(False)
+    if sub in ("history", "trend"):
+        return humanity.history(profile=getattr(args, "profile", None),
+                                limit=getattr(args, "limit", 20))
     if sub in ("score", "show"):
         res = humanity.snapshot(profile=getattr(args, "profile", None),
                                 url=getattr(args, "url", None), host=getattr(args, "host", None))

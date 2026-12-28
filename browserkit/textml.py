@@ -354,6 +354,52 @@ class SparseLinearClassifier:
         self.bias = [round(float(b), 6) for b in bias]
         return self
 
+    def partial_fit(self, X: list[dict], y: list[str], epochs: int = 1, lr: float = 0.1,
+                    l2: float = 1e-4, seed: int = 42):
+        """在已有权重上继续 SGD 增量更新；未知标签报错，不重置已有类别。"""
+        if not X:
+            raise ValueError("增量训练样本为空")
+        if not self.classes or len(self.weights) != len(self.classes):
+            raise ValueError("模型缺少可增量更新的类别权重，请先完整训练")
+        cidx = {c: i for i, c in enumerate(self.classes)}
+        unknown = sorted({str(v) for v in y if str(v) not in cidx})
+        if unknown:
+            raise ValueError(f"增量训练包含未知标签: {unknown[:5]}")
+        weights = [defaultdict(float, {k: float(v) for k, v in w.items()}) for w in self.weights]
+        bias = [float(b) for b in self.bias]
+        k = len(self.classes)
+        idx = list(range(len(X)))
+        rng = random.Random(int(seed))
+        epochs = max(1, min(int(epochs or 1), 100))
+        lr = max(1e-5, min(float(lr or 0.1), 1.0))
+        l2 = max(0.0, min(float(l2 or 1e-4), 1.0))
+        for _ in range(epochs):
+            rng.shuffle(idx)
+            for ii in idx:
+                x = X[ii]
+                yi = cidx[str(y[ii])]
+                scores = [bias[c] + sum(weights[c].get(t, 0.0) * v for t, v in x.items()) for c in range(k)]
+                m = max(scores)
+                ex = [math.exp(sc - m) for sc in scores]
+                z = sum(ex) or 1.0
+                probs = [e / z for e in ex]
+                for c in range(k):
+                    g = probs[c] - (1.0 if c == yi else 0.0)
+                    if abs(g) < 1e-10:
+                        continue
+                    bias[c] -= lr * g
+                    wc = weights[c]
+                    for t, v in x.items():
+                        old = wc.get(t, 0.0)
+                        new = old - lr * (g * v + l2 * old)
+                        if abs(new) < 1e-7:
+                            wc.pop(t, None)
+                        else:
+                            wc[t] = new
+        self.weights = [{t: round(float(v), 6) for t, v in w.items() if abs(v) > 1e-6} for w in weights]
+        self.bias = [round(float(b), 6) for b in bias]
+        return self
+
     def decision_scores(self, x: dict) -> list[float]:
         out = []
         for c, w in enumerate(self.weights):
@@ -549,6 +595,12 @@ def classification_metrics(y_true: list[str], y_pred: list[str]) -> dict:
     labels = sorted(set(y_true) | set(y_pred))
     per = {}
     f1s = []
+    precs = []
+    recs = []
+    confusion: dict[str, dict[str, int]] = {}
+    for a, b in zip(y_true, y_pred):
+        row = confusion.setdefault(str(a), {})
+        row[str(b)] = row.get(str(b), 0) + 1
     for lab in labels:
         tp = sum(1 for a, b in zip(y_true, y_pred) if a == lab and b == lab)
         fp = sum(1 for a, b in zip(y_true, y_pred) if a != lab and b == lab)
@@ -558,10 +610,16 @@ def classification_metrics(y_true: list[str], y_pred: list[str]) -> dict:
         f1 = 2 * p * r / (p + r) if (p + r) else 0.0
         per[lab] = {"precision": round(p, 4), "recall": round(r, 4), "f1": round(f1, 4), "support": tp + fn}
         f1s.append(f1)
+        precs.append(p)
+        recs.append(r)
     return {
         "accuracy": round(sum(1 for a, b in zip(y_true, y_pred) if a == b) / n, 4),
         "macro_f1": round(sum(f1s) / len(f1s), 4) if f1s else None,
+        "macro_precision": round(sum(precs) / len(precs), 4) if precs else None,
+        "macro_recall": round(sum(recs) / len(recs), 4) if recs else None,
+        "samples": n,
         "labels": per,
+        "confusion": confusion,
     }
 
 
@@ -704,6 +762,12 @@ class HashNgramModel:
         X = [self.featurize(e["text"]) for e in examples]
         y = [e["label"] for e in examples]
         self.clf.fit(X, y, epochs=epochs, lr=lr, l2=l2, seed=seed)
+        return self
+
+    def partial_fit(self, examples: list[dict], epochs=1, lr=0.1, l2=1e-4, seed=42):
+        X = [self.featurize(e["text"]) for e in examples]
+        y = [e["label"] for e in examples]
+        self.clf.partial_fit(X, y, epochs=epochs, lr=lr, l2=l2, seed=seed)
         return self
 
     def predict(self, text: str) -> dict:
@@ -1035,8 +1099,47 @@ def _ner_entities(tokens: list[str], tags: list[str]) -> list[dict]:
     return ents
 
 
+def _split_ner_examples(examples: list[dict], test_ratio: float = 0.0, seed: int = 42):
+    if not test_ratio or test_ratio <= 0 or len(examples) < 4:
+        return examples, []
+    n_test = max(1, min(len(examples) - 1, int(round(len(examples) * min(float(test_ratio), 0.9)))))
+    idx = list(range(len(examples)))
+    random.Random(int(seed)).shuffle(idx)
+    test_idx = set(idx[:n_test])
+    train = [ex for i, ex in enumerate(examples) if i not in test_idx]
+    test = [ex for i, ex in enumerate(examples) if i in test_idx]
+    return train, test
+
+
+def _ner_metrics(examples: list[dict], labels: list[str], weights: dict) -> dict:
+    total = 0
+    correct = 0
+    ent_tp = ent_fp = ent_fn = 0
+    for ex in examples:
+        toks, gold = ex["tokens"], ex["labels"]
+        pred = _ner_viterbi(toks, labels, weights)
+        for p, g in zip(pred, gold):
+            total += 1
+            correct += (p == g)
+        gold_ents = {(e["type"], e["start"], e["end"], e["text"]) for e in _ner_entities(toks, gold)}
+        pred_ents = {(e["type"], e["start"], e["end"], e["text"]) for e in _ner_entities(toks, pred)}
+        ent_tp += len(gold_ents & pred_ents)
+        ent_fp += len(pred_ents - gold_ents)
+        ent_fn += len(gold_ents - pred_ents)
+    prec = ent_tp / (ent_tp + ent_fp) if (ent_tp + ent_fp) else 0.0
+    rec = ent_tp / (ent_tp + ent_fn) if (ent_tp + ent_fn) else 0.0
+    f1 = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
+    return {
+        "sequences": len(examples), "tokens": total,
+        "token_accuracy": round(correct / total, 4) if total else 0.0,
+        "entity_precision": round(prec, 4), "entity_recall": round(rec, 4),
+        "entity_f1": round(f1, 4),
+        "entity_counts": {"tp": ent_tp, "fp": ent_fp, "fn": ent_fn},
+    }
+
+
 def train_ner(dataset: str, name: str = "ner", epochs: int = 12, seed: int = 42,
-              backend: str = "auto") -> dict:
+              backend: str = "auto", test_ratio: float = 0.0) -> dict:
     try:
         name = _safe_name(name)
         examples = load_ner_examples(dataset)
@@ -1049,7 +1152,8 @@ def train_ner(dataset: str, name: str = "ner", epochs: int = 12, seed: int = 42,
                         "pip install sklearn-crfsuite，或使用 --backend auto/builtin（内置结构化感知机序列标注）")
         return _err("BACKEND_UNSUPPORTED", "当前实验版 NER 内置后端为结构化感知机",
                     "使用 --backend builtin/auto；sklearn-crfsuite 仅登记为可选环境能力")
-    labels = sorted({lab for ex in examples for lab in ex["labels"]} | {"O"})
+    train_ex, test_ex = _split_ner_examples(examples, test_ratio, seed)
+    labels = sorted({lab for ex in train_ex for lab in ex["labels"]} | {"O"})
     weights: dict[str, dict[str, float]] = {}
     def upd(feats, lab, delta):
         for f in feats:
@@ -1064,7 +1168,7 @@ def train_ner(dataset: str, name: str = "ner", epochs: int = 12, seed: int = 42,
     for _ in range(epochs):
         correct = 0
         total = 0
-        for ex in examples:
+        for ex in train_ex:
             toks, gold = ex["tokens"], ex["labels"]
             pred = _ner_viterbi(toks, labels, weights)
             for p, g in zip(pred, gold):
@@ -1081,10 +1185,13 @@ def train_ner(dataset: str, name: str = "ner", epochs: int = 12, seed: int = 42,
     clean_w = {f: {l: round(float(wv), 6) for l, wv in d.items() if abs(float(wv)) > 1e-6}
                for f, d in weights.items()}
     clean_w = {f: d for f, d in clean_w.items() if d}
+    metrics = {"train_token_accuracy": train_acc}
+    if test_ex:
+        metrics["holdout"] = _ner_metrics(test_ex, labels, clean_w)
     model = {"v": SCHEMA_VERSION, "type": "structured_perceptron_ner", "name": name, "backend": "builtin",
              "created_at": _now_iso(), "experimental": True,
-             "config": {"epochs": epochs, "seed": seed}, "labels": labels,
-             "weights": clean_w, "samples": len(examples), "metrics": {"train_token_accuracy": train_acc}}
+             "config": {"epochs": epochs, "seed": seed, "test_ratio": test_ratio}, "labels": labels,
+             "weights": clean_w, "samples": len(train_ex), "metrics": metrics}
     p = models_dir() / f"{name}.json"
     _write_json(p, model)
     return _ok(task="ner", name=name, model=str(p), backend="builtin", labels=labels,
@@ -1232,121 +1339,6 @@ def search_bm25(name: str, query: str, top_k: int = 5) -> dict:
     return _ok(task="bm25", name=name, query=query, top_k=top_k, count=len(results), results=results)
 
 
-# ---------- 6. Vowpal Wabbit adapter + builtin hashing online ----------
-def _train_vw_real(examples: list[dict], name: str, epochs: int, lr: float, nbits: int):
-    from vowpalwabbit import pyvw  # type: ignore
-    labels = sorted({e["label"] for e in examples})
-    k = len(labels)
-    lmap = {lab: i + 1 for i, lab in enumerate(labels)}
-    model_path = models_dir() / f"{name}.vw"
-    if k > 2:
-        vw = pyvw.Workspace(oaa=k, loss_function="logistic", learning_rate=max(0.01, min(float(lr), 1.0)),
-                            ngram=2, b=int(nbits), quiet=True)
-    else:
-        vw = pyvw.Workspace(loss_function="logistic", learning_rate=max(0.01, min(float(lr), 1.0)),
-                            ngram=2, b=int(nbits), quiet=True)
-    for _ in range(max(1, min(int(epochs or 10), 100))):
-        for ex in examples:
-            y = lmap[ex["label"]] if k > 2 else (1 if ex["label"] == labels[1] else -1)
-            toks = tokenize(ex["text"], char_ngrams=(2, 3), include_word=True)
-            vw.learn(f"{y} |text " + " ".join(t.replace(" ", "_") for t in toks[:2000]))
-    vw.save(str(model_path))
-    return model_path, labels
-
-
-def train_vw(dataset: str, name: str = "vw", backend: str = "auto", epochs: int = 10,
-             lr: float = 0.1, nbits: int = 14, seed: int = 42) -> dict:
-    try:
-        name = _safe_name(name)
-        examples = load_classification_examples(dataset)
-    except Exception as e:
-        return _err("BAD_INPUT", f"{type(e).__name__}: {e}", "需要 JSONL {text,label}")
-    backend = (backend or "auto").lower()
-    if backend not in ("auto", "builtin", "vw", "vowpalwabbit"):
-        return _err("BAD_BACKEND", f"未知 backend: {backend}", "可选 auto / vw / builtin")
-    want_vw = backend in ("vw", "vowpalwabbit")
-    if want_vw and not _has_mod("vowpalwabbit"):
-        return _err("BACKEND_MISSING", "未安装 vowpalwabbit",
-                    "pip install vowpalwabbit，或使用 --backend auto/builtin（内置 hashing-trick 在线 logistic）")
-    if backend in ("auto", "vw", "vowpalwabbit") and _has_mod("vowpalwabbit"):
-        try:
-            model_path, labels = _train_vw_real(examples, name, epochs, lr, nbits)
-            meta = {"v": SCHEMA_VERSION, "type": "vw_meta", "name": name, "backend": "vowpalwabbit",
-                    "created_at": _now_iso(), "experimental": True, "labels": labels,
-                    "config": {"epochs": epochs, "lr": lr, "nbits": nbits},
-                    "artifact": model_path.name, "samples": len(examples)}
-            _write_json(models_dir() / f"{name}.vw.json", meta)
-            return _ok(task="vw", name=name, backend="vowpalwabbit", model=str(model_path),
-                       classes=labels, samples=len(examples), note=_PRIVACY_NOTE)
-        except Exception as e:
-            if want_vw:
-                return _err("BACKEND_ERROR", f"VW 训练失败: {type(e).__name__}: {e}", "检查数据格式与 vowpalwabbit 安装")
-    hm = HashNgramModel(nbits=nbits)
-    try:
-        hm.fit(examples, epochs=max(5, int(epochs)), lr=lr, seed=seed)
-    except Exception as e:
-        return _err("TRAIN_FAILED", f"{type(e).__name__}: {e}")
-    preds = [hm.predict(e["text"])["label"] for e in examples]
-    metrics = {"train": classification_metrics([e["label"] for e in examples], preds)}
-    model = {"v": SCHEMA_VERSION, "type": "vw_builtin", "name": name, "backend": "builtin_hash_online",
-             "created_at": _now_iso(), "experimental": True, "hash_model": hm.to_dict(),
-             "config": {"epochs": epochs, "lr": lr, "nbits": nbits, "seed": seed},
-             "classes": hm.clf.classes, "samples": len(examples), "metrics": metrics}
-    p = models_dir() / f"{name}.json"
-    _write_json(p, model)
-    return _ok(task="vw", name=name, backend="builtin_hash_online", model=str(p), classes=hm.clf.classes,
-               samples=len(examples), metrics=metrics,
-               warning="未安装 vowpalwabbit，已回退内置 hashing-trick 在线线性模型",
-               note=_PRIVACY_NOTE)
-
-
-def predict_vw(name: str, texts: list[str]) -> dict:
-    try:
-        name = _safe_name(name)
-    except ValueError as e:
-        return _err("BAD_NAME", str(e))
-    meta_path = models_dir() / f"{name}.vw.json"
-    if meta_path.is_file():
-        meta = _read_json(meta_path)
-        if not _has_mod("vowpalwabbit"):
-            return _err("BACKEND_MISSING", "模型由 Vowpal Wabbit 训练，但当前环境未安装 vowpalwabbit",
-                        "pip install vowpalwabbit，或重新用 --backend builtin 训练")
-        try:
-            from vowpalwabbit import pyvw  # type: ignore
-            labels = [str(x) for x in (meta.get("labels") or [])]
-            art = models_dir() / str(meta.get("artifact") or f"{name}.vw")
-            k = len(labels)
-            vw = (pyvw.Workspace(initial_regressor=str(art), oaa=k, quiet=True) if k > 2
-                  else pyvw.Workspace(initial_regressor=str(art), quiet=True))
-            preds = []
-            for t in texts:
-                toks = tokenize(t, char_ngrams=(2, 3), include_word=True)
-                raw = vw.predict("|text " + " ".join(tok.replace(" ", "_") for tok in toks[:2000]))
-                if k > 2:
-                    try:
-                        lab = labels[int(raw) - 1]
-                    except Exception:
-                        lab = labels[0] if labels else None
-                else:
-                    lab = labels[1] if float(raw) > 0 and len(labels) > 1 else (labels[0] if labels else None)
-                preds.append({"text": t, "label": lab, "raw_score": raw})
-            return _ok(task="vw", name=name, backend="vowpalwabbit", count=len(preds), predictions=preds)
-        except Exception as e:
-            return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
-    doc, err = _load_builtin_model(name, "vw_builtin")
-    if err:
-        return err
-    try:
-        hm = HashNgramModel.from_dict(doc.get("hash_model") or {})
-        preds = []
-        for t in texts:
-            r = hm.predict(t)
-            preds.append({"text": t, "label": r["label"], "confidence": r["confidence"], "scores": r["scores"]})
-    except Exception as e:
-        return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
-    return _ok(task="vw", name=name, backend="builtin_hash_online", count=len(preds), predictions=preds)
-
-
 # ---------- status / list / clear ----------
 def list_models() -> dict:
     items = []
@@ -1419,8 +1411,9 @@ def train_task(task: str, dataset: str, name: str, **kw) -> dict:
     if t in ("tabular", "table"):
         return train_tabular(dataset, name=name, **kw)
     if t == "ner":
-        keys = {k: kw[k] for k in ("epochs", "seed", "backend") if k in kw}
+        keys = {k: kw[k] for k in ("epochs", "seed", "backend", "test_ratio") if k in kw}
         return train_ner(dataset, name=name, **keys)
     if t in ("vw", "vowpalwabbit"):
         return train_vw(dataset, name=name, **kw)
     return _err("BAD_TASK", f"未知训练 task: {task}", "可选 tfidf / fasttext / tabular / ner / vw")
+from .textml_ext import train_vw, predict_vw, update_vw, evaluate_task, mcp_eval_update  # noqa: E402,F401

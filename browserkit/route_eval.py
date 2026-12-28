@@ -870,7 +870,7 @@ def evaluate(req: dict | None = None, *, store_path: str | None = None) -> dict:
                 strategy_names.append(norm)
         if not strategy_names:
             raise route.RouteError("ROUTE_BAD_STRATEGY", "strategies 不能为空")
-    baseline = route.normalize_strategy(req.get("baseline") or route.DEFAULT_ROUTE_STRATEGY)
+    baseline = route.normalize_strategy(req.get("baseline") or None)
     if baseline not in strategy_names:
         strategy_names.append(baseline)
         warnings.append(f"基线策略 {baseline} 不在 strategies 列表中，已自动加入评估。")

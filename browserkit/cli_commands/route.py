@@ -53,6 +53,51 @@ def _cmd_route(args):
     from ..url_guard import validate_navigation_url
     sub = getattr(args, "route_cmd", None) or "list"
     try:
+        if sub == "policy":
+            psub = getattr(args, "policy_cmd", None) or "show"
+            if psub == "show":
+                from ..route_policy import show_policy
+                return show_policy()
+            if psub == "evaluate":
+                req = {"action": "policy_evaluate", "dataset": getattr(args, "dataset", None),
+                       "baseline": getattr(args, "baseline", None),
+                       "bootstrap": getattr(args, "bootstrap", None),
+                       "seed": getattr(args, "seed", None),
+                       "apply": bool(getattr(args, "apply", False)),
+                       "yes": bool(getattr(args, "yes", False))}
+                raw_strats = getattr(args, "strategies", None)
+                if raw_strats:
+                    req["strategies"] = [x.strip() for x in str(raw_strats).split(",") if x.strip()]
+                guard = {}
+                for flag, key in (("min_samples", "min_samples"),
+                                  ("min_reward_improvement", "min_reward_improvement"),
+                                  ("min_success_delta", "min_success_delta"),
+                                  ("max_eval_warnings", "max_eval_warnings")):
+                    val = getattr(args, flag, None)
+                    if val is not None:
+                        guard[key] = val
+                if getattr(args, "no_significant", False):
+                    guard["require_significant"] = False
+                if getattr(args, "allow_drift", False):
+                    guard["require_no_drift"] = False
+                if guard:
+                    req["guardrails"] = guard
+                from ..route_policy import evaluate_guardrails
+                return evaluate_guardrails(req)
+            if psub == "promote":
+                from ..route_policy import handle_action
+                return handle_action("policy_promote", {
+                    "strategy": getattr(args, "strategy", None),
+                    "reason": getattr(args, "reason", "") or "manual promote",
+                    "yes": bool(getattr(args, "yes", False)),
+                })
+            if psub == "rollback":
+                from ..route_policy import handle_action
+                return handle_action("policy_rollback", {
+                    "reason": getattr(args, "reason", "") or "manual rollback",
+                    "yes": bool(getattr(args, "yes", False)),
+                })
+            return {"ok": False, "code": "USAGE", "error": f"未知 route policy 子命令: {psub}"}
         if sub == "evaluate":
             req = {"action": "evaluate", "dataset": getattr(args, "dataset", None),
                    "baseline": getattr(args, "baseline", None),
@@ -192,7 +237,7 @@ def _cmd_route(args):
         if sub != "run":
             return route.mark_experimental({"ok": False, "code": "USAGE",
                                             "error": f"未知 route 子命令: {sub}",
-                                            "hint": "bk route strategies/list/show/explain/run/distill/traces/evaluate/assign/remove/reset"}, strategy)
+                                            "hint": "bk route strategies/list/show/explain/run/distill/traces/evaluate/assign/policy/remove/reset"}, strategy)
         intent = route.normalize_intent(args.intent)
         try:
             url = validate_navigation_url(str(args.url).strip(), allow_local_file=False)
