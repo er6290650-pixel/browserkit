@@ -5,7 +5,7 @@
     "browserkit/batch.py": 1244,
     "browserkit/captcha.py": 767,
     "browserkit/cli.py": 2026,
-    "browserkit/daemon.py": 2451,
+    "browserkit/daemon.py": 2030,
     "browserkit/dataset.py": 1809,
     "browserkit/downloader.py": 1832,
     "browserkit/ecosystem/feedback.py": 509,
@@ -29,7 +29,7 @@
   "new_file_max_lines": 800,
   "totals": {
     "broad_except": 833,
-    "lines": 40188,
+    "lines": 40208,
     "long_funcs": 47,
     "max_nesting": 15,
     "swallowed_except": 309
