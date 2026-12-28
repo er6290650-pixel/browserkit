@@ -7,5 +7,7 @@ export function describeHostServices(options) {
         services.push('fs');
     if (options.web !== false)
         services.push('web');
+    if (options.settings !== false)
+        services.push('settings');
     return services;
 }

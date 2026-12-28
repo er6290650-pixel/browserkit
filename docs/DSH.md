@@ -6,7 +6,7 @@ browserkit 提供三条与 DeepSeek Harness（DSH）相关的路径：前两条�
 |---|---|---|---|---|
 | **A. MCP 接入**（P0） | DSH 内置 `@deepseek-ai/dsh-mcp-client` 拉起 `browserkit mcp`（stdio） | `BK_MCP_TOOLS=core` 的 15 个核心工具，名称前缀 `mcp__<serverName>__` | 零代码、想直接用完整浏览器工具集 | 已用 DSH 0.3.0-rc.5 实测通过 |
 | **B. 原生 Cordis 插件**（P1） | [`adapters/dsh-browserkit`](../adapters/dsh-browserkit)（TypeScript，Cordis Bundle） | `bk_open` / `bk_snap` / `bk_close` 三个结构化工具 | 工具列表轻量、按 DSH 插件规范安装与卸载 | 已构建并通过单元 + 真实 Cordis 集成测试 |
-| **C. 反向兼容宿主**（原型） | [`adapters/dsh-host`](../adapters/dsh-host)（TypeScript，独立 Node 无界面侧车） | 解析 DSH Bundle patch，把第三方插件工具注册进统一 `ctx.tools`，供 CLI/API 调用 | 想复用热门 DSH 工具插件、做“半个 DSH” | 已实测 4 个热门工具型插件加载并执行工具；`dsh-free-search` 缺 `settings` 服务 |
+| **C. 反向兼容宿主**（原型） | [`adapters/dsh-host`](../adapters/dsh-host)（TypeScript，独立 Node 无界面侧车） | 解析 DSH Bundle patch，把第三方插件工具注册进统一 `ctx.tools`，供 CLI/API 调用 | 想复用热门 DSH 工具插件、做“半个 DSH” | 已实测 5 个热门工具型插件加载并执行工具（含 `dsh-free-search` 内存版 `settings` 激活） |
 
 A、B 两条路径都只调用本机 browserkit daemon，**都不会自动启动或停止 daemon**；使用前请先让 daemon 在目标端口运行（`bk status` 可查看）。方式 C 是独立宿主原型，不依赖 browserkit daemon，也不修改 browserkit 的 Python 插件系统。
 
@@ -184,7 +184,7 @@ dsh plugin --profile web add D:\repos\browserkit\adapters\dsh-browserkit
 
 - 位置：[`adapters/dsh-host`](../adapters/dsh-host)，独立 Node 包 `dsh-host@0.1.0`，详细配置、API、兼容矩阵与安全边界见 [`adapters/dsh-host/README.md`](../adapters/dsh-host/README.md)。
 - 原理：直接使用官方 `@deepseek-ai/cordis@4.2.1` + `@deepseek-ai/dsh-tools@0.3.0-rc.5` + `dsh-system-prompt` + `dsh-tool-registry-native` + `dsh-fs-local` + `dsh-web` 搭建无界面宿主；解析第三方包 `package.json → dsh.bundle.patch → cordis.patch.yml` 的 `insert` 行，挂载插件到同一个 `ctx.tools`，通过真实 `ctx.tools.execute` 调用工具。
-- 不包含：GUI、Agent Loop、会话持久化、settings 服务、官方 MCP 客户端桥、安全沙箱、插件市场安装器；UI/远程/IM/Agent 类插件不承诺兼容。
+- 不包含：GUI、Agent Loop、会话持久化、settings 持久化/profile 编辑器、官方 MCP 客户端桥、安全沙箱、插件市场安装器；UI/远程/IM/Agent 类插件不承诺兼容。当前提供无界面内存版 `ctx.settings`（默认开启，不落盘），用于激活依赖 settings 的工具型插件。
 
 快速验证：
 
@@ -196,7 +196,7 @@ node lib/cli.js doctor --config dsh-host.config.example.json
 node lib/cli.js call search_fetch_tool_manual --config dsh-host.config.example.json --args '{"topic":"list"}'
 ```
 
-2026-12-26 实测（Windows，Node 22.23.2，DSH 0.3.0-rc.5，`pnpm test` 9/9 通过，共享宿主共注册 25 个工具）：
+2026-12-26 实测（Windows，Node 22.23.2，DSH 0.3.0-rc.5；2026-12-28 补内存版 `ctx.settings` 后 `pnpm test` 11/11 通过；共享宿主 4 个原热门插件共注册 25 个工具，另 `dsh-free-search` 独立探测注册 13 个工具）：
 
 | 插件 | 版本 | 状态 | 实测动作 |
 |---|---|---|---|
@@ -204,13 +204,13 @@ node lib/cli.js call search_fetch_tool_manual --config dsh-host.config.example.j
 | `dsh-windows-mcp` | 0.2.26 | `compatible`（宿主行 3 工具） | `windows_mcp_doctor({})` 返回诊断报告；bridge 行依赖 DSH 桌面壳内置 `@deepseek-ai/dsh-mcp-client`，原型跳过，实际桌面桥接未验证 |
 | `dsh-patch-edit-plus` | 0.4.36 | `compatible`（1 工具） | `apply_patch` unified diff 成功创建文件（+2 行）；需 `ctx.fs`；`dsh-fs-local` 的 cwd 不是沙箱 |
 | `dsh-union-search` | 0.41.84 | `compatible`（6 工具） | `search_fetch_tool_manual({topic:"list"})` 离线返回手册；真实联网搜索未在自动化测试中调用 |
-| `dsh-free-search` | 1.5.3 | `needs-services` | fiber PENDING，`missing:["settings"]`；需补官方 settings 服务（依赖 Loader/config-editor） |
+| `dsh-free-search` | 1.5.3 | `compatible`（13 工具） | `cache_search({query:"..."})` 离线返回 `hits: []`；默认挂载内存版 `ctx.settings`，设置写入仅在进程内有效，不持久化 profile |
 
 **热门生态静态扫描（2026-12-26，Top 1000）**：不安装/不执行插件，只解析 npm 包的 patch 与 server 入口源码。971 个带 bundle patch 的包中 961 个完成分类：`compatible_now` 367 个（占样本 36.7%、占已分类 bundle 38.2%，其中工具型 191 个）；补 `settings` 后 375 个（37.5% / 39%，工具型 197 个）；仍缺服务的 543 个中主要缺 `webServer`（225）、`llm`（135）、`agents`（100）、`connection`（83）；43 个引用外部 bundle 行。该口径仅表示 server/bundle 静态可激活，不代表 client UI 可渲染或工具已实测可用。完整分布与复跑命令见 [`adapters/dsh-host/docs/registry-scan.md`](../adapters/dsh-host/docs/registry-scan.md)。
 
 安全提醒：第三方 DSH 插件是**可执行的 Node 代码**，原型不做沙箱/权限提示；只加载显式 opt-in 的包，建议在隔离 VM/独立系统账户/容器中运行，启动前清理 token、Cookie、API Key 等环境变量。`dsh-fs-local` 的 `cwd` 只是相对路径基准，不是访问边界；不需要 ctx.fs/ctx.web 时用 `--no-fs --no-web`。不要向不可信插件暴露 browserkit daemon token 或登录凭据。
 
-下一步优先级：补 `settings` 服务以解锁 `dsh-free-search` → 事件/策略钩子桥接 → 与 `bk` CLI 统一入口及允许列表 → 扩展更多热门插件兼容测试与 CI 烟测。DSH 仍为 developer preview，升级官方运行时包后必须重跑兼容测试。
+下一步优先级：~~补 `settings` 服务以解锁 `dsh-free-search`~~（已用内存版 `ctx.settings` 完成）→ 事件/策略钩子桥接 → 与 `bk` CLI 统一入口及允许列表 → 扩展更多热门插件兼容测试与 CI 烟测。DSH 仍为 developer preview，升级官方运行时包后必须重跑兼容测试。
 
 ---
 

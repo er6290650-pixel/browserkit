@@ -4,6 +4,8 @@ export interface HostServicesOptions {
     fs?: boolean;
     /** Mount the official @deepseek-ai/dsh-web runtime as ctx.web. Default true. */
     web?: boolean;
+    /** Mount the headless in-memory ctx.settings service. Default true. */
+    settings?: boolean;
 }
 export interface HostOptions {
     /** DSH bundle package names to load, in order. */

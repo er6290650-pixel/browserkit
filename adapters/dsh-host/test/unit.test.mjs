@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { createHost, readBundle } from '../lib/index.js'
+import { Context } from '@deepseek-ai/cordis'
+import { createHost, readBundle, HeadlessSettingsService } from '../lib/index.js'
 
 const execFileAsync = promisify(execFile)
 const adapterDir = fileURLToPath(new URL('..', import.meta.url))
@@ -139,4 +140,40 @@ test('CLI call keeps stdout valid JSON while plugin logs go to stderr', async ()
   assert.equal(parsed.value.text, 'from-cli')
   assert.ok(!stdout.includes('[fixture-hello]'))
   assert.ok(stderr.includes('[fixture-hello]'))
+})
+
+test('headless settings service provides namespaces, mutate, updates and revision conflicts', async () => {
+  const ctx = new Context()
+  const fiber = await ctx.plugin(HeadlessSettingsService)
+  try {
+    assert.ok(ctx.settings)
+    assert.ok(ctx.settings.writable)
+    ctx.settings.registerNamespace('demo', { alpha: 1, nested: { keep: true } })
+    const events = []
+    ctx.on('settings/document-updated', (ns, revision) => events.push([ns, revision]))
+    await ctx.settings.mutate('demo', [
+      { op: 'set', path: ['beta'], value: 2 },
+      { op: 'set', path: ['nested', 'added'], value: 'yes' },
+      { op: 'unset', path: ['alpha'] },
+    ])
+    const descriptor = ctx.settings.describe({ redactSecrets: true }).find(d => d.ns === 'demo')
+    assert.deepEqual(descriptor.value, { beta: 2, nested: { keep: true, added: 'yes' } })
+    assert.equal(descriptor.revision, 1)
+    assert.deepEqual(events, [['demo', 1]])
+    await ctx.settings.update('demo', { gamma: 3 }, 1)
+    assert.equal(ctx.settings.describe().find(d => d.ns === 'demo').value.gamma, 3)
+    await assert.rejects(
+      () => ctx.settings.mutate('demo', [{ op: 'set', path: ['late'], value: true }], 1),
+      error => error.code === 'SETTINGS_CONFLICT' && error.expected === 1 && error.actual === 2,
+    )
+    await assert.rejects(
+      () => ctx.settings.mutate('unknown', []),
+      /No configurable plugin entry "unknown"/,
+    )
+    const dispose = ctx.settings.configure({ auto: false })
+    assert.equal(typeof dispose, 'function')
+    dispose()
+  } finally {
+    await fiber.dispose()
+  }
 })

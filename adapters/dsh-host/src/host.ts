@@ -6,6 +6,7 @@ import ToolsService from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import FsLocal from '@deepseek-ai/dsh-fs-local'
 import WebRuntime from '@deepseek-ai/dsh-web'
+import { HeadlessSettingsService } from './settings.js'
 import { readBundle, type BundleManifest } from './bundle.js'
 import { describeHostServices } from './services.js'
 import type {
@@ -102,15 +103,36 @@ async function mountBase(ctx: Context, options: HostOptions): Promise<{ services
   await mount(SystemPrompt)
   await mount(ToolsService)
   await mount(NativeToolRegistry)
+  let settings: HeadlessSettingsService | undefined
+  if (options.services?.settings !== false) {
+    await mount(HeadlessSettingsService)
+    settings = ctx.settings
+  }
   if (options.services?.fs !== false) {
     const cwd = path.resolve(options.fsCwd ?? process.cwd())
     await mount(FsLocal, { cwd })
   }
   if (options.services?.web !== false) {
     await mount(WebRuntime, {})
+    if (settings) {
+      const initial: Record<string, unknown> = {}
+      if (process.env.DSH_WEB_SEARCH_PROVIDER) initial.searchProvider = process.env.DSH_WEB_SEARCH_PROVIDER
+      if (process.env.DSH_WEB_FETCH_PROVIDER) initial.fetchProvider = process.env.DSH_WEB_FETCH_PROVIDER
+      settings.registerNamespace('web', initial)
+      // Let ctx.settings.mutate('web', ...) drive the official WebRuntime's
+      // volatile provider refs without remounting the service.
+      ;(ctx.web as any).config = {
+        searchProvider: { get: () => settings?.getNamespaceValue('web')?.searchProvider },
+        fetchProvider: { get: () => settings?.getNamespaceValue('web')?.fetchProvider },
+      }
+    }
   }
   return {
-    services: describeHostServices({ fs: options.services?.fs, web: options.services?.web }),
+    services: describeHostServices({
+      fs: options.services?.fs,
+      web: options.services?.web,
+      settings: options.services?.settings,
+    }),
     fibers: stack,
   }
 }
@@ -167,9 +189,11 @@ async function loadPluginInto(
     const inject = requiredInject(plugin.inject)
     const missing = inject.filter(service => !available.has(service))
     const before = new Set(toolsOf(ctx).map(t => t.name))
+    const rowConfig = mergeConfig(options, spec, row)
+    if (options.services?.settings !== false) ctx.settings?.registerNamespace(row.id, rowConfig)
     let fiber: any
     try {
-      fiber = await (ctx.plugin as any)(plugin, mergeConfig(options, spec, row))
+      fiber = await (ctx.plugin as any)(plugin, rowConfig)
     } catch (error) {
       rowReport.status = 'failed'
       rowReport.error = errorMessage(error)

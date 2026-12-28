@@ -71,9 +71,39 @@ test('four popular DSH bundles load together and selected tools execute for real
   }
 })
 
-test('dsh-free-search is honestly reported as needing the settings service', async () => {
+test('dsh-free-search activates with the headless settings service and runs offline cache tool', async () => {
+  const dshHome = await mkdtemp(path.join(os.tmpdir(), 'dsh-host-home-'))
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  try {
+    const host = await createHost({
+      plugins: ['dsh-free-search'],
+      services: { fs: false, web: true },
+      settleMs: 50,
+    })
+    try {
+      assert.ok(host.services.includes('settings'))
+      const report = host.reports[0]
+      assert.equal(report.status, 'compatible')
+      assert.equal(report.rows[0].status, 'active')
+      assert.equal(report.tools.length, 13)
+      assert.ok(report.tools.includes('cache_search'))
+      const result = await host.callTool('cache_search', { query: 'dsh-host-empty-cache-probe' }, 15_000)
+      assert.equal(result.isError, false, JSON.stringify(result))
+      assert.deepEqual(result.value.hits, [])
+    } finally {
+      await host.close()
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(dshHome, { recursive: true, force: true })
+  }
+})
+
+test('dsh-free-search is honestly reported as needing settings when that service is disabled', async () => {
   const reports = await probePlugins(['dsh-free-search'], {
-    services: { fs: false, web: true },
+    services: { fs: false, web: true, settings: false },
     settleMs: 20,
   })
   assert.equal(reports[0].status, 'needs-services')

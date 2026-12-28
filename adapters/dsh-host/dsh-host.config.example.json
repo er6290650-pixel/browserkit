@@ -3,7 +3,8 @@
     "dsh-blender-plugin",
     "dsh-windows-mcp",
     "dsh-patch-edit-plus",
-    "dsh-union-search"
+    "dsh-union-search",
+    "dsh-free-search"
   ],
   "pluginConfig": {
     "dsh-blender-plugin": {
@@ -18,11 +19,15 @@
       "provider": "bing",
       "disabledEngines": [],
       "bingMarket": "zh-CN"
+    },
+    "dsh-free-search": {
+      "provider": "auto"
     }
   },
   "services": {
     "fs": true,
-    "web": true
+    "web": true,
+    "settings": true
   },
   "fsCwd": "."
 }

@@ -6,5 +6,6 @@ export declare const CORE_SERVICES: readonly ["tools", "systemPrompt", "sessionP
 export declare function describeHostServices(options: {
     fs?: boolean;
     web?: boolean;
+    settings?: boolean;
 }): string[];
 export type HostContext = Context;

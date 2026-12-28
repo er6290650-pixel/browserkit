@@ -12,8 +12,8 @@ console.debug = (...args) => { console.error(...args); };
 const HELP = `dsh-host 0.1.0 - headless host for DSH bundle plugins
 
 Usage:
-  dsh-host doctor [--config <file>] [--plugins a,b] [--no-fs] [--no-web]
-  dsh-host tools  [--config <file>] [--plugins a,b] [--no-fs] [--no-web]
+  dsh-host doctor [--config <file>] [--plugins a,b] [--no-fs] [--no-web] [--no-settings]
+  dsh-host tools  [--config <file>] [--plugins a,b] [--no-fs] [--no-web] [--no-settings]
   dsh-host call <tool> [--args '<json>' | --args-file <file>] [--timeout <ms>] [--config <file>] [--plugins a,b]
   dsh-host help | version
 
@@ -87,6 +87,7 @@ async function buildOptions(cwd, flags, explicit) {
     const services = {
         fs: configServices.fs !== false && !flags['no-fs'],
         web: configServices.web !== false && !flags['no-web'],
+        settings: configServices.settings !== false && !flags['no-settings'],
     };
     const configPluginConfig = config.pluginConfig && typeof config.pluginConfig === 'object'
         ? config.pluginConfig
