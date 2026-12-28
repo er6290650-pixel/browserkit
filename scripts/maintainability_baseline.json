@@ -1,11 +1,11 @@
 {
   "file_caps": {
-    "browserkit/agent/act.py": 738,
+    "browserkit/agent/act.py": 481,
     "browserkit/agent/observe.py": 551,
     "browserkit/batch.py": 1244,
     "browserkit/captcha.py": 767,
     "browserkit/cli.py": 2026,
-    "browserkit/daemon.py": 1511,
+    "browserkit/daemon.py": 1470,
     "browserkit/daemon_actions.py": 543,
     "browserkit/dataset.py": 1809,
     "browserkit/downloader.py": 1832,
@@ -24,16 +24,16 @@
     "browserkit/route.py": 1725,
     "browserkit/route_community.py": 679,
     "browserkit/route_eval.py": 947,
-    "browserkit/session.py": 2477,
+    "browserkit/session.py": 2179,
     "browserkit/telemetry.py": 865,
     "browserkit/textml.py": 1426
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 810,
-    "lines": 41089,
-    "long_funcs": 47,
-    "max_nesting": 15,
-    "swallowed_except": 304
+    "broad_except": 808,
+    "lines": 41196,
+    "long_funcs": 46,
+    "max_nesting": 10,
+    "swallowed_except": 302
   }
 }

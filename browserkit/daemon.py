@@ -50,6 +50,7 @@ from browserkit.daemon_workflows import (  # noqa: E402
     handle_batch, handle_pipeline, handle_route,
 )
 from browserkit.daemon_actions import (_handle_action_inner, _handle_adapt, _handle_extract, _handle_fetch, _handle_v1_inner, handle_action, handle_v1)  # noqa: E402
+from browserkit.daemon_http import _SHUTDOWN, _dispatch_post, _handle_post_exception  # noqa: E402,F401
 
 SESSIONS = {}
 LOOP = None
@@ -1161,8 +1162,6 @@ async def _dispatch(s, action, p):
     raise ValueError(f"未知 action: {action}")
 
 
-
-
 class _BodyTooLarge(Exception):
     pass
 
@@ -1313,57 +1312,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._reject(400, "BAD_REQUEST", f"请求体无效：{e}",
                                 "请求必须是 JSON 对象，且 Content-Length 合法")
         try:
-            if self.path.startswith("/open"):
-                res = self._run(handle_open(payload))
-            elif self.path.startswith("/close"):
-                res = self._run(handle_close(payload))
-            elif self.path.startswith("/action"):
-                res = self._run(handle_action(payload))
-            elif self.path.startswith("/batch"):
-                res = self._run(handle_batch(payload), timeout=_batch_http_timeout(payload))
-            elif self.path.startswith("/pipeline"):
-                res = self._run(handle_pipeline(payload), timeout=_pipeline_http_timeout(payload))
-            elif self.path.startswith("/route"):
-                res = self._run(handle_route(payload), timeout=_route_http_timeout(payload))
-            elif self.path.startswith("/v1/observe"):
-                res = self._run(handle_v1("observe", payload))
-            elif self.path.startswith("/v1/candidates"):
-                res = self._run(handle_v1("candidates", payload))
-            elif self.path.startswith("/v1/act"):
-                res = self._run(handle_v1("act", payload))
-            elif self.path.startswith("/v1/state"):
-                res = self._run(handle_v1("state", payload))
-            elif self.path.startswith("/shutdown"):
-                try:
-                    journal.record_event("daemon", "shutdown", ok=True, pid=os.getpid())
-                except Exception as e:
-                    _warn_swallow("record shutdown journal", e)
-                self._send(200, {"ok": True, "stopping": True})
-                threading.Thread(target=lambda: LOOP.call_soon_threadsafe(STOP_EVENT.set), daemon=True).start()
+            res = _dispatch_post(self, self.path, payload, module=sys.modules[__name__])
+            if res is _SHUTDOWN:
                 return
-            else:
+            if res is None:
                 return self._send(404, {"ok": False, "error": "not found", "code": "NOT_FOUND",
                                         "next_action": {"action": "health", "params": {}},
                                         "hint": "检查请求路径：常用 /open /close /action /batch /pipeline /route /v1/observe /v1/act /v1/state"})
             res = enrich_failure(res, context=self.path.split("?", 1)[0])
             self._send(200, res)
         except Exception as e:  # noqa: BLE001
-            out = exception_guidance(e, context=self.path.split("?", 1)[0])
-            trace = traceback.format_exc(limit=4)
-            try:
-                print(f"[error] {self.path.split('?', 1)[0]}: {trace}", file=sys.stderr, flush=True)
-            except Exception:
-                pass
-            debug = os.environ.get("BK_DEBUG") == "1"
-            if debug:
-                out["trace"] = trace
-            try:
-                journal.record_event("error", action=self.path.split("?", 1)[0], ok=False,
-                                     code=out.get("code"), error=str(out.get("error") or e)[:1000],
-                                     trace=trace[:2000] if debug else "")
-            except Exception as je:
-                _warn_swallow("record daemon error journal", je)
-            self._send(200, out)
+            _handle_post_exception(self, self.path, e, module=sys.modules[__name__])
 
 
 class QuietThreadingHTTPServer(ThreadingHTTPServer):
@@ -1508,4 +1467,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.modules.setdefault("browserkit.daemon", sys.modules[__name__]); main()

@@ -21,36 +21,10 @@ from .contract import (
 )
 from .observe import agent_observe
 from .act_verify import _build_act_result, _evaluate_outcome
+from .act_ops import HIT_TEST_JS, _execute_action, _failed, _mark_secret, _read_element  # noqa: F401
 
 _HANDLE_RE = re.compile(r"^h_[A-Za-z0-9_]+$")
 
-HIT_TEST_JS = r"""
-(el) => {
-  const r = el.getBoundingClientRect();
-  if (r.width < 2 || r.height < 2) return {ok: false, code: 'NOT_VISIBLE', reason: '元素尺寸过小'};
-  const x = r.left + r.width / 2, y = r.top + r.height / 2;
-  if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
-    return {ok: false, code: 'OUT_OF_VIEWPORT', reason: '元素不在视口内'};
-  }
-  const top = document.elementFromPoint(x, y);
-  const contains = (p, c) => {
-    let n = c, guard = 0;
-    while (n && guard++ < 120) {
-      if (n === p) return true;
-      n = n.parentNode || n.host;
-    }
-    return false;
-  };
-  if (top && (contains(el, top) || contains(top, el))) return {ok: true};
-  const t = top ? {
-    tag: top.tagName || '',
-    id: top.id || '',
-    class: String(top.className || '').slice(0, 80),
-    text: String(top.innerText || top.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)
-  } : null;
-  return {ok: false, code: 'OCCLUDED', reason: '点击位置被其他元素遮挡', occluder: t};
-}
-"""
 
 SETTLE_JS = r"""
 async ({quiet, timeout}) => {
@@ -89,19 +63,6 @@ def _stale(message: str, code="STALE_HANDLE", details=None) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "status": STATUS_STALE,
-        "error": error_obj(code, message, details),
-        "blocked": None,
-        "next_action": g["next_action"],
-        "hint": g["hint"],
-        "retryable": g["retryable"],
-    }
-
-
-def _failed(message: str, code="ACTION_FAILED", details=None, status=STATUS_FAILED) -> dict:
-    g = guidance_for(code, message, details)
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "status": status,
         "error": error_obj(code, message, details),
         "blocked": None,
         "next_action": g["next_action"],
@@ -187,21 +148,6 @@ async def _settle(session, timeout_ms: int = 3000, quiet_ms: int = 250) -> dict:
     }
 
 
-async def _read_element(loc) -> dict:
-    try:
-        return await loc.evaluate("""(el) => ({
-          value: (el.value !== undefined && el.value !== null) ? String(el.value) : null,
-          value_len: (el.value !== undefined && el.value !== null) ? String(el.value).length : null,
-          input_type: (el.getAttribute && (el.getAttribute('type') || '')) || '',
-          checked: !!el.checked,
-          selected: (el.tagName === 'SELECT') ? Array.from(el.selectedOptions || []).map(o => o.value) : null,
-          files: (el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file') ? (el.files ? el.files.length : 0) : null,
-          invalid: (el.getAttribute && el.getAttribute('aria-invalid') === 'true') || false
-        })""")
-    except Exception:
-        return {}
-
-
 def _expect_ok(expect: dict, after: dict, readback: dict, meta: dict | None = None) -> list[str]:
     failed = []
     if not isinstance(expect, dict):
@@ -282,13 +228,6 @@ def _observed_change(before: dict, after: dict) -> dict:
         "changed": changed[:20],
         "blocked_changed": bs(before) != bs(after),
     }
-
-
-async def _mark_secret(loc) -> None:
-    try:
-        await loc.evaluate("(el) => { try { el.setAttribute('data-bk-secret', '1'); } catch (e) {} }")
-    except Exception:
-        pass
 
 
 async def _maybe_switch_new_tab(session, before_pages: list, wait_ms: int = 350) -> dict:
@@ -480,202 +419,6 @@ async def _prepare_target(session, before: dict, payload: dict, action: str, tar
             ), None
     return None, {"target_el": target_el, "loc": loc, "frame_idx": frame_idx,
                   "dest_loc": dest_loc, "dest_target": dest_target}
-
-
-async def _execute_action(session, action: str, payload: dict, loc, target, timeout_ms: int,
-                          timeout: float, dest_loc, dest_target) -> tuple:
-    """执行单个动作；返回 (res, readback, 错误响应或 None)。"""
-    readback = {}
-    try:
-        if action == "navigate":
-            url = payload.get("url") or payload.get("value")
-            if not url:
-                return None, readback, _failed("navigate 需要 url", code="URL_REQUIRED")
-            res = await session.goto(str(url), wait_until=payload.get("wait_until") or "domcontentloaded",
-                                     timeout=timeout_ms)
-        elif action == "click":
-            try:
-                await loc.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
-            except Exception:
-                pass
-            hit = await loc.evaluate(HIT_TEST_JS)
-            if not hit.get("ok"):
-                return None, readback, _failed(
-                    hit.get("reason") or "元素不可点击", code=hit.get("code") or "HIT_TEST_FAILED",
-                    details={"handle": target, "occluder": hit.get("occluder")})
-            button = payload.get("button") or "left"
-            click_count = int(payload.get("click_count") or 1)
-            before_url = session.page.url
-            try:
-                if payload.get("fast_mode") or session.engine_kind != "chromium" or button != "left" or click_count != 1:
-                    await loc.click(button=button, click_count=click_count, timeout=timeout_ms)
-                else:
-                    await humanize.human_click(session.page, loc, button=button, click_count=click_count)
-                res = {"ok": True, "clicked": target}
-            except Exception as e:  # noqa: BLE001
-                msg = str(e)
-                nav_err = any(x in msg for x in (
-                    "Execution context was destroyed", "frame was detached",
-                    "most likely because of a navigation", "Target closed",
-                    "navigat"))
-                if not nav_err:
-                    raise
-                # 点击触发了整页导航时，Playwright 的 click 可能因旧执行上下文销毁而抛错；
-                # 这不是动作失败，等新文档就绪后继续走 settle + 后置观察。
-                try:
-                    await session.page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 5000))
-                except Exception:
-                    pass
-                try:
-                    await loc.scroll_into_view_if_needed(timeout=1000)
-                except Exception:
-                    pass
-                if session.page.url == before_url:
-                    try:
-                        await session.page.wait_for_timeout(300)
-                    except Exception:
-                        pass
-                res = {"ok": True, "clicked": target, "navigation_during_click": True,
-                       "note": msg[:160]}
-        elif action == "hold":
-            try:
-                await loc.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
-            except Exception:
-                pass
-            hit = await loc.evaluate(HIT_TEST_JS)
-            if not hit.get("ok"):
-                return None, readback, _failed(
-                    hit.get("reason") or "元素不可长按", code=hit.get("code") or "HIT_TEST_FAILED",
-                    details={"handle": target, "occluder": hit.get("occluder")})
-            hold_ms = payload.get("hold_ms", payload.get("duration_ms", payload.get("ms", 5000)))
-            held = await ui.perform_hold(
-                session.page, loc,
-                hold_ms=int(hold_ms or 5000),
-                button=str(payload.get("button") or "left"),
-                jitter=bool(payload.get("jitter", True)),
-                timeout_ms=timeout_ms,
-                engine_kind=session.engine_kind,
-            )
-            res = {"ok": True, "held": target, **held}
-        elif action in ("drag", "drag_to"):
-            try:
-                await loc.scroll_into_view_if_needed(timeout=min(5000, timeout_ms))
-            except Exception:
-                pass
-            hit = await loc.evaluate(HIT_TEST_JS)
-            if not hit.get("ok"):
-                return None, readback, _failed(
-                    hit.get("reason") or "元素不可拖拽", code=hit.get("code") or "HIT_TEST_FAILED",
-                    details={"handle": target, "occluder": hit.get("occluder")})
-            dst_pt = None
-            if payload.get("to_x") is not None and payload.get("to_y") is not None:
-                dst_pt = (float(payload["to_x"]), float(payload["to_y"]))
-            drag_kwargs = dict(
-                dest_locator=dest_loc, dest_point=dst_pt,
-                dx=payload.get("dx"), dy=payload.get("dy"),
-                steps=payload.get("steps"), duration_ms=payload.get("duration_ms"),
-                button=str(payload.get("button") or "left"),
-                jitter=bool(payload.get("jitter", True)),
-                timeout_ms=timeout_ms, engine_kind=session.engine_kind,
-            )
-            drag_res = await ui.perform_drag(session.page, loc, **drag_kwargs)
-            res = {"ok": True, "dragged": target, "to_target": dest_target, **drag_res}
-        elif action == "fill":
-            await loc.wait_for(state="visible", timeout=timeout_ms)
-            await loc.fill(str(payload.get("text", "")), timeout=timeout_ms)
-            if payload.get("secret"):
-                await _mark_secret(loc)
-            res = {"ok": True, "filled": target}
-        elif action == "type":
-            await loc.wait_for(state="visible", timeout=timeout_ms)
-            text = str(payload.get("text", ""))
-            if payload.get("fast_mode") or session.engine_kind != "chromium":
-                await loc.fill(text, timeout=timeout_ms)
-            else:
-                try:
-                    await loc.focus(timeout=min(5000, timeout_ms))
-                except Exception:
-                    await loc.click(timeout=timeout_ms)
-                await humanize.human_type(session.page, text)
-            if payload.get("secret"):
-                await _mark_secret(loc)
-            res = {"ok": True, "typed": target, "chars": len(text)}
-        elif action == "press":
-            await session.page.keyboard.press(str(payload.get("key") or "Enter"))
-            res = {"ok": True, "key": payload.get("key") or "Enter"}
-        elif action == "scroll":
-            res = await session.scroll(payload.get("direction") or "down", int(payload.get("amount") or 600))
-        elif action == "select":
-            vals = None
-            labs = None
-            idxs = None
-            if payload.get("values") is not None:
-                v = payload["values"]
-                vals = [str(x) for x in v] if isinstance(v, (list, tuple)) else [str(v)]
-            elif payload.get("value") is not None:
-                vals = [str(payload["value"])]
-            elif payload.get("label") is not None:
-                v = payload["label"]
-                labs = [str(x) for x in v] if isinstance(v, (list, tuple)) else [str(v)]
-            elif payload.get("text") is not None:
-                labs = [str(payload["text"])]
-            elif payload.get("index") is not None:
-                v = payload["index"]
-                idxs = [int(x) for x in v] if isinstance(v, (list, tuple)) else [int(v)]
-            else:
-                return None, readback, _failed("select 需要 values/label/text/index 之一", code="SELECT_VALUE_REQUIRED")
-            sel_res = await ui.select_control(
-                session.page, loc, values=vals, label=labs, index=idxs,
-                timeout_ms=timeout_ms, engine_kind=session.engine_kind,
-            )
-            if not sel_res.get("ok"):
-                return None, readback, _failed(
-                    sel_res.get("error") or "下拉选项未找到", code="SELECT_OPTION_NOT_FOUND",
-                    details={"handle": target, "options": sel_res.get("options")})
-            res = {"ok": True, "selected": sel_res.get("selected") or [],
-                   "mode": sel_res.get("mode"), "requested": sel_res.get("requested")}
-            if sel_res.get("mode") == "aria_combobox":
-                readback = {"selected": sel_res.get("selected") or [], "input_type": "",
-                            "display": sel_res.get("display") or {}}
-        elif action == "upload":
-            files = payload.get("files")
-            if files is None and payload.get("path") is not None:
-                files = [payload.get("path")]
-            if isinstance(files, (str, Path)):
-                files = [files]
-            resolved = []
-            for f in files or []:
-                fp = Path(str(f))
-                if not fp.is_absolute():
-                    fp = paths.ROOT / fp
-                fp = fp.resolve()
-                if not fp.exists():
-                    return None, readback, _failed(f"待上传文件不存在: {fp}", code="FILE_NOT_FOUND")
-                resolved.append(str(fp))
-            if not resolved:
-                return None, readback, _failed("upload 需要至少一个文件路径", code="FILES_REQUIRED")
-            await loc.wait_for(state="attached", timeout=timeout_ms)
-            await loc.set_input_files(resolved, timeout=timeout_ms)
-            res = {"ok": True, "uploaded": [Path(x).name for x in resolved], "count": len(resolved)}
-        elif action in ("back", "forward", "reload"):
-            res = await session.history(action)
-        elif action == "wait_for":
-            res = await session.wait(seconds=payload.get("seconds"), selector=payload.get("selector"),
-                                     text=payload.get("text"), timeout=timeout_ms)
-        else:
-            return None, readback, _failed(f"动作未实现: {action}", code="ACTION_NOT_IMPLEMENTED")
-
-        if loc is not None and action in ("fill", "type", "upload"):
-            readback = await _read_element(loc)
-        elif loc is not None and action == "select" and readback.get("selected") is None:
-            readback = await _read_element(loc)
-        return res, readback, None
-    except Exception as e:  # noqa: BLE001
-        return None, readback, _failed(
-            f"{type(e).__name__}: {e}", code="ACTION_EXCEPTION",
-            details={"action": action, "target": target})
-
-
 
 
 async def agent_act(session, payload: dict | None = None) -> dict:
