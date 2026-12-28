@@ -8,11 +8,13 @@
 [![license](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![MCP ready](https://img.shields.io/badge/MCP-ready-6f42c1.svg)](#mcp)
 
-[⬇ Windows 绿色版 v1.27.1](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
+[⬇ Windows 绿色版 v1.32.2](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.32.2) · [30 秒快速开始](#quick-start) · [MCP 接入](#mcp) · [完整手册](docs/SKILL.md)
 
 > 🤖 **第一次进入本仓库的 Agent：请先完整阅读根目录 [`AGENTS.md`](AGENTS.md) —— Geodesic 项目门面与一次拆封流程**（项目实力、阅读路线、工具拆封、开发与验收护栏）。
 
 ![Geodesic demo](docs/media/demo.gif)
+
+> **v1.32.2 更新摘要 / Release highlights**：社区路线复用 `bk route community`、TextML 传统机器学习文本工具链、三组拟人度评分与静默告警、全量本地隐私消除数据集与 `dataset_digest` 自动注入（均为实验性能力，已明确标注）；同时加入多开资源治理、路线学习离线评估与 A/B 分流，并完成 CLI / daemon / session 结构重构与异常收窄。
 
 > **测地线（Geodesic）是曲面上两点之间的最短路径。**  
 > Geodesic 把浏览器自动化也当作一道最短路径问题：不是让 Agent 在页面里反复试探、绕路和重试，而是用尽可能少的交互、尽可能稳的状态转移，把页面从「当前状态」直接送到「目标状态」。
@@ -48,7 +50,7 @@
 
 ### 方式 A：Windows 绿色包（推荐，零安装）
 
-从 [Releases v1.27.1](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.27.1) 下载 `browserkit-lite-1.27.1.zip`（约 52MB，内嵌 Python，不打包浏览器内核），解压后：
+从 [Releases v1.32.2](https://github.com/er6290650-pixel/geodesic-browser/releases/tag/v1.32.2) 下载 `browserkit-lite-1.32.2.zip`（约 53MB，内嵌 Python，不打包浏览器内核），解压后：
 
 ```powershell
 .\bk.cmd --version
@@ -58,7 +60,7 @@
 .\bk.cmd close -p demo
 ```
 
-默认 `lite` 模式复用本机 Chrome/Edge，无需下载 Camoufox 或额外内核。下载校验：`SHA256 A79C724ED6ABA326BB00F456E56E840A7F94F152BF39AA6851E937CE8DEC8768`。
+默认 `lite` 模式复用本机 Chrome/Edge，无需下载 Camoufox 或额外内核。下载校验：`SHA256 193C0782B0E20E559A01AB877CE38F2E255BCEC6E167D3846506993E91177B57`。
 
 ### 方式 B：从源码安装
 
