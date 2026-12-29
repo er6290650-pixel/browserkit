@@ -110,7 +110,7 @@ def _err(code: str, error: str, hint: str = "", **kw):
 def _has_mod(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         return False
 
 
@@ -142,7 +142,7 @@ def _read_json(path: Path) -> dict:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
         return doc if isinstance(doc, dict) else {}
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return {}
 
 
@@ -165,7 +165,7 @@ def _parse_ngrams(value) -> tuple:
     for x in vals:
         try:
             n = int(str(x).strip())
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             _log_ignore(__name__, "line 169"); continue
         if 1 <= n <= 8 and n not in out:
             out.append(n)
@@ -196,7 +196,7 @@ def tokenize(text, use_jieba: bool = False, char_ngrams=DEFAULT_CHAR_NGRAMS,
                 words = [w.strip() for w in jieba.lcut(s) if w.strip()]
                 tokens.extend("w:" + w for w in words)
                 jieba_ok = True
-            except Exception:
+            except (ImportError, OSError, AttributeError, TypeError, ValueError):
                 jieba_ok = False
         if not jieba_ok:
             tokens.extend("w:" + w for w in _WORD_RE.findall(s))
@@ -467,7 +467,7 @@ def _iter_jsonl(raw: str):
                     if isinstance(doc.get(key), list):
                         return doc[key]
                 return [doc]
-        except Exception:
+        except (OSError, ValueError, TypeError):
             _log_ignore(__name__, "line 471")
     out = []
     for line in text.splitlines():
@@ -478,7 +478,7 @@ def _iter_jsonl(raw: str):
             obj = json.loads(line)
             if isinstance(obj, dict):
                 out.append(obj)
-        except Exception:
+        except (TypeError, ValueError):
             _log_ignore(__name__, "line 482"); continue
     return out
 
@@ -649,7 +649,7 @@ def train_tfidf(dataset: str, name: str = "tfidf", epochs: int = 30, lr: float =
     try:
         name = _safe_name(name)
         examples = load_classification_examples(dataset)
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return _err("BAD_INPUT", f"{type(e).__name__}: {e}",
                     "需要 JSONL {text,label} 或 TSV label\\ttext；name 仅允许字母数字._-")
     backend = (backend or "auto").lower()
@@ -669,7 +669,7 @@ def train_tfidf(dataset: str, name: str = "tfidf", epochs: int = 30, lr: float =
         X = [vec.transform(e["text"]) for e in train_ex]
         y = [e["label"] for e in train_ex]
         clf = SparseLinearClassifier().fit(X, y, epochs=epochs, lr=lr, l2=l2, seed=seed)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError) as e:
         return _err("TRAIN_FAILED", f"{type(e).__name__}: {e}", "检查标签是否至少有 2 类、样本是否非空")
     train_pred = [clf.predict(x)["label"] for x in X]
     metrics = classification_metrics(y, train_pred)
@@ -725,7 +725,7 @@ def predict_tfidf(name: str, texts: list[str]) -> dict:
             x = vec.transform(t)
             r = clf.predict(x)
             preds.append({"text": t, "label": r["label"], "confidence": r["confidence"], "scores": r["scores"]})
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError, AttributeError) as e:
         return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
     return _ok(task="tfidf_linear", name=name, backend="builtin", count=len(preds), predictions=preds)
 
@@ -812,7 +812,7 @@ def _train_fasttext_real(examples: list[dict], name: str, epoch: int, lr: float,
     finally:
         try:
             os.remove(tmp_path)
-        except Exception:
+        except OSError:
             _log_ignore(__name__, "line 816")
 
 
@@ -822,7 +822,7 @@ def train_fasttext(dataset: str, name: str = "fasttext", backend: str = "auto",
     try:
         name = _safe_name(name)
         examples = load_classification_examples(dataset)
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return _err("BAD_INPUT", f"{type(e).__name__}: {e}", "需要 JSONL {text,label}；name 仅允许字母数字._-")
     backend = (backend or "auto").lower()
     if backend not in ("auto", "builtin", "fasttext"):
@@ -852,7 +852,7 @@ def train_fasttext(dataset: str, name: str = "fasttext", backend: str = "auto",
     try:
         hm = HashNgramModel(nbits=nbits)
         hm.fit(examples, epochs=max(5, int(epoch) * 4), lr=lr, seed=seed)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError) as e:
         return _err("TRAIN_FAILED", f"{type(e).__name__}: {e}", "检查标签至少 2 类、样本是否非空")
     preds = [hm.predict(e["text"])["label"] for e in examples]
     metrics = {"train": classification_metrics([e["label"] for e in examples], preds)}
@@ -902,7 +902,7 @@ def predict_fasttext(name: str, texts: list[str]) -> dict:
         for t in texts:
             r = hm.predict(t)
             preds.append({"text": t, "label": r["label"], "confidence": r["confidence"], "scores": r["scores"]})
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError, AttributeError) as e:
         return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
     return _ok(task="fasttext", name=name, backend="builtin_hash_ngram", count=len(preds), predictions=preds)
 
@@ -923,7 +923,7 @@ def _struct_features(features: dict) -> dict:
                     # 数值特征做 signed log1p 缩放，避免大金额/大计数把线性 logit 压倒
                     scaled = math.copysign(math.log1p(min(abs(fv), 1e12)), fv)
                     out[f"n:{key}"] = round(scaled, 6)
-            except Exception:
+            except (TypeError, ValueError, OverflowError):
                 _log_ignore(__name__, "line 927")
         elif isinstance(v, (list, tuple, set)):
             for item in list(v)[:32]:
@@ -943,7 +943,7 @@ def train_tabular(dataset: str, name: str = "tabular", epochs: int = 40, lr: flo
     try:
         name = _safe_name(name)
         examples = load_tabular_examples(dataset)
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return _err("BAD_INPUT", f"{type(e).__name__}: {e}", "需要 JSONL {text, features:{}, label}")
     backend = (backend or "auto").lower()
     if backend not in ("auto", "builtin", "linear"):
@@ -964,7 +964,7 @@ def train_tabular(dataset: str, name: str = "tabular", epochs: int = 40, lr: flo
         X = [featurize(e) for e in train_ex]
         y = [e["label"] for e in train_ex]
         clf = SparseLinearClassifier().fit(X, y, epochs=epochs, lr=lr, l2=l2, seed=seed)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError) as e:
         return _err("TRAIN_FAILED", f"{type(e).__name__}: {e}", "检查标签至少 2 类、样本非空")
     train_metrics = classification_metrics(y, [clf.predict(x)["label"] for x in X])
     holdout = None
@@ -1007,7 +1007,7 @@ def predict_tabular(name: str, rows: list[dict]) -> dict:
             r = clf.predict(x)
             preds.append({"text": text, "features": feats, "label": r["label"],
                           "confidence": r["confidence"], "scores": r["scores"]})
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError, AttributeError) as e:
         return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
     return _ok(task="tabular", name=name, backend="builtin_linear_fusion", count=len(preds), predictions=preds)
 
@@ -1143,7 +1143,7 @@ def train_ner(dataset: str, name: str = "ner", epochs: int = 12, seed: int = 42,
     try:
         name = _safe_name(name)
         examples = load_ner_examples(dataset)
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return _err("BAD_INPUT", f"{type(e).__name__}: {e}", "需要 JSONL {tokens:[], labels:[]}（BIO 标签）")
     backend = (backend or "auto").lower()
     if backend not in ("auto", "builtin"):
@@ -1213,7 +1213,7 @@ def tag_ner(name: str, texts: list[str]) -> dict:
             tags = _ner_viterbi(toks, labels, weights)
             ents = _ner_entities(toks, tags)
             out.append({"text": t, "tokens": toks, "labels": tags, "entities": ents})
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError, AttributeError) as e:
         return _err("PREDICT_FAILED", f"{type(e).__name__}: {e}")
     return _ok(task="ner", name=name, backend="builtin", count=len(out), results=out)
 
@@ -1304,11 +1304,11 @@ def index_bm25(dataset: str, name: str = "bm25", k1: float = 1.5, b: float = 0.7
     try:
         name = _safe_name(name)
         docs = load_docs(dataset)
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return _err("BAD_INPUT", f"{type(e).__name__}: {e}", "需要 JSONL {id,text} 或每行一篇纯文本")
     try:
         idx = BM25Index(k1=k1, b=b, char_ngrams=char_ngrams, use_jieba=use_jieba).fit(docs)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError) as e:
         return _err("INDEX_FAILED", f"{type(e).__name__}: {e}")
     doc = idx.to_dict()
     doc.update({"name": name, "created_at": _now_iso(), "experimental": True})
@@ -1334,7 +1334,7 @@ def search_bm25(name: str, query: str, top_k: int = 5) -> dict:
     try:
         idx = BM25Index.from_dict(doc)
         results = idx.search(query, top_k=top_k)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError, IndexError, ZeroDivisionError, OverflowError, AttributeError) as e:
         return _err("SEARCH_FAILED", f"{type(e).__name__}: {e}")
     return _ok(task="bm25", name=name, query=query, top_k=top_k, count=len(results), results=results)
 
@@ -1379,7 +1379,7 @@ def clear(yes: bool = False) -> dict:
                 try:
                     removed += 1
                     bytes_removed += p.stat().st_size
-                except Exception:
+                except OSError:
                     _log_ignore(__name__, "line 1383")
         shutil.rmtree(root, ignore_errors=True)
     return _ok(task="clear", removed_files=removed, removed_bytes=bytes_removed, dir=str(root))

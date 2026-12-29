@@ -177,76 +177,147 @@ async def _handle_fetch(p, profile=None):
     return r
 
 
-async def _handle_action_inner(payload):
-    profile = payload.get("profile") or "default"
-    action = payload.pop("action", None) or "snapshot"
-    payload.pop("profile", None)
+async def _pre_session_action(d, profile, action, payload):
     if action == "note":
-        # v1.7.2 任务备注：不需要 open 会话，写入日志时间线（复盘用）
         text = str(payload.get("text") or "").strip()
         if not text:
             return enrich_failure({"ok": False, "code": "MISSING_TEXT", "profile": profile,
-                                   "error": "note 需要备注文字（bk logs note -p P \"...\"）",
-                                   "next_action": {"action": "logs", "params": {"logs_cmd": "tail"}}})
-        return {"ok": True, "profile": profile, "noted": True, "text": text[:1000], "run_id": _daemon()._run_id(_daemon().SESSIONS.get(profile))}
+                "error": "note 需要备注文字（bk logs note -p P \"...\"）",
+                "next_action": {"action": "logs", "params": {"logs_cmd": "tail"}}})
+        return {"ok": True, "profile": profile, "noted": True, "text": text[:1000],
+                "run_id": d._run_id(d.SESSIONS.get(profile))}
     if action == "fetch":
-        # v1.7.1 纯 HTTP 指纹抓取（Scrapling Fetcher）：不需要 open 会话
         return enrich_failure(await _handle_fetch(payload, profile=profile), context="/action")
-    # v1.23 本地大结果句柄（只读本机 data/results；不需要 open 会话）
     if action == "result_get":
-        return result_store.get(payload.get("result_id"), offset=payload.get("offset", 0),
-                                max_chars=payload.get("max_chars", 8000))
+        return result_store.get(payload.get("result_id"), offset=payload.get("offset", 0), max_chars=payload.get("max_chars", 8000))
     if action == "result_list":
         return result_store.list_results(limit=payload.get("limit", 50))
     if action == "prompt_guard_mode":
         scope = str(payload.get("scope") or "").strip().lower()
-        target_profile = profile if scope == "profile" else None
-        return prompt_guard.set_mode(payload.get("mode") or payload.get("value"), profile=target_profile)
-    # v1.16 引擎健康度（只读、本地）：不需要 open 会话；若已打开则带会话信息
+        return prompt_guard.set_mode(payload.get("mode") or payload.get("value"), profile=profile if scope == "profile" else None)
     if action == "engine_health":
-        return engine_health.health(profile, session=_daemon().SESSIONS.get(profile))
+        return engine_health.health(profile, session=d.SESSIONS.get(profile))
     if action == "engine_matrix":
         return engine_health.matrix()
     if action == "engine_history":
-        return {"ok": True, "profile": profile,
-                "history": engine_health.load_history(profile, limit=payload.get("limit"))}
-    # v1.16 不可逆动作确认：不需要 open 会话（独立于原动作的第二次调用）
+        return {"ok": True, "profile": profile, "history": engine_health.load_history(profile, limit=payload.get("limit"))}
     if action == "confirm":
         return safety.approve_confirmation(payload.get("confirm_id"), yes=bool(payload.get("yes")))
     if action == "confirm_list":
         return safety.list_pending()
-    # v1.10：不信任模式（默认）下，导出登录态会写出 Cookie/Storage 明文文件，直接拦截（不落盘）
     if action in ("export_state", "export_cookies") and privacy.blocks_export():
         return enrich_failure(privacy.trust_required(action, profile), context="/action")
-    s = _daemon().SESSIONS.get(profile)
+    return None
+
+
+async def _check_irreversible(s, profile, action, payload):
+    if action in ("ack", "inject", "close", "fingerprint", "fingerprint_audit",
+                  "prompt_guard_status", "prompt_guard_scan", "prompt_guard_mode", "prompt_guard_reset"):
+        return False, None
+    risk = await safety.inspect_action(s, action, payload)
+    if not risk.get("irreversible"):
+        try:
+            grisk = await prompt_guard.inspect_action(s, action, payload)
+            if grisk.get("irreversible"):
+                risk = grisk
+        except Exception:
+            _log_ignore(__name__, "line 280")
+    if not risk.get("irreversible"):
+        return False, None
+    token = payload.get("confirm_token")
+    if token:
+        vr = safety.verify_confirmation(profile, action, payload, token)
+        if not vr.get("ok"):
+            payload.pop("risk", None); payload.pop("irreversible", None)
+            vr.update({"profile": profile, "action": action, "blocked": True, "confirmation_required": True,
+                       "risk": risk, "hint": "重新发起原动作获取新的 confirm_id，再 bk confirm <id> --yes 换取新 token。"})
+            return False, enrich_failure(vr, context="/action")
+        payload.pop("confirm_token", None); payload.pop("risk", None); payload.pop("irreversible", None)
+        return True, None
+    c = safety.request_confirmation(profile, action, payload, risk)
+    payload.pop("risk", None); payload.pop("irreversible", None)
+    res = enrich_failure({
+        "ok": False, "code": "CONFIRMATION_REQUIRED", "profile": profile, "action": action,
+        "blocked": True, "confirmation_required": True,
+        "confirm_id": c["confirm_id"], "expires_in": c["expires_in"], "risk": risk,
+        "next_action": {"action": "confirm", "params": {"confirm_id": c["confirm_id"], "yes": True}},
+        "hint": ("检测到不可逆动作，已拦截且未执行。请运行 `bk confirm %s --yes`"
+                 "（MCP: browser_confirm）获取一次性 confirm_token，再带 confirm_token 重试原动作。" % c["confirm_id"]),
+    }, context="/action")
+    return False, res
+
+
+async def _finish_action_result(d, s, profile, action, payload, res, confirmed_irreversible, rt, ctx, error):
+    if confirmed_irreversible and isinstance(res, dict):
+        res["confirmed_irreversible"] = True
+    if action == "fingerprint" and isinstance(res, dict) and res.get("ok") is not False:
+        if not payload.get("no_record"):
+            try:
+                rec = engine_health.record_report(profile, res, engine=res.get("engine") or getattr(s, "engine_kind", None),
+                                                  mode=res.get("mode"))
+                res["history_recorded"] = bool(rec.get("ok"))
+            except Exception:
+                res["history_recorded"] = False
+        try:
+            res["engine_health"] = engine_health.brief(profile, session=s, report=res)
+        except Exception:
+            _log_ignore(__name__, "line 333")
+    if action in ("goto", "back", "forward", "reload", "tabs") and s.page is not None:
+        try:
+            rt.note_nav(s.page.url)
+        except Exception:
+            _log_ignore(__name__, "line 338")
+    rt.note_action(action, payload.get("target") or payload.get("url") or payload.get("selector"))
+    if action in ("goto", "back", "forward", "reload", "snapshot", "tabs"):
+        await runtime.inject_clock(s)
+    if action in ("goto", "back", "forward", "reload") and s.page is not None:
+        try:
+            s._media_cache = None
+        except Exception:
+            _log_ignore(__name__, "line 346")
+    if error is not None:
+        raise error
+    if isinstance(res, dict):
+        try:
+            res = await prompt_guard.enrich_result(s, action, res, payload)
+        except Exception:
+            _log_ignore(__name__, "line 353")
+    await d._attach_auto(s, res, action)
+    return d._decorate(s, res, ctx)
+
+
+async def _handle_action_inner(payload):
+    d = _daemon()
+    profile = payload.get("profile") or "default"
+    action = payload.pop("action", None) or "snapshot"
+    payload.pop("profile", None)
+    pre = await _pre_session_action(d, profile, action, payload)
+    if pre is not None:
+        return pre
+    s = d.SESSIONS.get(profile)
     if s is None:
         return enrich_failure({"ok": False, "code": "NOT_OPEN", "profile": profile,
-                "error": f"profile '{profile}' 未打开，请先 open / browser_open。当前已打开: {list(_daemon().SESSIONS.keys()) or '(无)'}"})
+            "error": f"profile '{profile}' 未打开，请先 open / browser_open。当前已打开: {list(d.SESSIONS.keys()) or '(无)'}"})
     if action == "close":
-        # 在拿 s.lock 之前走 _daemon().handle_close（其内部会拿 CTRL_LOCK → s.lock，避免锁顺序反转）
         payload["profile"] = profile
-        return await _daemon().handle_close(payload)
-    async with _daemon()._nonblocking_session_guard(s):
-        if _daemon().SESSIONS.get(profile) is not s:
+        return await d.handle_close(payload)
+    async with d._nonblocking_session_guard(s):
+        if d.SESSIONS.get(profile) is not s:
             return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
-                    "error": "会话已被关闭或替换，请重新 open / browser_open 后再操作"})
-        if not _daemon()._alive(s):
-            _daemon().SESSIONS.pop(profile, None)
+                "error": "会话已被关闭或替换，请重新 open / browser_open 后再操作"})
+        if not d._alive(s):
+            d.SESSIONS.pop(profile, None)
             try:
                 journal.record_session_end(s, "dead")
             except Exception:
                 _log_ignore(__name__, "line 239")
-            await _daemon()._close_session_safe(s)
+            await d._close_session_safe(s)
             return enrich_failure({"ok": False, "code": "SESSION_DEAD", "profile": profile,
-                    "error": "浏览器会话已断开（窗口被关闭或进程崩溃）。请重新 open / browser_open 后再操作"})
-        s.ensure_live_page()
-        s.last_used = time.time()
+                "error": "浏览器会话已断开（窗口被关闭或进程崩溃）。请重新 open / browser_open 后再操作"})
+        s.ensure_live_page(); s.last_used = time.time()
         rt = s.rt
-        # ack：确认环境变更、解除刹车并刷新基线（不算发请求）
         if action == "ack":
-            clock = rt.tick(s, "ack")
-            rt.check_env(s)
-            changes = rt.drain()
+            clock = rt.tick(s, "ack"); rt.check_env(s); changes = rt.drain()
             was = dict(rt.paused) if rt.paused else None
             rt.resume(s)
             res = {"ok": True, "profile": profile, "acknowledged": True, "was_paused": bool(was), "paused": was,
@@ -255,103 +326,27 @@ async def _handle_action_inner(payload):
             if changes:
                 res["changes"] = changes
             return res
-        # inject：暂存注入只改内存，刹车期间也允许
         if action == "inject":
-            clock = rt.tick(s, "inject")
-            rt.check_env(s)
-            res = await _daemon()._handle_inject(s, payload)
+            clock = rt.tick(s, "inject"); rt.check_env(s)
+            res = await d._handle_inject(s, payload)
             ch = rt.drain()
             if ch:
                 res["changes"] = ch
             res["session_clock"] = clock
             return res
-        # v1.16 不可逆动作确认刹车：在环境刹车/执行之前拦截；不因信任模式绕过
-        confirmed_irreversible = False
-        if action not in ("ack", "inject", "close", "fingerprint", "fingerprint_audit",
-                          "prompt_guard_status", "prompt_guard_scan", "prompt_guard_mode", "prompt_guard_reset"):
-            risk = await safety.inspect_action(s, action, payload)
-            if not risk.get("irreversible"):
-                try:
-                    grisk = await prompt_guard.inspect_action(s, action, payload)
-                    if grisk.get("irreversible"):
-                        risk = grisk
-                except Exception:
-                    _log_ignore(__name__, "line 280")
-            if risk.get("irreversible"):
-                token = payload.get("confirm_token")
-                if token:
-                    vr = safety.verify_confirmation(profile, action, payload, token)
-                    if not vr.get("ok"):
-                        payload.pop("risk", None)
-                        payload.pop("irreversible", None)
-                        vr.update({"profile": profile, "action": action, "blocked": True,
-                                   "confirmation_required": True, "risk": risk,
-                                   "hint": "重新发起原动作获取新的 confirm_id，再 bk confirm <id> --yes 换取新 token。"})
-                        return enrich_failure(vr, context="/action")
-                    confirmed_irreversible = True
-                else:
-                    c = safety.request_confirmation(profile, action, payload, risk)
-                    payload.pop("risk", None)
-                    payload.pop("irreversible", None)
-                    return enrich_failure({
-                        "ok": False, "code": "CONFIRMATION_REQUIRED", "profile": profile, "action": action,
-                        "blocked": True, "confirmation_required": True,
-                        "confirm_id": c["confirm_id"], "expires_in": c["expires_in"], "risk": risk,
-                        "next_action": {"action": "confirm",
-                                        "params": {"confirm_id": c["confirm_id"], "yes": True}},
-                        "hint": ("检测到不可逆动作，已拦截且未执行。请运行 `bk confirm %s --yes`"
-                                 "（MCP: browser_confirm）获取一次性 confirm_token，再带 confirm_token 重试原动作。"
-                                 % c["confirm_id"]),
-                    }, context="/action")
-                payload.pop("confirm_token", None)
-                payload.pop("risk", None)
-                payload.pop("irreversible", None)
-        ctx, blocked = await _daemon()._prepare_action(s, action, payload)
+        confirmed_irreversible, gate_res = await _check_irreversible(s, profile, action, payload)
+        if gate_res is not None:
+            return gate_res
+        ctx, blocked = await d._prepare_action(s, action, payload)
         if blocked:
             return blocked
         error = None
         try:
-            res = await _daemon()._dispatch(s, action, payload)
+            res = await d._dispatch(s, action, payload)
         except Exception as e:  # noqa: BLE001
             error = e
             res = None
-        if confirmed_irreversible and isinstance(res, dict):
-            res["confirmed_irreversible"] = True
-        if action == "fingerprint" and isinstance(res, dict) and res.get("ok") is not False:
-            if not payload.get("no_record"):
-                try:
-                    rec = engine_health.record_report(
-                        profile, res, engine=res.get("engine") or getattr(s, "engine_kind", None),
-                        mode=res.get("mode"))
-                    res["history_recorded"] = bool(rec.get("ok"))
-                except Exception:
-                    res["history_recorded"] = False
-            try:
-                res["engine_health"] = engine_health.brief(profile, session=s, report=res)
-            except Exception:
-                _log_ignore(__name__, "line 333")
-        if action in ("goto", "back", "forward", "reload", "tabs") and s.page is not None:
-            try:
-                rt.note_nav(s.page.url)
-            except Exception:
-                _log_ignore(__name__, "line 338")
-        rt.note_action(action, payload.get("target") or payload.get("url") or payload.get("selector"))
-        if action in ("goto", "back", "forward", "reload", "snapshot", "tabs"):
-            await runtime.inject_clock(s)
-        if action in ("goto", "back", "forward", "reload") and s.page is not None:
-            try:
-                s._media_cache = None
-            except Exception:
-                _log_ignore(__name__, "line 346")
-        if error is not None:
-            raise error
-        if isinstance(res, dict):
-            try:
-                res = await prompt_guard.enrich_result(s, action, res, payload)
-            except Exception:
-                _log_ignore(__name__, "line 353")
-        await _daemon()._attach_auto(s, res, action)
-        return _daemon()._decorate(s, res, ctx)
+        return await _finish_action_result(d, s, profile, action, payload, res, confirmed_irreversible, rt, ctx, error)
 
 
 async def handle_action(payload):

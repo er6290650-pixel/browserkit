@@ -39,7 +39,7 @@ def _browser_major_version(channel):
                 if m:
                     vers.append((tuple(int(x) for x in m.groups()), int(m.group(1))))
         return max(vers)[1] if vers else None
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
@@ -73,7 +73,7 @@ def _chrome_full_version(channel):
                 if m:
                     vers.append((tuple(int(x) for x in m.groups()), sub.name))
         return max(vers)[1] if vers else None
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
@@ -216,7 +216,7 @@ def _merge_chromium_prefs(user_dir: Path, updates: dict) -> None:
                 data = json.loads(prefs_path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict):
                     data = {}
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 data = {}
         prof = data.setdefault("profile", {})
         if isinstance(prof, dict):
@@ -232,7 +232,7 @@ def _merge_chromium_prefs(user_dir: Path, updates: dict) -> None:
                 for k, v in intl_updates.items():
                     intl[k] = v
         prefs_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except Exception:
+    except (OSError, TypeError, ValueError):
         _log_ignore(__name__, "line 236")
 
 
@@ -325,7 +325,7 @@ async def _open_camoufox(cfg, proxy_dict, headless, user_dir):
         firefox_prefs = dict(kwargs.get("firefox_user_prefs") or {})
         firefox_prefs.setdefault("signon.rememberSignons", False)
         kwargs["firefox_user_prefs"] = firefox_prefs
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         _log_ignore(__name__, "line 329")
     if proxy_dict:
         kwargs["proxy"] = proxy_dict
@@ -405,7 +405,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
     if headless:
         try:
             headless_screen = hostinfo.screen_metrics()
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError):
             headless_screen = None
         if headless_screen:
             try:
@@ -416,7 +416,7 @@ async def _open_chromium(cfg, proxy_dict, headless, user_dir, proxy_entry=None):
                 win_w = max(800, min(sw, int(round(sw * 0.62))))
                 win_h = max(600, min(ah, int(round(sh * 0.94))))
                 args.append(f"--window-size={win_w},{win_h}")
-            except Exception:
+            except (TypeError, ValueError, OverflowError):
                 _log_ignore(__name__, "line 420")
     # v1.14：第三方 Chromium 扩展（仅会话内加载，不改系统 Chrome；由 profile.extensions attach 后注入）
     ext_dirs = list(cfg.get("_extension_dirs") or [])

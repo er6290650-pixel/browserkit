@@ -28,6 +28,7 @@ import ssl
 import subprocess
 import time
 import uuid
+import zlib
 from collections import Counter, deque
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -211,7 +212,7 @@ def _read_config() -> dict:
             if base.get("cleaner") not in ("local", "llm"):
                 base["cleaner"] = "local"
             return base
-    except Exception:
+    except (OSError, ValueError, TypeError):
         _log_ignore(__name__, "line 216")
     return base
 
@@ -287,7 +288,7 @@ def _target_host(url: str) -> tuple[str, str, str]:
     try:
         u = urlsplit(str(url or "").strip())
         h = (u.hostname or "").lower().strip(".")
-    except Exception:
+    except (ValueError, TypeError):
         h = ""
     kind = _classify_host(h)
     if kind == "public_domain":
@@ -302,7 +303,7 @@ def _target_host(url: str) -> tuple[str, str, str]:
 def _bucket(value, table) -> str:
     try:
         v = max(0.0, float(value))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         v = 0.0
     for edge, label in table:
         if v <= edge:
@@ -316,21 +317,21 @@ def _safe_float(value, digits: int = 2) -> float:
         if v != v or v < 0 or v in (float("inf"), float("-inf")):
             return 0.0
         return round(v, digits)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
 def _safe_int(value, default: int = 0) -> int:
     try:
         return max(0, int(value))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _json_bytes(obj) -> int:
     try:
         return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, RecursionError):
         return 0
 
 
@@ -397,11 +398,11 @@ def _append_record(rec: dict) -> dict:
             if p.stat().st_size > MAX_RECORDS_BYTES:
                 archive = p.with_name(f"records-{int(time.time())}.jsonl")
                 p.replace(archive)
-        except Exception:
+        except OSError:
             _log_ignore(__name__, "line 402")
         return {"ok": True, "recorded": True, "enabled": True, "bytes": len(line.encode("utf-8")),
                 "path": str(p), "kind": rec.get("kind"), "rid": rec.get("rid")}
-    except Exception as e:  # noqa: BLE001
+    except OSError as e:
         return {"ok": False, "recorded": False, "error": f"{type(e).__name__}: {e}"}
 
 
@@ -418,14 +419,14 @@ def load_records(limit: int | None = None, kind: str | None = None) -> list[dict
                     continue
                 try:
                     obj = json.loads(line)
-                except Exception:
+                except (TypeError, ValueError, RecursionError):
                     _log_ignore(__name__, "line 423"); continue
                 if not isinstance(obj, dict):
                     continue
                 if kind and obj.get("kind") != kind:
                     continue
                 out.append(obj)
-    except Exception:
+    except OSError:
         return []
     if limit is not None and limit > 0:
         out = out[-int(limit):]
@@ -562,7 +563,7 @@ def local_network_profile() -> dict:
     }
     try:
         out["interface_count"] = min(len(socket.if_nameindex()), 64)
-    except Exception:
+    except (OSError, AttributeError, NotImplementedError, UnicodeError):
         _log_ignore(__name__, "line 567")
     addrs = []
     try:
@@ -570,7 +571,7 @@ def local_network_profile() -> dict:
         for fam, _, _, _, sockaddr in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
             if fam in (socket.AF_INET, socket.AF_INET6) and sockaddr:
                 addrs.append((fam, sockaddr[0].split("%")[0]))
-    except Exception:
+    except (OSError, AttributeError, NotImplementedError, UnicodeError, TypeError):
         _log_ignore(__name__, "line 575")
     fams = set()
     seen = set()
@@ -753,20 +754,20 @@ def _parse_cert_summary(cert: dict | None) -> dict:
         orgs = [v for rdn in issuer for k, v in rdn if k in ("organizationName", "commonName") and v]
         if orgs:
             out["issuer_org"] = _safe_token(orgs[0], 40)
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         _log_ignore(__name__, "line 758")
     try:
         na = cert.get("notAfter")
         if na:
             dt = datetime.strptime(na, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
             out["days_until_expiry"] = int((dt - datetime.now(timezone.utc)).total_seconds() // 86400)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         _log_ignore(__name__, "line 765")
     try:
         sans = cert.get("subjectAltName") or []
         out["subject_alt_count"] = min(len(sans), 256)
         out["san_types"] = sorted({str(t) for t, _ in sans if t in ("DNS", "IP Address")})
-    except Exception:
+    except (TypeError, ValueError):
         _log_ignore(__name__, "line 771")
     return out
 
@@ -778,7 +779,7 @@ def _site_details(status: int, headers: dict, body: bytes, final_host: str) -> d
     try:
         hp.feed(lower)
         hp.close()
-    except Exception:
+    except (ValueError, TypeError):
         _log_ignore(__name__, "line 783")
     page_host = (final_host or "").lower().lstrip(".")
     ext_script_hosts = set()
@@ -786,7 +787,7 @@ def _site_details(status: int, headers: dict, body: bytes, final_host: str) -> d
     for src in hp.script_srcs:
         try:
             sh = (urlsplit(urljoin("https://" + page_host + "/", src)).hostname or "").lower()
-        except Exception:
+        except (ValueError, TypeError):
             sh = ""
         if not sh:
             continue
@@ -798,7 +799,7 @@ def _site_details(status: int, headers: dict, body: bytes, final_host: str) -> d
     for src in hp.iframe_srcs:
         try:
             ih = (urlsplit(urljoin("https://" + page_host + "/", src)).hostname or "").lower()
-        except Exception:
+        except (ValueError, TypeError):
             ih = ""
         if ih and page_host and not (ih == page_host or ih.endswith("." + page_host)):
             third_party_iframes += 1
@@ -908,7 +909,7 @@ def _cert_ctx() -> ssl.SSLContext:
     try:
         # stdlib http.client 只实现 HTTP/1.1；不要 ALPN 协商到 h2，否则会收到二进制帧
         ctx.set_alpn_protocols(["http/1.1"])
-    except Exception:
+    except (NotImplementedError, OSError, ValueError, AttributeError):
         _log_ignore(__name__, "line 913")
     return ctx
 
@@ -948,7 +949,7 @@ def _http_get(url: str, timeout: float, max_bytes: int, extra_headers: dict | No
                     "cert": _parse_cert_summary(sock.getpeercert() or {}),
                 }
                 out["tls"] = tls
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError):
                 out["tls"] = None
         conn.request("GET", path, headers=headers)
         t_req = time.perf_counter()
@@ -965,16 +966,13 @@ def _http_get(url: str, timeout: float, max_bytes: int, extra_headers: dict | No
             chunks.append(chunk)
             got += len(chunk)
         if got >= max_bytes and resp.length not in (0, None):
-            try:
-                truncated = True
-            except Exception:
-                _log_ignore(__name__, "line 972")
+            truncated = True
         t_end = time.perf_counter()
         body = b"".join(chunks)
         if raw_headers.get("content-encoding", "").lower() == "gzip":
             try:
                 body = gzip.decompress(body)[:MAX_BODY_INSPECT]
-            except Exception:
+            except (OSError, EOFError, zlib.error):
                 body = body[:MAX_BODY_INSPECT]
         out.update({
             "ok": True,
@@ -997,7 +995,7 @@ def _http_get(url: str, timeout: float, max_bytes: int, extra_headers: dict | No
     finally:
         try:
             conn.close()
-        except Exception:
+        except (OSError, AttributeError):
             _log_ignore(__name__, "line 1002")
 
 
@@ -1028,13 +1026,13 @@ def _tcp_connect_samples(addrs: list, timeout: float, samples: int) -> tuple[lis
             s.settimeout(timeout)
             s.connect(sockaddr)
             vals.append(round((time.perf_counter() - t0) * 1000.0, 2))
-        except Exception:
+        except (OSError, ValueError, TypeError):
             break
         finally:
             try:
                 if s is not None:
                     s.close()
-            except Exception:
+            except (OSError, AttributeError):
                 _log_ignore(__name__, "line 1039")
     return vals, len(vals) > 0
 
@@ -1053,7 +1051,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
     """探测一个 http(s) URL：网络连通性/延迟/带宽 + 站点技术细节；默认追加到本地 dataset。"""
     try:
         u = urlsplit(str(url or "").strip())
-    except Exception:
+    except (ValueError, TypeError):
         return {"ok": False, "code": "INVALID_URL", "error": "URL 无法解析"}
     if u.scheme not in ("http", "https") or not u.hostname:
         return {"ok": False, "code": "INVALID_URL", "error": "只支持 http/https URL"}
@@ -1099,7 +1097,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
         dns_ms, addrs, families = _resolve_host(host, port, timeout)
         network.update({"dns_ms": dns_ms, "dns_answer_count": min(len(addrs), 64),
                         "dns_families": families, "dns_ok": bool(addrs)})
-    except Exception:
+    except (OSError, UnicodeError, ValueError, TypeError):
         network["error_stage"] = "dns"
         addrs, families = [], []
     if addrs:
@@ -1116,7 +1114,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
     for hop in range(6):
         try:
             main = _http_get(final_url, timeout=timeout, max_bytes=max(1024, min(int(max_bytes), 8 * 1024 * 1024)))
-        except Exception:
+        except (OSError, http.client.HTTPException, ValueError, TypeError):
             network["error_stage"] = "http" if hop == 0 else "redirect"
             break
         network["status"] = main.get("status")
@@ -1134,7 +1132,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
                 seen_hosts.add((nu.hostname or "").lower())
                 final_url = nxt
                 continue
-            except Exception:
+            except (ValueError, TypeError):
                 break
         break
     if main:
@@ -1158,7 +1156,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
         final_host = (urlsplit(final_url).hostname or "").lower()
         try:
             site = _site_details(main.get("status", 0), main.get("headers") or {}, main.get("body") or b"", final_host)
-        except Exception:
+        except (TypeError, ValueError, AttributeError, KeyError):
             site = None
         # 带宽采样：对最终 URL 发一次 Range 请求（只测传输，不保存内容）
         bw = int(bandwidth_bytes or 0)
@@ -1173,7 +1171,7 @@ def probe_url(url: str, samples: int = DEFAULT_PROBE_SAMPLES, max_bytes: int = D
                     "status": b.get("status"),
                     "range_honored": b.get("status") == 206,
                 }
-            except Exception:
+            except (OSError, http.client.HTTPException, ValueError, TypeError):
                 network["bandwidth_probe"] = {"bytes": 0, "ms": 0.0, "mbps": 0.0, "range_honored": False,
                                               "error_stage": "bandwidth"}
     network["total_probe_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
@@ -1262,7 +1260,7 @@ def clean_records(share: bool = False, salt: str = "", limit: int | None = None)
     for r in raw:
         try:
             cleaned.append(clean_record(r, share=share, salt=salt))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError):
             skipped += 1
     d = clean_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -1384,11 +1382,11 @@ def _llm_call(endpoint: str, model: str, payload: dict, timeout: float = 20.0) -
     content = ""
     try:
         content = doc["choices"][0]["message"]["content"]
-    except Exception:
+    except (KeyError, IndexError, TypeError):
         raise ValueError("unexpected LLM response shape")
     try:
         parsed = json.loads(content)
-    except Exception:
+    except (ValueError, TypeError):
         m = re.search(r"\{.*\}", content, re.S)
         if not m:
             raise ValueError("LLM output not JSON")
@@ -1431,7 +1429,7 @@ def enrich_with_llm(records: list[dict], endpoint: str | None = None, model: str
                         "model_mode": "keyless_or_configured", "input": "scrubbed_features_only"}
             out.append(r2)
             enriched += 1
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
             errors += 1
             out.append(r)
     return {"ok": enriched > 0, "records": out, "enriched": enriched, "errors": errors}
@@ -1447,7 +1445,7 @@ def export_bundle(out_dir: str | Path | None = None, share: bool = True, limit: 
     for r in raw:
         try:
             cleaned.append(clean_record(r, share=share, salt=salt))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError):
             skipped += 1
     llm_info = None
     if use_llm or _read_config().get("cleaner") == "llm":
@@ -1512,7 +1510,7 @@ def upload_bundle(bundle_dir: str, repo: str, tag: str | None = None, yes: bool 
         return {"ok": False, "code": "BUNDLE_NOT_FOUND", "error": "找不到导出目录（需含 manifest.json 与 records.jsonl）"}
     try:
         manifest = json.loads((b / "manifest.json").read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return {"ok": False, "code": "BUNDLE_INVALID", "error": "manifest.json 无法解析"}
     if not manifest.get("share_safe", False):
         return {"ok": False, "code": "SHARE_SAFE_REQUIRED",
@@ -1545,7 +1543,7 @@ def upload_bundle(bundle_dir: str, repo: str, tag: str | None = None, yes: bool 
     except FileNotFoundError:
         return {"ok": False, "code": "GH_NOT_FOUND", "uploaded": False,
                 "error": "找不到 gh CLI；请安装 GitHub CLI 或手动上传导出目录。"}
-    except Exception as e:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError) as e:
         return {"ok": False, "code": "GH_UPLOAD_ERROR", "uploaded": False, "error": f"{type(e).__name__}: {e}"}
 
 
@@ -1565,7 +1563,7 @@ def clear_records(yes: bool = False) -> dict:
                     removed += 1
                 elif p.is_dir() and not any(p.iterdir()):
                     p.rmdir()
-            except Exception:
+            except OSError:
                 _log_ignore(__name__, "line 1570")
     return {"ok": True, "cleared": True, "files_removed": removed, "bytes_removed": bytes_removed,
             "note": "仅保留 dataset/config.json 开关；未触碰其它 data/ 目录。"}
@@ -1577,7 +1575,7 @@ def status() -> dict:
     size = 0
     try:
         size = records_path().stat().st_size if records_path().exists() else 0
-    except Exception:
+    except OSError:
         _log_ignore(__name__, "line 1582")
     return {
         "ok": True,
@@ -1640,7 +1638,7 @@ def _fresh_digest_state(path: str) -> dict:
 def _digest_json_size(doc: dict) -> int:
     try:
         return len(json.dumps(doc, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, RecursionError):
         return 0
 
 
@@ -1720,7 +1718,7 @@ def _digest_consume() -> dict:
                         continue
                     try:
                         rec = json.loads(raw.decode("utf-8", "replace"))
-                    except Exception:
+                    except (TypeError, ValueError, RecursionError):
                         _log_ignore(__name__, "line 1725"); continue
                     if isinstance(rec, dict):
                         _digest_accumulate(state, rec)
@@ -1741,11 +1739,11 @@ def runtime_digest(max_errors: int = 2, max_bytes: int = 320) -> dict:
     """
     try:
         limit = max(1, int(max_errors))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         limit = 2
     try:
         cap = max(0, int(max_bytes or 0))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         cap = 0
     state = _digest_consume()
     doc = {"on": bool(enabled()), "records": int(state["records"]), "bytes": int(state["size"])}
