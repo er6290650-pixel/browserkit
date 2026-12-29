@@ -33,7 +33,7 @@
   },
   "new_file_max_lines": 800,
   "totals": {
-    "broad_except": 645,
+    "broad_except": 574,
     "lines": 42056,
     "long_funcs": 31,
     "max_nesting": 10,

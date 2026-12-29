@@ -407,7 +407,7 @@ def profile_mode(profile_cfg: dict | None = None) -> str:
         rv = str(config.load_runtime().get("prompt_guard") or "").strip().lower()
         if rv in MODES:
             return rv
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         _log_ignore(__name__, "line 411")
     return DEFAULT_MODE
 
@@ -426,7 +426,7 @@ def set_mode(mode: str, profile: str | None = None) -> dict:
         except KeyError as e:
             return {"ok": False, "code": "PROFILE_NOT_FOUND", "error": str(e)[:200],
                     "hint": "先 bk profile create <name> 创建 profile，或去掉 -p 设置全局模式。"}
-        except Exception as e:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, AttributeError) as e:
             return {"ok": False, "code": "GUARD_MODE_SAVE_FAILED",
                     "error": f"{type(e).__name__}: {e}"[:200]}
         return {"ok": True, "mode": m, "modes": list(MODES), "saved": True,
@@ -436,7 +436,7 @@ def set_mode(mode: str, profile: str | None = None) -> dict:
         doc = config.load_runtime()
         doc["prompt_guard"] = m
         config.save_runtime(doc)
-    except Exception as e:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, AttributeError) as e:
         return {"ok": False, "code": "GUARD_MODE_SAVE_FAILED",
                 "error": f"{type(e).__name__}: {e}"[:200]}
     return {"ok": True, "mode": m, "modes": list(MODES), "saved": True,
@@ -463,7 +463,7 @@ def _state(session) -> dict:
               "tainted": False, "hidden_count": 0, "scans": 0, "last_scan_at": 0.0}
         try:
             setattr(session, "_prompt_guard_state", st)
-        except Exception:
+        except (AttributeError, TypeError):
             _log_ignore(__name__, "line 467")
     return st
 
@@ -477,7 +477,7 @@ def _session_mode(session) -> str:
             cfg = got["profile"]
         elif isinstance(got, dict):
             cfg = got
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         cfg = {}
     return profile_mode(cfg if isinstance(cfg, dict) else None)
 
@@ -510,7 +510,7 @@ def _scan_caps(session) -> tuple[int, int]:
         snap = (getattr(session, "mode_cfg", None) or {}).get("snapshot") or {}
         mt = int(snap.get("max_text") or mt)
         fr = int(snap.get("max_frames") or fr)
-    except Exception:
+    except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
         _log_ignore(__name__, "line 514")
     return max(500, min(50000, mt)), max(1, min(3, fr))
 
@@ -527,11 +527,11 @@ async def inspect_page(session, force: bool = False, max_text: int | None = None
     cap_mt, cap_frames = _scan_caps(session)
     try:
         mt = cap_mt if max_text is None else max(500, min(50000, int(max_text)))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         mt = cap_mt
     try:
         frn = cap_frames if max_frames is None else max(1, min(3, int(max_frames)))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         frn = cap_frames
     now = time.time()
     cur = st.get("current")
@@ -645,14 +645,14 @@ def attach_external_result(res: dict, action: str = "fetch", profile: str | None
                 cfg = got["profile"]
             elif isinstance(got, dict):
                 cfg = got
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             cfg = None
     mode = profile_mode(cfg if isinstance(cfg, dict) else None)
     if mode == "off":
         return res
     try:
         findings = _scan_result_payload(res)
-    except Exception:
+    except (TypeError, ValueError, AttributeError, KeyError):
         findings = []
     risk = _risk_of(findings)
     res["content_trust"] = "untrusted"
@@ -705,7 +705,7 @@ async def enrich_result(session, action: str, res: dict, payload: dict | None = 
     if action in ("extract", "fetch"):
         try:
             payload_findings = _scan_result_payload(res)
-        except Exception:
+        except (TypeError, ValueError, AttributeError, KeyError):
             payload_findings = []
         if payload_findings:
             st = _state(session)
@@ -794,7 +794,7 @@ async def inspect_action(session, action: str, payload: dict | None = None) -> d
         tainted = bool(st.get("tainted"))
         if risk == "none":
             risk = str(st.get("risk") or "none")
-    except Exception as e:  # noqa: BLE001
+    except (AttributeError, TypeError, ValueError, KeyError) as e:
         scan_error = True
         risk = "unknown"
     dec = gate_decision(mode, action, current_risk=risk, tainted=tainted, scan_error=scan_error)
@@ -835,7 +835,7 @@ def reset_session(session, yes: bool = False) -> dict:
         return {"ok": True, "profile": getattr(session, "profile", None), "reset": True,
                 "note": "已清除提示词注入 taint 与历史告警；当前页会立即静默重新评估（async reset_and_reassess），"
                         "若风险仍高会重新标记 tainted。"}
-    except Exception as e:  # noqa: BLE001
+    except (AttributeError, TypeError) as e:
         return {"ok": False, "code": "GUARD_RESET_FAILED", "error": f"{type(e).__name__}: {e}"[:200]}
 
 

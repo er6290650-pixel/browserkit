@@ -146,7 +146,7 @@ def _read_config_raw() -> dict:
             base["upload"] = False
             base["repo_upload"] = False
             return base
-    except Exception:
+    except (OSError, ValueError, TypeError):
         _log_ignore(__name__, "line 151")
     return _default_config()
 
@@ -272,24 +272,24 @@ def _safe_float(value, digits: int = 1) -> float:
         if v != v or v < 0 or v in (float("inf"), float("-inf")):
             return 0.0
         return round(v, digits)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
 def _safe_int(value, default: int = 0) -> int:
     try:
         return max(0, int(value))
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _json_bytes(obj) -> int:
     try:
         return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, RecursionError):
         try:
             return len(str(obj).encode("utf-8"))
-        except Exception:
+        except (UnicodeError, ValueError, TypeError, AttributeError):
             return 0
 
 
@@ -351,10 +351,10 @@ def _append_event(event: dict) -> dict:
                 tmp = p.with_suffix(p.suffix + ".tmp")
                 tmp.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
                 tmp.replace(p)
-        except Exception:
+        except (OSError, UnicodeError):
             _log_ignore(__name__, "line 356")
         return {"ok": True, "recorded": True, "enabled": True, "bytes": len(line.encode("utf-8"))}
-    except Exception as e:  # noqa: BLE001
+    except (OSError, UnicodeError) as e:
         return {"ok": False, "recorded": False, "error": f"{type(e).__name__}: {e}"}
 
 
@@ -384,7 +384,7 @@ def observe_action(profile: str, action: str, params: dict | None, res, duration
             prev_url = getattr(session, "_site_rule_url", "")
             if isinstance(prev, dict) and prev_url and _safe_host_from_url(prev_url) == host:
                 rule = prev
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             rule = None
     rule_id = str((rule or {}).get("id") or "")
     rule_applied = bool((rule or {}).get("applied")) if rule else False
@@ -396,13 +396,13 @@ def observe_action(profile: str, action: str, params: dict | None, res, duration
         if not run_id and session is not None:
             try:
                 run_id = (journal.get_run(session) or {}).get("id")
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 run_id = None
     step = 0
     if session is not None:
         try:
             step = _safe_int((journal.get_run(session) or {}).get("steps"))
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             step = 0
     if not step and ss.get("step") is not None:
         step = _safe_int(ss.get("step"))
@@ -444,7 +444,7 @@ def _line_count_and_bytes() -> tuple[int, int]:
         return 0, 0
     try:
         size = p.stat().st_size
-    except Exception:
+    except OSError:
         size = 0
     count = 0
     try:
@@ -455,9 +455,9 @@ def _line_count_and_bytes() -> tuple[int, int]:
             try:
                 if isinstance(json.loads(ln), dict):
                     count += 1
-            except Exception:
+            except (TypeError, ValueError):
                 _log_ignore(__name__, "line 460"); continue
-    except Exception:
+    except (OSError, UnicodeError):
         _log_ignore(__name__, "line 462")
     return count, size
 
@@ -480,7 +480,7 @@ def load_events(days: int | None = None, now: float | None = None) -> list[dict]
                 continue
             try:
                 e = json.loads(ln)
-            except Exception:
+            except (TypeError, ValueError):
                 _log_ignore(__name__, "line 485"); continue
             if not isinstance(e, dict):
                 continue
@@ -492,7 +492,7 @@ def load_events(days: int | None = None, now: float | None = None) -> list[dict]
             if ts > until + 1.0:
                 continue
             out.append(_sanitize_event(e))
-    except Exception:
+    except (OSError, UnicodeError, TypeError, ValueError, AttributeError, KeyError):
         return []
     out.sort(key=lambda e: float(e.get("ts") or 0))
     return out
@@ -514,7 +514,7 @@ def clear_events(yes: bool = False) -> dict:
             p.unlink()
         return {"ok": True, "cleared": True, "events_removed": count, "bytes_removed": size,
                 "path": str(p), "local_only": True, "network": False, "upload": False}
-    except Exception as e:  # noqa: BLE001
+    except OSError as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}", "path": str(p)}
 
 
@@ -600,7 +600,7 @@ def _p95(values: list[float]) -> float:
 def _fingerprint_brief() -> dict:
     try:
         s = engine_health.summarize(None)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"samples": 0, "trend": "unknown", "latest": None, "avg": None, "delta": None}
     latest = s.get("latest") if isinstance(s.get("latest"), dict) else None
     slim_latest = None
@@ -637,7 +637,7 @@ def report(days: int = DEFAULT_DAYS, now: float | None = None) -> dict:
     since = now - d * 86400.0
     try:
         entries = journal.load_entries(since=since, until=now, include_cli=False)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         entries = []
     events = [ev for ev in (_journal_to_event(e) for e in entries) if ev]
     events = [ev for ev in events if float(ev.get("ts") or 0) >= since]

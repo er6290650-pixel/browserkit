@@ -43,7 +43,7 @@ _LAST_CLEANUP_DAY = None
 def _env_int(name, default):
     try:
         return int(os.environ.get(name, "") or default)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -60,7 +60,7 @@ def _mode_limit(key, default):
     try:
         from . import modes
         return int((modes.get_mode().get("journal") or {}).get(key, default))
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return default
 
 
@@ -127,7 +127,7 @@ def mask_url(url: str | None) -> str | None:
                 pairs = [(k, "***" if _is_secret_key(k) else v) for k, v in pairs]
                 query = urlencode(pairs)
         return urlunsplit((u.scheme, netloc, u.path, query, ""))
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return _URL_CRED_RE.sub(r"\1***@", url)
 
 
@@ -140,7 +140,7 @@ def _mask_form(data: str) -> str:
             return data
         out = [(k, "***" if _is_secret_key(k) else v) for k, v in pairs]
         return urlencode(out)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return data
 
 
@@ -277,7 +277,7 @@ def compact_receipt(res: dict):
     limit = _max_receipt()
     try:
         size = len(json.dumps(rec, ensure_ascii=False, default=str))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, RecursionError):
         size = 0
     if size > limit:
         truncated = True
@@ -292,7 +292,7 @@ def compact_receipt(res: dict):
         # 若仍超限，再掐非核心字段
         try:
             size2 = len(json.dumps(rec, ensure_ascii=False, default=str))
-        except Exception:
+        except (TypeError, ValueError, OverflowError, RecursionError):
             size2 = 0
         if size2 > limit:
             keep = {"ok", "code", "error", "profile", "action", "hint", "next_action", "session_clock", "changes",
@@ -369,9 +369,9 @@ def _cleanup_old(root: Path):
                 try:
                     if f.stat().st_mtime < cutoff:
                         f.unlink()
-                except Exception:
+                except OSError:
                     _log_ignore(__name__, "line 373")
-    except Exception:
+    except OSError:
         _log_ignore(__name__, "line 375")
 
 
@@ -389,7 +389,7 @@ def _append(root: Path, entry: dict):
             _SEQ += 1
             with open(root / f"{day}.jsonl", "a", encoding="utf-8", newline="\n") as f:
                 f.write(line)
-    except Exception:
+    except (OSError, UnicodeError, TypeError, ValueError):
         # 日志失败绝不影响主流程
         _log_ignore(__name__, "line 394")
 
@@ -499,13 +499,13 @@ def record_action(kind: str, action: str, profile: str | None, params: dict | No
     try:
         from . import dataset
         dataset.observe_journal_entry(entry)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         _log_ignore(__name__, "line 503")
     # v1.31：拟人度评分的本地事件源（只写隐私最小化的动作节奏/来源信号标签）
     try:
         from . import humanity
         humanity.observe_journal_entry(entry)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         _log_ignore(__name__, "line 509")
     return entry
 
@@ -615,7 +615,7 @@ def record_cli(argv, profile: str | None, res, duration_ms: float, cmd: str | No
     try:
         from . import dataset
         dataset.observe_cli(argv or [], cmd, res if isinstance(res, dict) else {}, duration_ms, profile=profile)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         _log_ignore(__name__, "line 619")
 
 
@@ -649,14 +649,14 @@ def parse_time(value, now: float | None = None) -> float | None:
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
             return time.mktime(time.strptime(t[:len(time.strftime(fmt))] if fmt != "%Y-%m-%d %H:%M:%S" else t, fmt))
-        except Exception:
+        except (TypeError, ValueError, OverflowError, OSError):
             _log_ignore(__name__, "line 653"); continue
     try:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
             return dt.timestamp()
         return dt.timestamp()
-    except Exception:
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -681,9 +681,9 @@ def _iter_file(f: Path):
                     obj = json.loads(line)
                     if isinstance(obj, dict):
                         yield obj
-                except Exception:
+                except (TypeError, ValueError):
                     _log_ignore(__name__, "line 685"); continue
-    except Exception:
+    except (OSError, UnicodeError):
         return
 
 
@@ -820,7 +820,7 @@ def _fmt_ms(ms) -> str:
     try:
         ms = float(ms or 0)
         return f"{ms:.0f}ms" if ms < 1000 else f"{ms / 1000:.2f}s"
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return "-"
 
 
@@ -950,7 +950,7 @@ def clear(older_than_days: int | None = None, all_: bool = False) -> dict:
                 if all_ or (cutoff_ts is not None and f.stat().st_mtime < cutoff_ts):
                     f.unlink()
                     removed.append(str(f))
-            except Exception:
+            except OSError:
                 _log_ignore(__name__, "line 954")
     return {"ok": True, "removed": len(removed), "files": removed[:50],
             "journal_dir": str(journal_root()), "cli_dir": str(cli_root())}

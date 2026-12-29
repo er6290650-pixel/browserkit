@@ -241,7 +241,7 @@ def tbx_cli() -> Path | None:
         try:
             if c.exists():
                 return c
-        except Exception:
+        except OSError:
             _log_ignore(__name__, "line 246"); continue
     return None
 
@@ -260,7 +260,7 @@ def tbx_python() -> str:
                 line = override.read_text(encoding="utf-8-sig", errors="replace").splitlines()[0].strip()
                 if line and Path(line).exists():
                     return line
-            except Exception:
+            except (OSError, UnicodeError, IndexError, TypeError, ValueError):
                 _log_ignore(__name__, "line 265")
     if Path(sys.executable).exists():
         return sys.executable
@@ -287,7 +287,7 @@ def find_engine(engine_id: str) -> Path | None:
             try:
                 if p.exists():
                     return p
-            except Exception:
+            except OSError:
                 _log_ignore(__name__, "line 292"); continue
     for name in layout.get("bin", []):
         w = shutil.which(name)
@@ -525,7 +525,7 @@ def _snapshot_dir(d: Path | None) -> dict:
         try:
             st = p.stat()
             snap[str(p)] = (st.st_size, st.st_mtime_ns)
-        except Exception:
+        except OSError:
             _log_ignore(__name__, "line 530"); continue
     return snap
 
@@ -541,7 +541,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
             break
         try:
             st = p.stat()
-        except Exception:
+        except OSError:
             _log_ignore(__name__, "line 546"); continue
         if before.get(str(p)) == (st.st_size, st.st_mtime_ns):
             continue
@@ -553,7 +553,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
                     for chunk in iter(lambda: f.read(1 << 20), b""):
                         h.update(chunk)
                 entry["sha256"] = h.hexdigest()
-            except Exception:
+            except OSError:
                 _log_ignore(__name__, "line 558")
         try:
             fi = probe_file(p)
@@ -565,7 +565,7 @@ def collect_artifacts(out_dir: Path | None, before: dict | None = None) -> list[
                     entry["streams"] = fi["streams"]
                 if fi.get("tool"):
                     entry["format_tool"] = fi["tool"]
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             _log_ignore(__name__, "line 570")
         items.append(entry)
     return items
@@ -591,7 +591,7 @@ def resolve_proxy(value=None, profile: str | None = None):
             return None, "direct", None
         try:
             cfg = config.get_profile(profile)
-        except Exception as e:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             return None, None, {"ok": False, "code": "PROFILE_NOT_FOUND", "error": str(e)[:300]}
         if not cfg.get("proxy"):
             return None, "direct", None
@@ -1176,12 +1176,12 @@ def probe_file(path) -> dict:
                     if fou.get("duration") not in (None, "N/A"):
                         try:
                             res["duration_s"] = round(float(fou["duration"]), 3)
-                        except Exception:
+                        except (TypeError, ValueError, OverflowError):
                             _log_ignore(__name__, "line 1181")
                     if fou.get("bit_rate") not in (None, "N/A"):
                         try:
                             res["bit_rate"] = int(fou["bit_rate"])
-                        except Exception:
+                        except (TypeError, ValueError, OverflowError):
                             _log_ignore(__name__, "line 1186")
                     res["methods"].append("ffprobe")
             except Exception:
@@ -1297,7 +1297,7 @@ def analyze_resources(net_entries, dom=None, *, include_all: bool = False) -> di
     for e in (net_entries or []):
         try:
             eb = int(e.get("bytes") or 0)
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             eb = 0
         if 0 < eb < 2048:
             tiny_urls.add(str(e.get("url") or "").split("#", 1)[0])
@@ -1395,7 +1395,7 @@ def summarize_resources(net_entries, dom=None, *, max_top: int = 3) -> dict | No
     """给每回合自动注入/下载回执用的精简嗅探摘要：各类型计数 + 格式分布 + 前 N 个带标注候选。"""
     try:
         info = analyze_resources(net_entries, dom, include_all=False)
-    except Exception:
+    except (TypeError, ValueError, KeyError, AttributeError):
         return None
     page, cands, counts = info["page"], info["candidates"], info["counts"]
     if not page.get("url") and not cands:
@@ -1531,7 +1531,7 @@ def sniff_download(profile: str = "default", *, kind: str | None = None, pick: i
     else:
         try:
             idx = int(pick if pick is not None else 1)
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             idx = 1
         if idx < 1 or idx > len(cands):
             return {"ok": False, "code": "BAD_PICK",

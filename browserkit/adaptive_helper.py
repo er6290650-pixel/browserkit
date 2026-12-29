@@ -33,7 +33,7 @@ class _Capture(logging.Handler):
     def emit(self, record):
         try:
             self.msgs.append(record.getMessage())
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             _log_ignore(__name__, "line 36")
 
 
@@ -50,7 +50,7 @@ def _stop_capture(cap, lg, old_level):
     try:
         lg.removeHandler(cap)
         lg.setLevel(old_level)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         _log_ignore(__name__, "line 53")
 
 
@@ -148,7 +148,7 @@ def _extract_from(page, query, limit=50, include_html=False):
     for el in elems[:limit]:
         try:
             items.append(_item_view(el, include_html=include_html))
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             _log_ignore(__name__, "line 151"); continue
     return {"kind": kind, "count": len(elems), "items": items, "truncated": len(elems) > len(items)}
 
@@ -234,7 +234,7 @@ def _apply_html_output(req, out, html, url):
             with open(req["out"], "w", encoding="utf-8") as f:
                 f.write(html)
             out["out"] = os.path.abspath(req["out"])
-        except Exception as e:  # noqa: BLE001
+        except (OSError, UnicodeError, TypeError, ValueError) as e:
             out["out_error"] = f"{type(e).__name__}: {e}"
     page = Selector(html, url=url or req.get("url") or "", adaptive=False)
     try:
@@ -307,12 +307,12 @@ def mode_fetch(req):
             lk = str(k).lower()
             if lk in ("content-type", "content-length", "server", "location", "content-language", "date", "set-cookie"):
                 headers[lk] = "***" if lk == "set-cookie" else str(v)[:200]
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         _log_ignore(__name__, "line 310")
     cookies_n = 0
     try:
         cookies_n = len(resp.cookies or [])
-    except Exception:
+    except (AttributeError, TypeError):
         _log_ignore(__name__, "line 315")
     out = {"ok": True, "mode": "fetch", "status": resp.status, "url": resp.url, "method": method,
            "headers": headers, "cookies": cookies_n, "elapsed_ms": elapsed, "html_len": len(html)}
@@ -341,7 +341,7 @@ def mode_db_list(req):
             d = json.loads(data)
             tag = d.get("tag")
             text = str(d.get("text") or "")[:80]
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             _log_ignore(__name__, "line 344")
         items.append({"domain": dom, "identifier": ident, "tag": tag, "text": text})
     return {"ok": True, "mode": "db_list", "total": total, "items": items, "db": db}
@@ -375,7 +375,7 @@ def main():
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
     try:
         req = json.loads(raw)
-    except Exception as e:  # noqa: BLE001
+    except (TypeError, ValueError) as e:
         print(json.dumps({"ok": False, "code": "BAD_REQUEST", "error": str(e)}, ensure_ascii=False))
         return
     mode = req.get("mode", "relocate")
@@ -387,7 +387,7 @@ def main():
         else:
             try:
                 import scrapling  # noqa: F401
-            except Exception as e:  # noqa: BLE001
+            except (ImportError, OSError) as e:
                 print(json.dumps({"ok": False, "code": "SCRAPLING_MISSING", "error": str(e)}, ensure_ascii=False))
                 return
             fn = {"save": mode_save, "relocate": mode_relocate, "extract": mode_extract,
